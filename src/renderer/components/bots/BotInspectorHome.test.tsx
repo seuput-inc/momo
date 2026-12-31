@@ -1025,6 +1025,32 @@ describe("the bot Home's items in progress (#79)", () => {
 		expect(command).toHaveBeenCalledWith({ action: "stopWorker", id: bot.id, session: runner.session });
 	});
 
+	it("keeps the bot's choices on Home without a worker or a verdict", async () => {
+		const merge = item("merge", 1, { stage: "merge" });
+		const review = item("review", 3, { stage: "review" });
+		const row = await show(bot, [merge, working, review]);
+		expect(openItemIds()).toEqual([working.id, review.id, merge.id]);
+		expect(row(review.id)?.textContent).toContain("In review");
+		expect(row(merge.id)?.textContent).toContain("Ready to merge");
+		expect(row(merge.id)?.querySelector("[data-inspector-item-actions]")).toBeNull();
+	});
+
+	it("keeps Stop on the live reviewer when the bot selects a different stage", async () => {
+		const builder = { ...runner, state: "idle" as const };
+		const reviewer = {
+			...runner,
+			session: "/s/look.jsonl",
+			tabId: "t-look",
+			branch: null,
+			state: "working" as const,
+		};
+		const row = await show({ ...bot, workers: [builder, reviewer] }, [{ ...linked, stage: "merge" }]);
+		expect(row(linked.id)?.textContent).toContain("Ready to merge");
+		expect(command).not.toHaveBeenCalled();
+		await click(`[data-inspector-open-item="${linked.id}"] button[aria-label="Stop"]`);
+		expect(command).toHaveBeenCalledWith({ action: "stopWorker", id: bot.id, session: reviewer.session });
+	});
+
 	it("shows why work is paused, but keeps review and approval visible", async () => {
 		const owner: Bot = { ...bot, paused: true, workers: [{ ...runner, state: "idle" }] };
 		const paused = item("paused", 7, { wait: { text: "Check schedule" } });

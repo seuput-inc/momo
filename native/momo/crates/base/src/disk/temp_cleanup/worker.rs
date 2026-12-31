@@ -6,7 +6,36 @@ use std::{fs, io, path::Path};
 
 pub const ROOT: &str = "momo-worker-scratch";
 pub const RANDOM: usize = 20;
-pub const CLOSED: &str = "closed";
+// Old "closed" receipts were also issued for idle, unfinished workers.
+// Never promote them: their contents identify directories, not a session.
+pub const CLOSED: &str = "closed-finished";
+pub const KEEP: &str = "KEEP.txt";
+
+/// A marker is a veto, never evidence that the rest of the slot is ours.
+/// A dangling link or an unreadable entry must not look like absence.
+pub fn keep(slot: &Path) -> bool {
+    let Ok(dir) = crate::disk::saved::entry::directory(slot) else {
+        kept(slot, "slot-unreadable");
+        return true;
+    };
+    keep_in(slot, &dir)
+}
+
+fn keep_in(slot: &Path, dir: &fs::File) -> bool {
+    for name in [KEEP, "work/KEEP.txt"] {
+        match dir
+            .try_clone()
+            .and_then(|root| Entry::in_dir(root, Path::new(name), false))
+            .and_then(|entry| entry.kind())
+        {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => kept(slot, "marker-unreadable"),
+            Ok(_) => kept(slot, KEEP),
+        }
+        return true;
+    }
+    false
+}
 
 /// Bind the host's receipt to both directories. A replacement at the same
 /// path, or a filesystem without birth times, proves no ownership.
@@ -29,7 +58,7 @@ fn changed() -> io::Error {
 
 // Never recursively remove the slot by path. Entry walks relative to the
 // checked handles on Unix and denies renames while held on Windows.
-pub fn remove_closed(slot: &Path, expected: &str) -> io::Result<()> {
+pub fn remove_closed(slot: &Path, expected: &str) -> io::Result<bool> {
     use std::io::Read;
     let root = slot
         .parent()
@@ -59,6 +88,9 @@ pub fn remove_closed(slot: &Path, expected: &str) -> io::Result<()> {
     {
         return Err(changed());
     }
+    if keep_in(slot, &held) {
+        return Ok(false);
+    }
     empty(&dir)?;
     remove_empty(work, dir)?;
     if !closed.still_names(&marker)? {
@@ -66,7 +98,8 @@ pub fn remove_closed(slot: &Path, expected: &str) -> io::Result<()> {
     }
     closed.remove_held(marker)?;
     drop(closed);
-    remove_empty(entry, held)
+    remove_empty(entry, held)?;
+    Ok(true)
 }
 
 fn remove_empty(entry: Entry<'_>, dir: fs::File) -> io::Result<()> {
@@ -94,13 +127,21 @@ fn empty(dir: &fs::File) -> io::Result<()> {
 /// The desktop captures core stderr. Only log an issued basename, never
 /// the user's temp path, account or conversation identity.
 pub fn removed(slot: &Path, reason: &str) {
+    log(slot, "removed", reason);
+}
+
+pub fn kept(slot: &Path, reason: &str) {
+    log(slot, "kept", reason);
+}
+
+fn log(slot: &Path, action: &str, reason: &str) {
     use std::io::Write;
     if owner(slot).is_some()
         && let Some(name) = slot.file_name().and_then(|n| n.to_str())
     {
         let _ = writeln!(
             io::stderr(),
-            "[worker-scratch] removed {name} reason={reason}"
+            "[worker-scratch] {action} {name} reason={reason}"
         );
     }
 }
@@ -149,6 +190,7 @@ pub(super) fn abandoned(slot: &Path) -> bool {
     let closed = slot.join(CLOSED);
     if pid == std::process::id()
         || !fs::symlink_metadata(slot).is_ok_and(|m| m.is_dir() && !linked(&m))
+        || keep(slot)
         || !receipt(&closed)
         || !identity(slot).is_ok_and(|id| fs::read_to_string(closed).is_ok_and(|s| s == id))
     {

@@ -3032,11 +3032,12 @@ impl AgentControl {
                     return fail("That worker does not belong to this bot.");
                 };
                 if let Some(tab) = worker_tab(worker, &state.tabs).filter(|tab| tab.busy) {
+                    let assignment = self.worker_assignment(&id, tab);
                     let response = self
                         .host
                         .command(
                             &tab.tab_id,
-                            &json!({ "type": "abort" }),
+                            &json!({ "type": "abort", "origin": {"surface":"bot-worker-stop"} }),
                             Deadline::Ms(self.tuning.state_timeout_ms),
                         )
                         .await?;
@@ -3047,6 +3048,14 @@ impl AgentControl {
                                 .as_deref()
                                 .unwrap_or("Could not stop the worker."),
                         );
+                    }
+                    if let Some((item, generation)) = assignment {
+                        self.owner_item_for(
+                            &json!({"id":item,"wait":"일시정지"}),
+                            false,
+                            Some(generation),
+                        )
+                        .await?;
                     }
                 }
             }
@@ -3460,7 +3469,7 @@ pub(super) fn bot_context(
     let queued = queue::queued_items(&bot.id);
     let brief = |item: &ItemRecord| {
         let mut value =
-            json!({ "number": item.number, "title": item.title, "status": item.status });
+            json!({ "number": item.number, "title": item.title, "status": item.bot_status() });
         if let Some(question) = &item.question {
             value["question"] = serde_json::to_value(question).unwrap_or(Value::Null);
         }
@@ -3480,7 +3489,10 @@ pub(super) fn bot_context(
                     value[key] = Value::Bool(true);
                 }
             }
-        } else if !queued && super::items::needs_check(state, item, bot, now) {
+        } else if item.stage.is_none()
+            && !queued
+            && super::items::needs_check(state, item, bot, now)
+        {
             value["needsCheck"] = Value::Bool(true);
         }
         value

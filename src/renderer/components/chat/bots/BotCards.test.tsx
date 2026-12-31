@@ -225,6 +225,18 @@ describe("bot card surfaces", () => {
 		expect(document.querySelector('[data-bot-card-item="2"]')?.textContent).toContain("#2 Test copy");
 		expect(document.querySelector('[data-item-glyph="canceled"]')).toBeNull();
 	});
+	it.each(["review", "merge"])("recognizes %s in a tool reply without a live item", async stage => {
+		await render(
+			<BotToolCard
+				kind="itemNotes"
+				toolName="momo_item"
+				args={{ action: "set", item: "3", status: stage }}
+				result={{ content: [{ type: "text", text: `Item #3 [${stage}] Check` }] }}
+				failed={false}
+			/>,
+		);
+		expect(document.querySelector('[data-bot-card-item="3"] [data-item-glyph="review"]')).not.toBeNull();
+	});
 	it("expands item mail and automation results and honors hidden kinds", async () => {
 		const changes = [1, 2, 3, 4].map(n => `Item #${n} “Docs” [done]: The owner commented: Thanks`).join("\n");
 		await render(

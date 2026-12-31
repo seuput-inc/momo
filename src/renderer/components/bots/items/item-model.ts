@@ -12,7 +12,7 @@ import { activityAt, othersLast } from "../../../../shared/item-activity";
 import type { ListedItem } from "../../../../shared/items-v2";
 import { uiLocale } from "../../../lib/format";
 import type { HomeWork } from "../bot-home-order";
-import { displayStatus, ITEM_GROUPS, type ItemGroupId, isClosed, isSnoozed } from "./item-status";
+import { boardWork, displayStatus, ITEM_GROUPS, type ItemGroupId, isClosed, isSnoozed } from "./item-status";
 
 export { ITEM_GROUPS, type ItemGroupId, isClosed, isSnoozed };
 export type ItemGroups = Record<ItemGroupId, ListedItem[]>;
@@ -29,7 +29,7 @@ export const GROUP_FOLDED: Record<ItemGroupId, boolean> = {
 export const GROUP_ROWS = 5;
 
 export function itemGroupOf(item: ListedItem, now: number, work?: HomeWork, paused = false) {
-	return displayStatus(item.status, work ?? item.startup, isSnoozed(item, now), paused);
+	return displayStatus(item.status, boardWork(item, work ?? item.startup), isSnoozed(item, now), paused);
 }
 
 /** Changed by anyone but the owner since the owner last opened its bot's Items tab. */

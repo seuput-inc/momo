@@ -139,6 +139,122 @@ async fn setup_and_queued_branches_are_live_until_they_finish_on_both_boards() {
 }
 
 #[tokio::test]
+async fn explicit_stages_survive_without_a_worker_and_keep_the_paired_status_compatible() {
+    let root = Scratch::new();
+    let (host, _, bot) = ada(&root, Mails::default(), |_, _| None).await;
+    let tool = |args| host.run("bot1", "momo_item", args, None);
+    let add = tool(json!({"action":"add","title":"First","status":"review"})).await;
+    assert!(
+        !add.is_error && add.text.contains("(review)"),
+        "{}",
+        add.text
+    );
+    let id = host.items().find(&bot, "#1").unwrap().unwrap().id.clone();
+    let detail = json!({"protocol":2,"action":"itemDetail","bot":bot,"id":id});
+    for stage in ["review", "merge"] {
+        if stage == "merge" {
+            let set = tool(json!({"action":"set","item":"#1","status":stage})).await;
+            assert!(
+                !set.is_error && set.text.contains("[merge]"),
+                "{}",
+                set.text
+            );
+        }
+        let comment = tool(json!({"action":"comment","item":"#1","text":"note"})).await;
+        assert!(!comment.is_error, "{}", comment.text);
+        let list = tool(json!({"action":"list","status":stage})).await;
+        assert!(
+            list.text.contains(&format!("#1 [{stage}] First")),
+            "{}",
+            list.text
+        );
+        let saved = host.items().committed_get(&id).unwrap();
+        assert!(saved.is_open() && saved.work.is_none() && saved.evidence.is_empty());
+        assert_eq!(saved.bot_status(), stage);
+        let feed = peer_feed(&host, None);
+        let full = host.items_answer_from(&detail).await.unwrap();
+        let legacy = host.bots_state();
+        for row in [&feed["open"][0], &full["item"], &legacy["items"][0]] {
+            assert_eq!(row["status"], "working");
+            assert_eq!(row["stage"], stage);
+            assert!(row.get("reviewPassed").is_none());
+        }
+    }
+    let changed = host.items().get(&id).unwrap().events[2].clone();
+    assert_eq!(changed.kind, "status");
+    assert_eq!(changed.from.as_deref(), Some("review"));
+    assert_eq!(changed.text.as_deref(), Some("merge"));
+    for status in ["working", "waiting", "planned", "done"] {
+        let set = tool(json!({"action":"set","item":"#1","status":status})).await;
+        assert!(!set.is_error, "{}", set.text);
+        let saved = host.items().committed_get(&id).unwrap();
+        assert_eq!(saved.status, status);
+        assert!(saved.stage.is_none());
+        let reset = tool(json!({"action":"set","item":"#1","status":"review"})).await;
+        assert!(!reset.is_error, "{}", reset.text);
+    }
+    let ask = tool(json!({"action":"set","item":"#1","ask":"Which?"})).await;
+    assert!(!ask.is_error, "{}", ask.text);
+    let saved = host.items().committed_get(&id).unwrap();
+    assert_eq!(saved.bot_status(), "needs_you");
+    assert!(saved.stage.is_none() && saved.question.is_some());
+}
+
+#[tokio::test]
+async fn bot_stages_keep_the_worker_binding_and_checkout_without_starting_or_closing_tabs() {
+    let root = Scratch::new();
+    let (host, calls) = rig_files(
+        bot_world(root.0.to_str().unwrap()),
+        Caps::default(),
+        &bot_files(&root),
+        bots_main(Mails::default(), |_, _| None),
+    );
+    own_rows(&host, &root, "Held");
+    host.observe_bots();
+    let work = serde_json::from_value(json!({
+        "generation":2,"requestedBy":"/s/bot.jsonl","effectKey":"open-2",
+        "acceptedTab":"work1","session":"/s/work.jsonl"
+    }))
+    .unwrap();
+    host.items().commit_work("collision", work).unwrap();
+    let original = host.items().committed_get("collision").unwrap();
+    let catalog = [json!({"path":"/s/work.jsonl","cwd":"/checkout"})];
+    for stage in ["review", "merge", "working"] {
+        let result = host
+            .run(
+                "bot1",
+                "momo_item",
+                json!({"action":"set","item":"#1","status":stage}),
+                None,
+            )
+            .await;
+        assert!(!result.is_error, "{}", result.text);
+        let row = host.items().committed_get("collision").unwrap();
+        assert_eq!(row.work, original.work);
+        assert_eq!(row.links, original.links);
+        assert!(row.is_open() && row.closed.is_none());
+        for users in [host.build_users().unwrap(), host.checkout_users().unwrap()] {
+            assert!(host.working_folders(&users, &catalog).contains("/checkout"));
+        }
+    }
+    host.host.port().fresh().await.unwrap();
+    for (method, args) in calls.lock().unwrap().iter() {
+        assert!(
+            !matches!(
+                method.as_str(),
+                "spawn" | "removeSafeWorktree" | "deleteStored" | "deleteSession"
+            ),
+            "{method}"
+        );
+        assert!(method != "view" || args["event"]["how"] != "close");
+        assert!(
+            method != "command" || args["command"]["type"] == "agent_control_bot",
+            "{args}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn only_the_latest_current_review_passes_on_summary_and_detail() {
     let root = Scratch::new();
     let (host, _) = rig(

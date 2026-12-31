@@ -1,8 +1,21 @@
-import type { Item, ItemStatus } from "../../../../shared/bots";
+import { ITEM_STAGES, ITEM_STATUSES, type Item, type ItemStatus } from "../../../../shared/bots";
 import type { HomeWork } from "../bot-home-order";
 
 export const ITEM_GROUPS = ["waiting", "working", "review", "merge", "planned", "done"] as const;
 export type ItemGroupId = (typeof ITEM_GROUPS)[number];
+
+export type BoardStatus = ItemStatus | NonNullable<Item["stage"]>;
+
+/** Status words in item history and tool replies also include the stages chosen by the bot. */
+export function isBoardStatus(value: string): value is BoardStatus {
+	return ITEM_STATUSES.some(status => status === value) || ITEM_STAGES.some(stage => stage === value);
+}
+
+/** A bot's choice governs the label and sort order. Session controls still follow the actual worker. */
+export function boardWork(item: { status: string; stage?: Item["stage"] }, work?: HomeWork): HomeWork | undefined {
+	if (item.status !== "working" || !item.stage) return work;
+	return item.stage === "review" && work === "reviewing" ? work : item.stage;
+}
 
 /** Cancellation stays addressable in history but has no board group. */
 export function displayStatus(

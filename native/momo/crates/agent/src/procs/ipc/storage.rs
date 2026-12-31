@@ -116,10 +116,43 @@ async fn known_projects(profile: &Path) -> Result<Vec<Value>, Fault> {
         .collect())
 }
 
+// The journal is append-only and can contain rows from newer versions. Bound the
+// 15-second settings response and expose only known fields, never the raw journal.
+const RECENT_REMOVALS: usize = 50;
+
+fn recent_removals(rows: &[Value]) -> (Vec<Value>, bool) {
+    let mut recent = rows.iter().enumerate().rev().filter_map(|(index, row)| {
+        let mut fields = serde_json::Map::new();
+        for (key, value) in row.as_object()? {
+            let valid = match key.as_str() {
+                "repo" | "path" | "branch" | "commit" | "source" | "trigger" | "reason" => {
+                    value.as_str().is_some_and(|s| !s.trim().is_empty())
+                }
+                "at" => value
+                    .as_u64()
+                    .is_some_and(|ms| (1..=8_640_000_000_000_000).contains(&ms)),
+                "folderRemoved" | "branchRemoved" => value.is_boolean(),
+                _ => false,
+            };
+            if valid {
+                fields.insert(key.clone(), value.clone());
+            }
+        }
+        if fields.is_empty() {
+            return None;
+        }
+        fields.insert("index".into(), json!(index));
+        Some(Value::Object(fields))
+    });
+    let rows = recent.by_ref().take(RECENT_REMOVALS).collect();
+    (rows, recent.next().is_some())
+}
+
 async fn cleanup_report(runtime: CleanupRuntime) -> Result<Value, Fault> {
     on_pool(
         move || {
             let state = rules::read_state(&runtime.file, crate::clock::now_ms())?;
+            let (removals, more_removals) = recent_removals(&state.removals);
             let next = runtime
                 .next_run_at
                 .filter(|_| state.rules.any_on() && runtime.automatic);
@@ -131,6 +164,8 @@ async fn cleanup_report(runtime: CleanupRuntime) -> Result<Value, Fault> {
                 "rules": state.rules,
                 "projects": state.projects,
                 "runs": state.runs,
+                "removals": removals,
+                "moreRemovals": more_removals,
                 "running": runtime.running,
                 "nextRunAt": next,
                 "automatic": runtime.automatic,
@@ -676,6 +711,8 @@ mod tests {
             json!({"enabled":false,"afterDays":30})
         );
         assert_eq!(before["previewSeen"], false);
+        assert_eq!(before["removals"], json!([]));
+        assert_eq!(before["moreRemovals"], false);
         assert_eq!(before["automatic"], false);
         assert_eq!(before["nextRunAt"], Value::Null);
         assert_eq!(
@@ -744,6 +781,34 @@ mod tests {
             false
         );
         let file = here.join("disk-care/cleanup.json");
+        let mut state: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let mut rows: Vec<_> = (0..RECENT_REMOVALS)
+            .map(|n| json!({"path":format!("/workspace/{n}"), "folderRemoved":true}))
+            .collect();
+        rows.push(
+            json!({"branch":"topic", "branchRemoved":true, "folderRemoved":false,
+            "at":1234,"trigger":"pressure","reason":"merged","commit":"abcd",
+            "source":"worktree-landed","repo":"/project","future":42}),
+        );
+        rows.extend([
+            Value::Null,
+            json!({"at":u64::MAX,"path":42,"branchRemoved":"yes"}),
+        ]);
+        state["removals"] = Value::Array(rows);
+        let contents = state.to_string();
+        std::fs::write(&file, &contents).unwrap();
+        let report = read().await.unwrap().unwrap();
+        let recent = report["removals"].as_array().unwrap();
+        assert_eq!(recent.len(), RECENT_REMOVALS);
+        assert_eq!(report["moreRemovals"], true);
+        assert_eq!(
+            recent[0],
+            json!({"index":RECENT_REMOVALS,"branch":"topic",
+            "branchRemoved":true,"folderRemoved":false,"at":1234,"trigger":"pressure",
+            "reason":"merged","commit":"abcd","source":"worktree-landed","repo":"/project"})
+        );
+        assert_eq!(recent.last().unwrap()["path"], "/workspace/1");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), contents);
         std::fs::write(&file, "broken").unwrap();
         assert_eq!(run().await.unwrap().unwrap()["kind"], "failed");
         assert_eq!(std::fs::read_to_string(file).unwrap(), "broken");

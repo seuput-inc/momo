@@ -319,6 +319,24 @@ it("shows the condition with each check and never treats an earlier pass as curr
 	expect(checks()?.textContent).toBe("Unverified");
 });
 
+it.each([
+	["review", "In review"],
+	["merge", "Ready to merge"],
+] as const)(
+	"shows the bot's %s choice on a paired list, detail and history without any worker",
+	async (stage, label) => {
+		item.stage = stage;
+		item.events.push({ id: 53, at, actor: "bot", kind: "status", from: "working", text: stage });
+		publish();
+		await mount();
+		const group = `[data-bot-items-group="${stage}"]`;
+		expect(document.querySelector(`${group} [data-bot-item="7"] [data-worker-badge]`)?.textContent).toBe(label);
+		await click('[data-bot-item-open="i"]');
+		expect(document.querySelector('[data-bot-item-status="working"] [data-worker-badge]')?.textContent).toBe(label);
+		expect(document.querySelector('[data-bot-item-event="status"]')?.textContent).toContain(`moved it to ${label}`);
+	},
+);
+
 it("keeps a reported worker in review on the paired list and detail until a session resumes", async () => {
 	item.links = [{ kind: "session", ref: "/worker", state: "done" }];
 	item.events.push({ id: 53, at, actor: "bot", kind: "worker", state: "done", link: "/worker" });

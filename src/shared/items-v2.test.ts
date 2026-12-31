@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod/mini";
 import {
 	ItemChangeRequestSchema,
 	ItemChangeResultSchema,
@@ -41,6 +42,41 @@ const detail = { protocol: 2, action: "itemDetail", id: "i1", bot: bot.id } as c
 const receipt = { protocol: 2, action: "itemReceipt", id: "i1", bot: bot.id, requestId: "retry" } as const;
 
 describe("protocol 2 across host versions", () => {
+	it("keeps staged and unstaged items in one list for both generations of readers", () => {
+		const rows = [
+			{ ...item(1), status: "working" },
+			{ ...item(2), status: "working", stage: "review" },
+			{ ...item(3), status: "working", stage: "merge" },
+		];
+		const seed = parseItemsV2Reply(feed, projectLegacyItemsV2(feed, old(rows)));
+		if (seed.kind !== "seed") throw new Error("Expected seed");
+		expect(seed.open.map(row => row.stage)).toEqual([undefined, "review", "merge"]);
+		const change = {
+			protocol: 2,
+			kind: "delta",
+			version: "v2",
+			base: seed.version,
+			set: seed.open,
+			remove: [],
+			counts: {},
+		};
+		expect(parseItemsV2Reply({ ...feed, since: seed.version }, change)).toEqual(change);
+		// v0.18.68 validates status strictly but strips unknown row fields.
+		const previous = z.array(
+			z.object({
+				id: z.string(),
+				status: z.enum(["planned", "working", "waiting", "needs_you", "done", "canceled"]),
+			}),
+		);
+		expect(previous.parse(seed.open)).toEqual(rows.map(({ id, status }) => ({ id, status })));
+		expect(previous.safeParse([...seed.open, { id: "bad", status: "review" }]).success).toBe(false);
+		expect(() => parseItemsV2Reply(feed, { ...seed, open: [{ ...seed.open[0], status: "merge" }] })).toThrow();
+		for (const stage of ["review", "merge"]) {
+			const state = old([{ ...rows[0], stage }]);
+			expect(parseItemsV2Reply(detail, projectLegacyItemsV2(detail, state)).item.stage).toBe(stage);
+		}
+	});
+
 	it("negotiates read receipts only from a versioned base (#1098)", () => {
 		const seed = {
 			protocol: 2,

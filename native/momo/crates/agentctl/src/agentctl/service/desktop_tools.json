@@ -1324,12 +1324,14 @@
             "enum": [
               "planned",
               "working",
+              "review",
+              "merge",
               "waiting",
               "needs_you",
               "done",
               "canceled"
             ],
-            "description": "add, set, list: its status."
+            "description": "add, set, list: its status. review and merge set the board stage. working clears it."
           },
           "ask": {
             "type": "string",
@@ -3536,6 +3538,8 @@
           "enum": [
             "planned",
             "working",
+            "review",
+            "merge",
             "waiting",
             "needs_you",
             "done",

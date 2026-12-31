@@ -38,7 +38,7 @@ Momo distributes sessions across each role's pool in Settings › Orchestration 
 
 - **Build caches.** For done or canceled items, Momo on macOS can reclaim ignored, rebuildable output (`target/`, `.next*`, `node_modules`, `out/`, `dist/`) after two idle hours even on unmerged branches. Other idle worktrees with no open tab qualify after three days, or two hours when the disk runs low.
 - **Merged worktrees.** After the idle grace period Momo can remove a clean, linked worktree under its `workspaces/` root and its local `momo/agent/*` branch. The tip must be fully merged into `dev`, `main` or the remote default (`git merge-base --is-ancestor`). Missing session history and past owner input are fine. This never authorizes deleting a saved session.
-- **Keep the worktree** if it is the main checkout, outside Momo's root or reached through a symlink. Any active session, process, open item (`working`, `waiting`, `needs_you`), recent change, staged or unstaged edit, untracked file, secret, `.env` or local database blocks removal. Only verified ignored build caches may remain.
+- **Keep the worktree** if it is the main checkout, outside Momo's root or reached through a symlink. Any active session, process, open item (including `working`, `review`, `merge`, `waiting`, `needs_you`), recent change, staged or unstaged edit, untracked file, secret, `.env` or local database blocks removal. Only verified ignored build caches may remain.
 
 **Delegate only leftover cache and temp cleanup.** Send exact paths to a Full Access `worktree: false` worker in a stable folder outside bot folders and code checkouts. Only a worker opened directly by a bot gets this exception. It must independently verify every condition again before deletion. Leave the whole target if a check fails or evidence is missing.
 
@@ -74,7 +74,7 @@ In a bot chat, call `momo_session_open` with the item numbers from your board. O
 
 ## Collect
 
-In a bot chat, update the board in the same turn as each result, even with `NO_REPLY`. After verification and the agreed merge or handoff, close completed work with `momo_item done`. Reconcile past releases and resolved waits immediately. Use `momo_item cancel` for confirmed duplicates or obsolete work and note the reason. Keep remaining scope, `done_means`, `after`, `wait` and the next step current so another chat can continue.
+In a bot chat, update the board in the same turn as each result, even with `NO_REPLY`. Use `momo_item set` with `status: "review"` during review or `status: "merge"` when only the merge remains. Both keep the item open. After verification and the agreed merge or handoff, close completed work with `momo_item done`. Reconcile past releases and resolved waits immediately. Use `momo_item cancel` for confirmed duplicates or obsolete work and note the reason. Keep remaining scope, `done_means`, `after`, `wait` and the next step current so another chat can continue.
 
 Children tell you: each report (`momo_report`) lands in your session as a quiet line between your steps while you work, ends a `wait` you are in, and a `done`, `review`, `question` or `blocked` wakes you when you are idle; so end your turn (or wait on your own jobs) after dispatching instead of polling. To block on them now, one `momo_session_result` with `sessions: [ids]` and `wait: true`; `until: "any"` returns at the first finish. Never poll `momo_sessions` in a loop.
 

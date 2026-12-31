@@ -8,22 +8,23 @@
  * The first run after the update only previews: its list shows here, and only once this section showed it does the
  * runner start deleting (`cleanupPreviewSeen`). A deletion is real; nothing is saved (`disk/cleanup-runner.ts`).
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
 	AUTO_CLEANUP_MAX_DAYS,
 	AUTO_CLEANUP_MIN_DAYS,
 	type AutoCleanupProjectPolicy,
+	type AutoCleanupRemoval,
 	type AutoCleanupReport,
 	type AutoCleanupRuleKey,
 	type AutoCleanupRules,
 	type AutoCleanupRun,
 	anyAutoCleanupRuleOn,
 } from "../../../shared/auto-cleanup";
-import { basename, formatBytes } from "../../lib/format";
+import { basename, formatBytes, formatClockFull, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useTimeAgo } from "../../lib/now-tick";
 import { toastError } from "../../stores/toast";
-import { Badge, Button, StatusDot } from "../common";
+import { Badge, Button, Collapse, DisclosureButton, StatusDot } from "../common";
 import {
 	SettingsAdvanced,
 	SettingsNumberRow,
@@ -128,6 +129,110 @@ function PreviewNotice({ run }: { run: AutoCleanupRun }) {
 					</ul>
 				)}
 			</div>
+		</div>
+	);
+}
+
+const HISTORY_PAGE = 5;
+
+function RemovalRow({ row }: { row: AutoCleanupRemoval }) {
+	const t = useT();
+	const unknown = t("autoCleanup.history.unknown");
+	const na = t("autoCleanup.history.na");
+	const branchOnly = !row.path && row.folderRemoved === false && row.branchRemoved === true;
+	const noBranch = !row.branch && row.branchRemoved === false && row.folderRemoved === true;
+	const outcome = (removed?: boolean) =>
+		removed === undefined ? unknown : t(removed ? "autoCleanup.history.deleted" : "autoCleanup.history.kept");
+	const label = (field: "trigger" | "reason", code?: string) => {
+		const key = `autoCleanup.${field}.${code}`;
+		const value = t(key);
+		return value === key ? unknown : value;
+	};
+	const date = row.at ? new Date(row.at) : null;
+	return (
+		<li
+			tabIndex={-1}
+			className="space-y-1 py-2 text-sc-sm text-(--sc-text-secondary) [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-(--sc-focus-ring)"
+		>
+			<div className="flex flex-wrap items-baseline justify-between gap-x-2">
+				<span className="text-sc-md font-medium text-(--sc-text)">
+					{branchOnly ? t("autoCleanup.history.branchOnly") : basename(row.path) || unknown}
+				</span>
+				{date && Number.isFinite(date.getTime()) ? (
+					<time dateTime={date.toISOString()} title={formatClockFull(row.at)} className="tabular-nums">
+						{date.toLocaleString(uiLocale(), { dateStyle: "medium", timeStyle: "medium" })}
+					</time>
+				) : (
+					t("autoCleanup.history.unknownTime")
+				)}
+			</div>
+			<p>
+				{t("autoCleanup.history.cause", {
+					trigger: label("trigger", row.trigger),
+					reason: label("reason", row.reason),
+				})}
+			</p>
+			<p>
+				{t("autoCleanup.history.result", {
+					folder: branchOnly ? na : outcome(row.folderRemoved),
+					branch: noBranch ? na : outcome(row.branchRemoved),
+				})}
+			</p>
+			<div className="select-text text-sc-xs">
+				<p>
+					{branchOnly
+						? t("autoCleanup.history.repo", { repo: row.repo ?? unknown })
+						: (row.path ?? t("autoCleanup.history.unknownPath"))}
+				</p>
+				<p>{t("autoCleanup.history.branch", { branch: noBranch ? na : (row.branch ?? unknown) })}</p>
+				<p>{t("autoCleanup.history.commit", { commit: row.commit ?? unknown })}</p>
+			</div>
+		</li>
+	);
+}
+
+function RemovalHistory({ report }: { report: AutoCleanupReport }) {
+	const t = useT();
+	const [open, setOpen] = useState(false);
+	const [limit, setLimit] = useState(HISTORY_PAGE);
+	const rows = report.removals ?? [];
+	const list = useRef<HTMLOListElement>(null);
+	// Move past the previous page only on Show more, never on a scheduled refresh.
+	useLayoutEffect(() => {
+		if (limit > HISTORY_PAGE) list.current?.querySelectorAll("li")[limit - HISTORY_PAGE]?.focus();
+	}, [limit]);
+	return (
+		<div data-cleanup-history="">
+			<DisclosureButton
+				className="min-h-10 text-sc-md font-medium text-(--sc-text-secondary)"
+				onToggle={() => setOpen(!open)}
+				open={open}
+			>
+				{t("autoCleanup.history.title")}
+			</DisclosureButton>
+			<Collapse open={open} className="pb-2">
+				{rows.length === 0 ? (
+					<p className="text-sc-sm text-(--sc-text-muted)">{t("autoCleanup.history.empty")}</p>
+				) : (
+					<>
+						{report.moreRemovals && (
+							<p className="text-sc-sm text-(--sc-text-muted)">
+								{t("autoCleanup.history.recent", { count: rows.length })}
+							</p>
+						)}
+						<ol ref={list} className="divide-y divide-(--sc-line)">
+							{rows.slice(0, limit).map(row => (
+								<RemovalRow key={row.index} row={row} />
+							))}
+						</ol>
+						{rows.length > limit && (
+							<Button size="sm" variant="secondary" onClick={() => setLimit(limit + HISTORY_PAGE)}>
+								{t("autoCleanup.history.more")}
+							</Button>
+						)}
+					</>
+				)}
+			</Collapse>
 		</div>
 	);
 }
@@ -254,6 +359,7 @@ export function AutoCleanupSection() {
 					</div>
 				}
 			/>
+			<RemovalHistory report={report} />
 			<RuleRows disabled={busy} onChange={setRules} prefix="auto-cleanup" rules={report.rules} />
 			<div className="py-1.5">
 				<p className="mt-1 text-sc-md text-(--sc-text-muted)" data-auto-cleanup-branch-note>

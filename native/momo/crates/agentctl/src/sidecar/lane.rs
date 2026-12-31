@@ -4128,7 +4128,10 @@ impl Lane {
     /// folder (`AgentBackend::begin_new_session`), and main hydrates the empty tab from the answer, as after omp's.
     fn agent_new_session(&mut self, seq: u64, request: &Value, reply: StockReply) {
         let old_session = self.suggest_session();
-        if let Err(fault) = self.agent.begin_new_session() {
+        if let Err(fault) = self
+            .agent
+            .begin_new_session_with_scratch(self.scratch_can_close())
+        {
             let _ = reply.send(Err(fault));
             return;
         }
@@ -7469,12 +7472,44 @@ impl Lane {
         }
     }
 
+    // Idle is a runtime state. Only the board can confirm completion.
+    fn scratch_can_close(&self) -> bool {
+        if !self
+            .agent
+            .control_env
+            .contains_key(crate::agent::worker_scratch::ENV)
+        {
+            return false;
+        }
+        if self.item_worker_peer.is_some() {
+            return false;
+        }
+        let Some(file) = self.items_file.as_deref() else {
+            // Standalone lanes without an item journal have no board assignment.
+            return self.item_worker_tab.is_none();
+        };
+        let Some(session) = self.session_path.as_deref().or_else(|| {
+            self.agent
+                .resume_handle
+                .as_ref()
+                .map(|h| h.native_id.as_str())
+        }) else {
+            return false;
+        };
+        let Some(control) = crate::agentctl::service::for_items_file(file.as_ref()) else {
+            return false;
+        };
+        let items = control.items();
+        let mut bindings = items.worked_for(session);
+        matches!(bindings.next(), Some((_, true))) && bindings.all(|(_, finished)| finished)
+    }
+
     // formal/session-processes `Close`: the tab's tag ends only after the omps it stopped have exited.
     fn dispose(&mut self, stdin_grace: Duration) {
         // Quit also releases the window's tabs. Their saved conversations
         // survive stopAll and the core's final Shutdown.
         self.agent
-            .remove_scratch_on_drop(!self.quit && !self.is_busy());
+            .remove_scratch_on_drop(!self.quit && !self.is_busy() && self.scratch_can_close());
         self.disposed = true;
         // A title request still on its way stops with its tab, its throwaway session too.
         self.agent.cancel_title();
@@ -8500,6 +8535,107 @@ mod codex_r10_lane_tests {
         runtime.block_on(async { resumed.dispose(Duration::ZERO) });
         drop(resumed);
         assert!(!original.exists());
+    }
+
+    #[test]
+    fn worker_scratch_idle_close_requires_a_finished_item_and_no_keep() {
+        use crate::agentctl::journal::{items::ItemRecord, system_clock};
+        use crate::agentctl::service::{self, AgentControl, Files, host::Caps, tuning::Tuning};
+        use std::{fs, path::PathBuf};
+        const CHILD: &str = "MOMO_TEST_SCRATCH_CLOSE";
+        if std::env::var_os(CHILD).is_none() {
+            let temp = tempfile::tempdir().unwrap();
+            assert!(
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .arg("--exact")
+                    .arg(std::thread::current().name().unwrap())
+                    .env(CHILD, "1")
+                    .env("TMPDIR", temp.path())
+                    .env("TEMP", temp.path())
+                    .env("TMP", temp.path())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            return;
+        }
+        let profile = tempfile::tempdir().unwrap();
+        let items = profile.path().join("items.json");
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let id = 0x1365_0000_0000;
+        let (frames, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let control = runtime.block_on(async {
+            let port = crate::ports::Port::open(
+                &crate::server::test_events(&frames),
+                id,
+                Default::default(),
+            )
+            .unwrap();
+            AgentControl::new(
+                port,
+                Caps::default(),
+                &Files {
+                    items: Some(items.clone()),
+                    ..Default::default()
+                },
+                Tuning::default(),
+                system_clock(),
+            )
+            .unwrap()
+        });
+        service::test_register(id, control.clone());
+        for (tab, status, keep, quit) in [
+            ("finished", "done", None, false),
+            ("idle", "working", None, false),
+            ("unknown", "", None, false),
+            ("manual", "done", Some("KEEP.txt"), false),
+            ("replace", "done", Some("work/KEEP.txt"), false),
+            ("automatic", "done", Some("work/KEEP.txt"), false),
+            ("quit", "done", Some("KEEP.txt"), true),
+        ] {
+            if !status.is_empty() {
+                control.items().add(ItemRecord {
+                    id: tab.into(), bot: "bot".into(), title: "scratch".into(), status: status.into(),
+                    work: Some(serde_json::from_value(json!({"generation":1,"requestedBy":"bot","effectKey":"open","acceptedTab":tab,"session":tab})).unwrap()),
+                    ..Default::default()
+                }).unwrap();
+            }
+            let (mut lane, ..) = omp_handoff_lane(tab);
+            lane.items_file = Some(items.to_string_lossy().into_owned());
+            lane.item_worker_tab = Some(tab.into());
+            lane.session_path = Some(tab.into());
+            lane.agent.accounts_override = Some(crate::accounts::registry_for_dir(profile.path()));
+            lane.agent.prepare_scratch(&lane.cwd, Some(tab));
+            lane.agent.worker = true;
+            let work = PathBuf::from(&lane.agent.control_env[crate::agent::worker_scratch::ENV]);
+            let slot = work.parent().unwrap();
+            fs::write(work.join("progress"), "draft").unwrap();
+            if let Some(name) = keep {
+                fs::write(slot.join(name), "retain").unwrap();
+            }
+            if tab == "replace" {
+                lane.agent
+                    .begin_new_session_with_scratch(lane.scratch_can_close())
+                    .unwrap();
+            } else {
+                runtime.block_on(async {
+                    lane.command(Command::Dispose {
+                        stdin_grace: Duration::ZERO,
+                        quitting: quit,
+                    });
+                });
+            }
+            drop(lane);
+            if tab == "finished" {
+                assert!(!slot.exists());
+            } else {
+                assert_eq!(fs::read(work.join("progress")).unwrap(), b"draft", "{tab}");
+                if let Some(name) = keep {
+                    assert_eq!(fs::read(slot.join(name)).unwrap(), b"retain");
+                }
+            }
+        }
+        service::test_unregister(id);
     }
 
     #[test]

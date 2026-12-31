@@ -37,6 +37,7 @@ Put these in every brief to an implementer or a reviewer. A project's own rules 
 
 ## Review by risk
 
+- In bot chats, use `momo_item set` with `status: "review"` during review, `status: "working"` for further fixes and `status: "merge"` once the work is ready to merge. The label grants no approval.
 - **Low risk** (docs, tests, copy, a small contained change): the coordinator reads the diff. No review session.
 - **Ordinary change**: one review of the whole diff that reports everything at once.
 - **High risk** (user data, security or permissions, migrations, concurrency, release or update paths): one review by a session that did not write it, with the failure to look for named in the brief.
