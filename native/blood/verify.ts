@@ -10,6 +10,7 @@ import { cpuTimeMs } from "../../scripts/session-footprint";
 import { deal } from "../../scripts/shard-deal";
 import { workerBudget } from "../../scripts/worker-budget";
 import { fillText } from "../../src/shared/fill-text";
+import { isConflictStatus, stagedState } from "../../src/shared/git-status";
 import { changelogSummary } from "../../src/shared/release-summary";
 import { compareVersions, isNewer, majorOf } from "../../src/shared/version";
 import { sequenceCases } from "./sequence";
@@ -252,6 +253,10 @@ const literals = messages.map(({ template, params }) => ({
 	params: Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])),
 }));
 compare("fill_text", literals, (_, i) => fillText(messages[i].template, messages[i].params));
+
+const codes = [..." MTADRCU?!"];
+const statuses = ["", ...codes, ...codes.flatMap(x => codes.map(y => x + y)), "M U", "🍑", "🍑U"];
+compare("git_status", statuses, code => ({ conflict: isConflictStatus(code), staged: stagedState(code) }));
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);

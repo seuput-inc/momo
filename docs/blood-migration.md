@@ -169,3 +169,20 @@ An absent installed version has no order and always sets the newer flag.
 The text pilots share JavaScript whitespace handling for trimming. The TS
 adapter stringifies translation parameters before the Blood call and feeds
 the original string or number values to the reference function.
+
+## Fourth milestone
+
+These pilots compare in-memory projections. No Git commands, sidebar changes,
+window operations or Playwright discovery are involved in the Blood programs.
+
+| Order and source | Input and comparison | Boundary to preserve |
+| --- | --- | --- |
+| 1. [Git status](../src/shared/git-status.ts) | Classify synthetic porcelain strings for conflicts and staging. | Unmerged paths override the index state. Missing columns count as spaces. |
+| 2. [orderByManual](../src/shared/sidebar-rows.ts) | Sort row indices from keys, pin membership, manual positions and timestamps. | Preserve input order for ties and the last manual position for repeated keys. |
+| 3. [holdPlaces](../src/shared/sidebar-rows.ts) | Refresh visible rows in place using drop or placeholder behavior. | Ignore newly added rows until the list is released. Use the latest matching row. |
+| 4. [splitForPlacement](../src/shared/split-layout.ts) | Compute axis, ratio and pane order for two supplied leaves. | Keep optional pane views and the identity of each tab. |
+| 5. [planShards](../scripts/e2e-shard.ts) | Estimate costs from valid synthetic suite trees and compare complete shard lists. | Reuse shard_deal, preserve nested groups, skipped cases, capture weights and measured overrides. |
+
+| Entry | Matches | Single-line check (ms) | Edit in disposable copy |
+| --- | ---: | ---: | --- |
+| git_status | 114 | 28.43 | replace DD with MM in the conflict test |
