@@ -1,5 +1,6 @@
 import { normalizeQuery } from "../../src/renderer/lib/command-search";
 import { keyboardInset, layoutKeyboardOpen } from "../../src/renderer/lib/keyboard-inset";
+import { insideCodeFence } from "../../src/renderer/lib/list-continue";
 import { listboxTarget } from "../../src/renderer/lib/listbox-nav";
 import type { Compare } from "./verify";
 
@@ -41,4 +42,20 @@ export function verifyInput(compare: Compare) {
 		inset: keyboardInset({ height, offsetTop: offset, scale }, inner),
 		open: layoutKeyboardOpen(baseline, inner, focused),
 	}));
+
+	const fences = [];
+	for (const indent of ["", "  ", "   ", "    ", "\t"]) {
+		for (const opener of ["``", "```ts", "````", "~~~", "~~~~text"]) {
+			for (const closer of ["", "```", "````\r", "  ```x", "~~~", "~~~~\u3000", "    ~~~~"]) {
+				const lines = ["🧭 문서", indent + opener, "- item", closer, "tail"];
+				const text = lines.join("\n");
+				let start = 0;
+				for (const line of lines) {
+					fences.push({ text, start });
+					start += line.length + 1;
+				}
+			}
+		}
+	}
+	compare("code_fence", fences, ({ text, start }) => insideCodeFence(text, start));
 }

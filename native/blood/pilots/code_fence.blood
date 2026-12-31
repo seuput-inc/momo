@@ -1,0 +1,43 @@
+namespace pilots.code_fence
+
+@derive(std.Json)
+struct Query { text: str, start: u64 }
+
+fn inside(query: Query) -> bool {
+    let marker: u8 = 0
+    let width: u64 = 0
+    let offset: u64 = 0
+    for line in query.text.split("\n") {
+        if offset >= query.start { break }
+        offset += std.utf16.utf8_to_utf16(line).len() + 1
+        let start: u64 = 0
+        while start < line.len() && line.byte(start) == 32 { start += 1 }
+        if start > 3 || start == line.len() { continue }
+        let c = line.byte(start)
+        if c != 96 && c != 126 { continue }
+        let end = start
+        while end < line.len() && line.byte(end) == c { end += 1 }
+        if end - start < 3 { continue }
+        if width == 0 {
+            marker = c
+            width = end - start
+        } else if marker == c && end - start >= width && pilots.js_text.trim(line[end..line.len()]).is_empty() {
+            width = 0
+        }
+    }
+    width > 0
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, bool>(inside)?
+}
+
+test "a shorter or annotated run cannot close a fence" {
+    assert inside(Query { text: "~~~~\n~~~\n~~~~x\n-", start: 15 })
+    assert !inside(Query { text: "~~~\n~~~~ \n-", start: 10 })
+}
+
+test "count the line start in UTF-16 units" {
+    assert !inside(Query { text: "🧭\n~~~\n-", start: 3 })
+    assert inside(Query { text: "🧭\n~~~\n-", start: 7 })
+}
