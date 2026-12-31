@@ -10,6 +10,7 @@ import {
 	ITEM_EVIDENCE_STATUSES,
 	ITEM_LINK_KINDS,
 	ITEM_LINK_STATES,
+	ITEM_STAGES,
 	ITEM_STATUSES,
 	ITEMS_LINKED_MAX,
 	type Item,
@@ -162,6 +163,7 @@ const fields = {
 	usageTotal: tokenMeter.usageTotal,
 	startup,
 	reviewPassed: z.optional(z.literal(true)),
+	stage: z.optional(z.enum(ITEM_STAGES)),
 	id: key,
 	bot: key,
 	number,
@@ -206,6 +208,9 @@ const evidence = z.object({
 });
 const details = z.object({
 	...fields,
+	holderSession: z.optional(z.nullable(text)),
+	live: z.optional(z.literal(true)),
+	workerDone: z.optional(z.literal(true)),
 	touched: z.optional(z.number()),
 	description: optionalText,
 	doneMeans: optionalText,

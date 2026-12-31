@@ -745,15 +745,15 @@ impl AgentControl {
                 WorkerLink::Unknown
             };
             let spawned = tab.agent_worker && link.candidate();
-            let recovered;
-            let tab = if (item_finished == Some(true) || spawned)
+            let before_first_turn = !tab.restored && tab.last_run.is_none();
+            let receipt_only = before_first_turn && tab.recovered_live_worker();
+            let sleeping = before_first_turn
+                && (item_finished == Some(true) || spawned)
                 && tab.agent_worker
-                && !tab.restored
                 && tab.status == TabStatus::Asleep
-                && tab.last_run.is_none()
-                && tab.close_turn.as_ref().is_some_and(|turn| turn.turn == 0)
-                && !self.mailbox.knows(&tab.tab_id)
-            {
+                && tab.close_turn.as_ref().is_some_and(|turn| turn.turn == 0);
+            let recovered;
+            let tab = if (receipt_only || sleeping) && !self.mailbox.knows(&tab.tab_id) {
                 recovered = ControlTab {
                     restored: true,
                     ..tab.clone()
@@ -875,7 +875,9 @@ impl AgentControl {
             }
             if tab.restored {
                 let mut mem = self.mem();
-                if let Some(receipt) = receipt.filter(|_| facts.idle && facts.settled) {
+                if let Some(receipt) = receipt.filter(|_| {
+                    facts.idle && facts.settled && (saved_done || (!bot && item_finished.is_none()))
+                }) {
                     if mem
                         .restored_reports
                         .insert(tab.tab_id.clone(), receipt)
@@ -886,6 +888,11 @@ impl AgentControl {
                 } else {
                     mem.restored_reports.remove(&tab.tab_id);
                 }
+            }
+            // A recovered live id is evidence for accounting only. Do not
+            // re-report, collect or retire it on the strength of that id.
+            if receipt_only {
+                continue;
             }
             // A bot may close an item or merge while its worker is still
             // running. Neither operation is a delivery receipt for that turn.
@@ -1449,6 +1456,7 @@ impl AgentControl {
         tab: &ControlTab,
         saved: &SavedEnding,
         answer: &str,
+        saved_done: bool,
         receipts: &Receipts,
     ) -> bool {
         use crate::agentctl::journal::items::worker_session_key;
@@ -1461,35 +1469,51 @@ impl AgentControl {
         if saved.dispatch == 0
             || tab.device.is_some()
             || caller.device.is_some()
-            || tab.opened_by_session.as_deref() != Some(opener)
+            || !tab.report_opener(caller)
             || self.host.state().parent_of(&tab.tab_id) != Some(caller.tab_id.as_str())
             || self.owed(tab)
         {
             return false;
         }
+        let original = tab.opened_by_session.as_deref().unwrap_or(opener);
         if saved.ending.delivered {
             // A tool result alone does not identify the recipient after a handoff.
+            if !saved_done {
+                return false;
+            }
             return self.bots().all().iter().any(|bot| {
                 bot.workers.iter().any(|w| {
                     w.device.is_none()
                         && self.worker_opened_by_bot(bot, w)
                         && same_worker_session(tab, &w.session)
-                        && w.opened_by_session.as_deref() == Some(opener)
+                        && w.opened_by_session.as_deref() == Some(original)
                 })
             }) || self
                 .send_outbox
                 .as_ref()
-                .is_some_and(|outbox| outbox.opened_worker(opener, None, worker));
+                .is_some_and(|outbox| outbox.opened_worker(original, None, worker));
         }
         let dispatch = format!("d{}", saved.dispatch);
         let text = cut(answer, MESSAGE_MAX_CHARS);
         let report = |sender: &str, receiver: &str| {
             super::super::messages::report_id(&[sender, receiver, "done", &dispatch, &text])
         };
-        let id = report(worker, opener);
-        self.host
-            .outbox()
-            .is_some_and(|outbox| outbox.delivered_done_id(&id))
+        // Regular chats have no bot or board record for retirement_delivery.
+        // Their automatic done receipt still identifies the exact dispatch.
+        let id = report(worker, original);
+        let delivered = self.host.outbox().is_some_and(|outbox| {
+            outbox.delivered_done_id(&id)
+                || (original != opener && outbox.delivered_done_id(&report(worker, opener)))
+        });
+        if !saved_done {
+            return delivered
+                && saved.ending.last.as_deref() == Some(answer)
+                && saved.ending.replied
+                && !saved.ending.waiting
+                && !saved.ending.person_prompted
+                && saved.ending.stop_reason.as_deref() == Some("stop");
+        }
+        delivered
             || receipts
                 .get(&worker_session_key(None, opener))
                 .is_some_and(|ids| ids.contains(&id))
@@ -1619,10 +1643,11 @@ impl AgentControl {
                 s.last.dispatch == dispatch
                     && matches!(s.last.kind, MailKind::Done | MailKind::Review)
             });
-        let receipt = (saved_done
+        let receipt = (tab.restored
+            && !self.mailbox.knows(&tab.tab_id)
             && tab.last_run.is_none()
             && transcript.as_ref().is_some_and(|saved| {
-                self.restored_delivery(caller, tab, saved, &answer, receipts)
+                self.restored_delivery(caller, tab, saved, &answer, saved_done, receipts)
             }))
         .then(|| RestoredReport {
             worker: tab.pin(),

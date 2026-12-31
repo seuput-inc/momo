@@ -514,6 +514,10 @@ async fn a_restored_ready_worker_releases_only_the_delivered_dispatch_to_its_ope
     world.change(|s| {
         s["tabs"][3]["restored"] = json!(true);
         s["tabs"][3]["lastRun"] = Value::Null;
+        for i in [1, 3] {
+            s["tabs"][i]["closeTurn"] = json!({"pool":2,"entry":i,"turn":0});
+            s["tabs"][i]["sessionGeneration"] = json!(i);
+        }
     });
     assert_eq!(control.busy_workers(), ["work1"]);
     control.auto_close("bot1").await.unwrap();
@@ -535,6 +539,34 @@ async fn a_restored_ready_worker_releases_only_the_delivered_dispatch_to_its_ope
     });
     control.auto_close("bot1").await.unwrap();
     assert!(control.busy_workers().is_empty());
+    // The cached receipt must not cover a live turn, a pending approval,
+    // a different conversation generation or a turn waiting for Continue.
+    for (field, value) in [
+        ("busy", json!(true)),
+        ("asks", json!([{"id":"a","request":{"method":"confirm"}}])),
+        ("resuming", json!(true)),
+        ("cutOff", json!("off")),
+        ("lastRun", json!({"id":2,"stopReason":"aborted"})),
+    ] {
+        world.change(|s| s["tabs"][3][field] = value);
+        assert_eq!(control.busy_workers(), ["work1"], "{field}");
+        world.change(|s| {
+            s["tabs"][3].as_object_mut().unwrap().remove(field);
+        });
+    }
+    for i in [1, 3] {
+        world.change(|s| s["tabs"][i]["sessionGeneration"] = json!(4));
+        assert_eq!(control.busy_workers(), ["work1"]);
+        control.auto_close("bot1").await.unwrap();
+        assert_eq!(control.busy_workers(), ["work1"], "generation changed");
+        world.change(|s| s["tabs"][i]["sessionGeneration"] = json!(i));
+        control.auto_close("bot1").await.unwrap();
+        assert!(control.busy_workers().is_empty());
+    }
+    world.change(|s| s["tabs"][1]["sessionPath"] = json!("/s/./bot.jsonl"));
+    control.auto_close("bot1").await.unwrap();
+    assert!(control.busy_workers().is_empty(), "same local opener");
+    assert_eq!(mails(), before);
     control.mailbox.issue("work1", 2);
     assert_eq!(control.busy_workers(), ["work1"]);
     control.host.port().close();
@@ -561,4 +593,165 @@ async fn a_saved_verdict_without_a_delivery_keeps_the_restored_workers_slot() {
     control.auto_close("main0001").await.unwrap();
     assert_eq!(control.busy_workers(), ["kid00001"]);
     control.host.port().close();
+}
+
+// #1339: the budget and open queue span bots and regular chats. A restored
+// unmerged worker stays open, but its delivered dispatch is no longer work.
+#[tokio::test(start_paused = true)]
+async fn six_delivered_workers_release_five_queued_opens_once_after_restart() {
+    use super::{
+        Tuning, isolated, play_main_of, port_for, retire::World, system_clock, tab, worktree,
+    };
+    use crate::agentctl::service::{host_worker_load, test_register, test_unregister};
+    use std::time::Duration;
+
+    if !isolated("MOMO_TEST_RESTORED_WORKER_SLOTS") {
+        return;
+    }
+    const ANSWER: &str = "Complete.\nResult: ok";
+    let mut state = silent_family(json!({
+        "openedBySession":"/s/boss.jsonl", "agentWorker":true,
+        "lastRun":{"id":1,"stopReason":"stop","reply":ANSWER}
+    }));
+    let template = state["tabs"].as_array_mut().unwrap().pop().unwrap();
+    let ids: Vec<_> = (1..=6).map(|i| format!("kid{i:05}")).collect();
+    for id in &ids {
+        let mut child = template.clone();
+        child["tabId"] = json!(id);
+        child["sessionPath"] = json!(format!("/s/{id}.jsonl"));
+        child["worktree"] = worktree(&format!("momo/agent/{id}"));
+        state["tabs"].as_array_mut().unwrap().push(child);
+        state["parents"][id] = json!({"callerTabId":"main0001"});
+        state["windowOf"][id] = json!("w");
+    }
+    let (port, lines) = port_for(state.clone());
+    let files = Files {
+        mail_outbox: Some(JournalFile::default()),
+        ..Files::default()
+    };
+    let tuning = Tuning {
+        worker_budget: Some(6),
+        ..Tuning::default()
+    };
+    let control = AgentControl::new(
+        port.clone(),
+        Caps::default(),
+        &files,
+        tuning,
+        system_clock(),
+    )
+    .unwrap();
+    let world = Arc::new(World::new(&control, state));
+    let host = world.clone();
+    let asked = play_main_of(
+        port.clone(),
+        lines,
+        main_of(move |method, args| match method {
+            "storedMessages" => Some(json!([
+                {"role":"user","attribution":"agent","content":"[momo dispatch d1: task]"},
+                {"role":"assistant","content":ANSWER,"stopReason":"stop"}
+            ])),
+            "mail" => Some(json!({"duplicate":false,"journaled":true})),
+            "landing" => Some(json!({"hasWork":true,"landed":false,"clean":true})),
+            "command" if args["command"]["type"] == "get_last_assistant_text" => {
+                Some(json!({"success":true,"data":{"text":ANSWER}}))
+            }
+            "command" if args["command"]["type"] == "agent_control_worker" => {
+                Some(json!({"success":true}))
+            }
+            "spawn" => {
+                let id = args["request"]["folder"]
+                    .as_str()
+                    .unwrap()
+                    .trim_start_matches('/');
+                host.change(|s| {
+                    let child = tab(
+                        id,
+                        json!({
+                            "sessionPath":format!("/s/{id}.jsonl"),
+                            "openedBySession":"/s/boss.jsonl"
+                        }),
+                    );
+                    s["tabs"].as_array_mut().unwrap().push(child);
+                    s["parents"][id] = json!({"callerTabId":"main0001"});
+                    s["windowOf"][id] = json!("w");
+                });
+                Some(json!({"tabId":id}))
+            }
+            _ => None,
+        }),
+        |_, _| None,
+    );
+    test_register(port.id(), control.clone());
+    for id in &ids {
+        control.mailbox.seed(id, 1);
+    }
+    control.auto_close("main0001").await.unwrap();
+    assert_eq!(dones(&asked).len(), 6);
+    for id in &ids {
+        assert!(control.mailbox.dispatch_finished(id, "main0001"));
+        let key = crate::agentctl::service::messages::report_id(&[
+            &format!("/s/{id}.jsonl"),
+            "/s/boss.jsonl",
+            "done",
+            "d1",
+            ANSWER,
+        ]);
+        assert!(control.host.outbox().unwrap().delivered_done_id(&key));
+    }
+    assert_eq!(host_worker_load(), 0);
+    for id in &ids {
+        control.mailbox.forget(id);
+    }
+    world.change(|s| {
+        for (i, t) in s["tabs"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .skip(1)
+            .enumerate()
+        {
+            // A replacement core can recover a live id and its explicit opener.
+            t["restored"] = json!(i != 0);
+            if i == 0 {
+                t["formerIds"] = json!([ids[i]]);
+            }
+            t["lastRun"] = Value::Null;
+            t["closeTurn"] = json!({"pool":2,"entry":i+1,"turn":0});
+        }
+    });
+    assert_eq!(host_worker_load(), 6);
+    let (msg, err) = run(
+        &control,
+        "momo_session_open",
+        json!({"sessions":[
+            {"folder":"/a"},{"folder":"/b"},{"folder":"/c"},{"folder":"/d"},{"folder":"/e"}
+        ]}),
+    )
+    .await;
+    assert!(!err && msg.contains("5 opens wait"), "{msg}");
+    let spawns = || {
+        let mut folders: Vec<_> = asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _)| m == "spawn")
+            .map(|(_, a)| a["request"]["folder"].as_str().unwrap().to_owned())
+            .collect();
+        folders.sort();
+        folders
+    };
+    assert!(spawns().is_empty());
+    control.auto_close("main0001").await.unwrap();
+    assert!(
+        control.busy_workers().iter().all(|id| !ids.contains(id)),
+        "{:?}",
+        control.busy_workers()
+    );
+    control.auto_close("main0001").await.unwrap();
+    tokio::time::sleep(Duration::from_secs(25 * 60)).await;
+    assert_eq!(spawns(), ["/a", "/b", "/c", "/d", "/e"]);
+    assert_eq!(dones(&asked).len(), 6, "no repeat reports");
+    test_unregister(port.id());
+    port.close();
 }

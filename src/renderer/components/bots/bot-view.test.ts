@@ -619,6 +619,8 @@ describe("botWorkRuns: work no chat row shows still turns the bot's arc", () => 
 			events: [{ id: 2, at: "2026-12-01T00:01:00.000Z", actor: "bot", kind: "worker", state: "done" }],
 		};
 		expect(itemWorkerDone(detailItem)).toBe(true);
+		expect(itemWorkerDone({ ...detailItem, links: [], workerDone: true })).toBe(true);
+		expect(itemWorkerDone({ ...detailItem, links: [], workerDone: true, live: true })).toBe(false);
 		expect(
 			itemWorkerDone({
 				...detailItem,
@@ -867,6 +869,16 @@ describe("botWorkRuns: work no chat row shows still turns the bot's arc", () => 
 		}
 		// Its item closed: the session still at work counts by itself.
 		expect(botWorkCounts([row({ status: "done" })], [built, look]).counts.working).toBe(1);
+	});
+
+	it("counts chosen stages over inferred verdicts while keeping questions and reminders in Waiting", () => {
+		const items = [
+			row({ stage: "review", reviewPassed: true }),
+			row({ id: "merge", links: [], stage: "merge" }),
+			row({ id: "ask", links: [], status: "needs_you", stage: "merge" }),
+			row({ id: "later", links: [], stage: "review", snoozedUntil: "2999-01-01T00:00:00Z" }),
+		];
+		expect(botWorkCounts(items, [built]).counts).toEqual({ working: 0, waiting: 2, planned: 0, review: 1, merge: 1 });
 	});
 
 	it("counts the displayed item state on a paused bot and omits canceled work", () => {

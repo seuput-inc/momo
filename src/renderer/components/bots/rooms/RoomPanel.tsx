@@ -26,6 +26,7 @@ import { openBotDialog, openBotHome, toastFailure } from "../bot-launch";
 import { botPageKey, openBotPage } from "../bot-page";
 import { ItemsPane } from "../items/ItemsPane";
 import { openItem, showOnly } from "../items/item-store";
+import { useWorkingBots } from "../use-working-bots";
 import { runsOf, useRunsLabel } from "./bot-runs";
 import { DeleteGroup } from "./DeleteGroup";
 import { type MemberRun, memberDoing, memberRunning, useMemberRuns } from "./member-state";
@@ -48,6 +49,7 @@ function MemberRow({
 	room,
 	bot,
 	busy,
+	working,
 	ask,
 	run,
 }: {
@@ -55,12 +57,17 @@ function MemberRow({
 	bot: Bot;
 	/** A question of the room is with it. */
 	busy: boolean;
+	working: boolean;
 	ask: OpenAsk | undefined;
 	run: MemberRun["run"];
 }) {
 	const t = useT();
 	const doing = useLiveRoom(room, live =>
-		(busy && memberRunning(live[bot.id], run)) || run?.ask ? memberDoing(t, live[bot.id], run, ask) : undefined,
+		(busy && memberRunning(live[bot.id], run)) || run?.ask
+			? memberDoing(t, live[bot.id], run, ask)
+			: working
+				? t("titlebar.status.working")
+				: undefined,
 	);
 	const work = useBotWork(useMemo(() => [bot], [bot]));
 	const model = useRunsLabel(runsOf(bot), t);
@@ -153,6 +160,7 @@ function RoomMembers({ room, members }: { room: Room; members: readonly Bot[] })
 	const answering = useMemo(() => roomAnswering(room), [room]);
 	const open = useMemo(() => openRoomTurns(room), [room]);
 	const runs = useMemberRuns(room, members, answering);
+	const { working } = useWorkingBots(members, [room]);
 	const everyone = useMemo(() => roomMembers(room, members), [room, members]);
 	const modes = useReplyModes(everyone);
 	const away = useRoomAway(room);
@@ -169,6 +177,7 @@ function RoomMembers({ room, members }: { room: Room; members: readonly Bot[] })
 						ask={open.get(bot.id)}
 						bot={bot}
 						busy={answering.has(bot.id)}
+						working={working.has(bot)}
 						key={botPageKey(bot.id, bot.device)}
 						room={room}
 						run={run}

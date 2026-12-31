@@ -130,7 +130,7 @@ The release workflow builds the Windows `agentctl` test executable once. Ten par
 ## Docs
 
 - [Mobile web](docs/mobile-web.md) · [Remote devices](docs/remote-devices.md) · [Updates](docs/updates.md) · [Troubleshooting](docs/troubleshooting.md) · [Windows development](docs/windows-dev.md)
-- [Work Board](docs/work-board-design.md) · [Work Card](docs/work-card-design.md) · [Inline visuals](docs/design/a2ui.md) · [Development rules](AGENTS.md) · [Changelog](CHANGELOG.md) · [v0.18.68](CHANGELOG.md#01868---2026-12-31)
+- [Work Board](docs/work-board-design.md) · [Work Card](docs/work-card-design.md) · [Inline visuals](docs/design/a2ui.md) · [Development rules](AGENTS.md) · [Changelog](CHANGELOG.md) · [v0.18.70](CHANGELOG.md#01870---2026-12-31)
 
 ## Contributing · Security · License
 

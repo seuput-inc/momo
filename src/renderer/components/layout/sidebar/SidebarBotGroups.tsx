@@ -28,7 +28,15 @@ import { DeleteGroup } from "../../bots/rooms/DeleteGroup";
 import { groupCommands } from "../../bots/rooms/group-commands";
 import { useMemberRuns } from "../../bots/rooms/member-state";
 import { GroupFaces, roomAway, roomPreview, useGroupWork } from "../../bots/rooms/room-faces";
-import { anchorFromEvent, Collapse, ContextMenu, type ContextMenuItem, IconButton, ListRow } from "../../common";
+import {
+	anchorFromEvent,
+	Collapse,
+	ContextMenu,
+	type ContextMenuItem,
+	IconButton,
+	ListRow,
+	WorkingArc,
+} from "../../common";
 import type { SidebarBotEntry } from "./SidebarBots";
 import { SidebarFoldButton } from "./SidebarFoldButton";
 import { SortableProject } from "./SortableProject";
@@ -60,8 +68,12 @@ function GroupRow({
 	dragging: RefObject<boolean>;
 }) {
 	const t = useT();
-	const { members, answering, work } = useGroupWork(room);
+	const { members, answering, working, work } = useGroupWork(room);
 	const own = members.flatMap(bot => entries.find(entry => entry.bot === bot) ?? []);
+	const active = new Set(working);
+	for (const { bot, facts } of own) if (facts.working) active.add(bot.id);
+	const live = active.size > 0 || work.live;
+	const arc = live && !work.counts.working && <WorkingArc state="turn" />;
 	const asking =
 		useMemberRuns(room, members, answering).find(({ run }) => run?.ask)?.bot ??
 		own.find(entry => entry.facts.needsYou > 0)?.bot;
@@ -111,7 +123,7 @@ function GroupRow({
 							bots={members}
 							mark={asking ? "needsYou" : null}
 							size="var(--sc-bot-face, 28px)"
-							working={answering}
+							working={active}
 						/>
 					}
 					onClick={() => {
@@ -119,10 +131,15 @@ function GroupRow({
 					}}
 					secondary={
 						work.active.length > 0 ? (
-							<BotWorkCounts work={work} />
+							<BotWorkCounts live={live} work={work}>
+								{arc}
+							</BotWorkCounts>
 						) : (
-							<span className="block truncate">
-								{asking ? t("bots.groups.needsYou", { name: asking.name }) : roomPreview(room, members, t)}
+							<span className="flex min-w-0 items-center gap-1">
+								{arc}
+								<span className="truncate">
+									{asking ? t("bots.groups.needsYou", { name: asking.name }) : roomPreview(room, members, t)}
+								</span>
 							</span>
 						)
 					}
@@ -138,6 +155,7 @@ function GroupRow({
 								{room.name}
 							</span>
 							{unread > 0 && <span className="sr-only">{t("bots.groups.unread", { count: unread })}</span>}
+							{live && <span className="sr-only">{t("titlebar.status.working")}</span>}
 							<BotOwner device={room.device} />
 						</span>
 					}

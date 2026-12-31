@@ -307,6 +307,9 @@ impl Candidate {
             removal_failed(report, self.kind(), &self.path, error);
             return Ok(());
         }
+        if matches!(self.origin, Origin::Worker { .. }) && worker::keep(&self.path) {
+            return Err("worker_keep");
+        }
         match tree.remove(&dir) {
             Ok(()) => {
                 if matches!(self.origin, Origin::Worker { .. }) {

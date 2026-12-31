@@ -226,6 +226,7 @@ export const BOT_PURPOSE_MAX = 200;
 /** Prefix for a host refusal after its durable lookup confirmed there is no bot for this create. */
 export const BOT_CREATE_REFUSED = "[bot_create_refused] ";
 export const ITEM_STATUSES = ["planned", "working", "waiting", "needs_you", "done", "canceled"] as const;
+export const ITEM_STAGES = ["review", "merge"] as const;
 /** `waiting`: on something outside the bot and its owner; `needs_you`: on the owner's answer. */
 export type ItemStatus = (typeof ITEM_STATUSES)[number];
 export const ITEM_OPEN_STATUSES: readonly ItemStatus[] = ["planned", "working", "waiting", "needs_you"];
@@ -348,10 +349,17 @@ export function reviewPassed(item: { reviewPassed?: true; evidence?: ItemEvidenc
 }
 
 export interface Item {
+	/** On a detail, the host's current assignment. Null means none. Older hosts omit it. */
+	holderSession?: string | null;
+	/** Activity across all workers, including sessions omitted from the header. */
+	live?: true;
+	workerDone?: true;
 	/** Last recorded total across the item's linked worker sessions. */
 	usageTotal?: number;
 	startup?: WorkerStartup;
 	reviewPassed?: true;
+	/** Explicit bot choice. Older boards see a working item and ignore this field. */
+	stage?: (typeof ITEM_STAGES)[number];
 	id: string;
 	bot: string;
 	/** Per bot, from 1. */

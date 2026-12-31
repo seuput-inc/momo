@@ -1258,6 +1258,7 @@ mod tests {
                 continue;
             }
             let reference = format!("refs/remotes/origin/{landed}");
+            sh(&base, &["remote", "add", "origin", "."]);
             sh(&base, &["update-ref", &reference, branch]);
             if landed == "test" {
                 sh(

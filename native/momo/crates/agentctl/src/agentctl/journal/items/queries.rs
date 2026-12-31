@@ -9,7 +9,7 @@ use rusqlite::OptionalExtension;
 use serde_json::{Map, Value, json};
 
 use super::storage::sql;
-use super::{ItemRecord, Items, parse_iso};
+use super::{ItemLink, ItemRecord, Items, lists_conversation, parse_iso, same_local_worker};
 
 /// The computers that have a session or tab of a name; `None` is this one.
 pub type Holders<'a> = HashMap<&'a str, HashSet<Option<&'a str>>>;
@@ -53,6 +53,9 @@ fn summary(item: &ItemRecord, after_number: Option<u32>) -> Value {
         "updatedAt":item.updated_at, "touched":item.touched, "askedAt":asked_at,
         "lastEvent":item.events.iter().map(|e| e.id).max().unwrap_or(0), "othersLast":others_last(item)
     });
+    if let Some(stage) = item.stage {
+        row["stage"] = json!(stage);
+    }
     row["sessionLinks"] = Value::Array(
         item.links
             .iter()
@@ -112,6 +115,7 @@ struct BotIndex {
     open: HashSet<String>,
     latest_event: u64,
     by_session: HashMap<String, HashSet<String>>,
+    journal_refs: HashSet<String>,
     archive_revision: u64,
     closed: HashMap<u32, Archived>,
     done_count: usize,
@@ -120,24 +124,80 @@ struct BotIndex {
     by_unread: BTreeSet<(u64, u32)>,
 }
 
+impl ItemRecord {
+    /// The bot chat (self.session) creates many items. Only workers and explicit links are exclusive.
+    fn session_names(&self) -> impl Iterator<Item = (Option<&str>, &String)> {
+        let links = self
+            .links
+            .iter()
+            .filter(|link| link.kind == "session")
+            .map(move |link| (self.link_device(link), &link.target));
+        let bindings = self.work.iter().flat_map(|work| {
+            let current = (&work.device, [&work.accepted_tab, &work.session]);
+            let earlier = work
+                .revoked_workers
+                .iter()
+                .map(|old| (&old.device, [&old.tab, &old.session]));
+            std::iter::once(current)
+                .chain(earlier)
+                .flat_map(|(device, names)| {
+                    names
+                        .into_iter()
+                        .flatten()
+                        .map(move |name| (device.as_deref(), name))
+                })
+        });
+        links.chain(bindings)
+    }
+
+    /// Legacy links have no device. A managed worker's receipt supplies it.
+    pub(crate) fn link_device<'a>(&'a self, link: &'a ItemLink) -> Option<&'a str> {
+        link.device.as_deref().or_else(|| {
+            self.work
+                .as_ref()
+                .filter(|w| w.names(&link.target))?
+                .device
+                .as_deref()
+        })
+    }
+}
+
 impl BotIndex {
+    // The same basename is a necessary condition for same_local_worker. Only
+    // those candidates need a filesystem identity check on an alternate path.
+    fn key(name: &str) -> &str {
+        if name.ends_with(".jsonl") {
+            name.rsplit(['/', '\\']).next().unwrap_or(name)
+        } else {
+            name
+        }
+    }
+
     fn update_links(&mut self, old: Option<&ItemRecord>, new: Option<&ItemRecord>) {
-        if old.map(|i| &i.links) == new.map(|i| &i.links) {
+        if old.map(|i| (&i.links, &i.work)) == new.map(|i| (&i.links, &i.work)) {
             return;
         }
         if let Some(item) = old {
-            for link in item.links.iter().filter(|l| l.kind == "session") {
-                if let Some(rows) = self.by_session.get_mut(&link.target) {
+            for (_, name) in item.session_names() {
+                let name = Self::key(name);
+                if let Some(rows) = self.by_session.get_mut(name) {
                     rows.remove(&item.id);
                     if rows.is_empty() {
-                        self.by_session.remove(&link.target);
+                        self.by_session.remove(name);
+                        self.journal_refs.remove(name);
                     }
                 }
             }
         }
         if let Some(item) = new {
-            for link in item.links.iter().filter(|l| l.kind == "session") {
-                let rows = self.by_session.entry(link.target.clone()).or_default();
+            for (_, name) in item.session_names() {
+                if name.starts_with("momo-journal:") {
+                    self.journal_refs.insert(name.clone());
+                }
+                let rows = self
+                    .by_session
+                    .entry(Self::key(name).to_owned())
+                    .or_default();
                 if !rows.contains(&item.id) {
                     rows.insert(item.id.clone());
                 }
@@ -271,6 +331,37 @@ impl Feed {
             None
         };
         self.push_change(Some(row.id.clone()), counts_for);
+        // A legacy shared session can move to a different visible item without a
+        // write to that item. Include it in the same delta, even across boards.
+        if old
+            .zip(new)
+            .is_none_or(|(a, b)| a.status != b.status || a.work != b.work || a.links != b.links)
+        {
+            let mut affected = BTreeSet::new();
+            for (_, name) in old
+                .into_iter()
+                .chain(new)
+                .flat_map(ItemRecord::session_names)
+            {
+                for (bot, index) in &self.bots {
+                    if let Some(ids) = index.by_session.get(BotIndex::key(name)) {
+                        for id in ids.iter().filter(|id| **id != row.id) {
+                            affected.insert((bot.clone(), id.clone()));
+                        }
+                    }
+                }
+            }
+            for (bot, id) in affected {
+                self.revision += 1;
+                let index = self.bots.get_mut(&bot).expect("indexed session");
+                if index.open.contains(&id) {
+                    self.push_change(Some(id), None);
+                } else {
+                    index.archive_revision = self.revision;
+                    self.push_change(None, Some(bot));
+                }
+            }
+        }
     }
 
     fn push_change(&mut self, id: Option<String>, counts_for: Option<String>) {
@@ -337,12 +428,108 @@ impl Items {
         let mut rows = BTreeSet::new();
         for target in targets {
             for index in indexes.clone() {
-                if let Some(ids) = index.by_session.get(target.as_ref()) {
+                if let Some(ids) = index.by_session.get(BotIndex::key(target.as_ref())) {
                     rows.extend(ids.iter().map(|id| self.by_id[id]));
                 }
             }
         }
         rows
+    }
+
+    fn session_rows<'a>(
+        &'a self,
+        device: Option<&str>,
+        name: &str,
+    ) -> impl Iterator<Item = &'a ItemRecord> {
+        self.feed
+            .bots
+            .values()
+            .filter_map(move |index| index.by_session.get(BotIndex::key(name)))
+            .flatten()
+            .map(move |id| &self.items[self.by_id[id]])
+            .filter(move |item| {
+                item.session_names().any(|(on, key)| {
+                    on == device
+                        && if device.is_none() {
+                            same_local_worker(key, name)
+                        } else {
+                            key == name
+                        }
+                })
+            })
+    }
+
+    /// Reconcile older duplicates on read. Preserve every receipt and link for lifecycle checks,
+    /// including folder protection. Never let a newer manual link displace a running assignment.
+    pub(crate) fn session_owner(&self, device: Option<&str>, name: &str) -> Option<&ItemRecord> {
+        self.session_rows(device, name).max_by_key(|item| {
+            let held = item.work.as_ref().is_some_and(|work| {
+                work.authorized() && work.device.as_deref() == device && work.names(name)
+            });
+            (
+                held,
+                item.status == "working",
+                item.is_open(),
+                item.number,
+                self.by_id[&item.id],
+            )
+        })
+    }
+
+    /// A legacy link can be the last live user of a worker. In a batch, rows
+    /// already closed by the same transaction no longer count as live.
+    pub(crate) fn other_worker_user(&self, item: &ItemRecord, closing: &[String]) -> bool {
+        item.work.as_ref().is_some_and(|work| {
+            [&work.session, &work.accepted_tab]
+                .into_iter()
+                .flatten()
+                .any(|name| {
+                    self.session_rows(work.device.as_deref(), name)
+                        .any(|other| {
+                            other.id != item.id && other.is_open() && !closing.contains(&other.id)
+                        })
+                })
+        })
+    }
+
+    pub(super) fn session_in_use(&self, device: Option<&str>, name: &str) -> bool {
+        self.session_rows(device, name).any(ItemRecord::is_open)
+    }
+
+    pub(crate) fn session_shared(&self, device: Option<&str>, name: &str) -> bool {
+        self.session_rows(device, name).nth(1).is_some()
+    }
+
+    /// Called under the same journal lock as the write. Archived rows reserve their sessions too.
+    pub(crate) fn check_session(
+        &self,
+        id: &str,
+        device: Option<&str>,
+        name: &str,
+    ) -> Result<(), String> {
+        let taken = |key: &str| {
+            self.session_owner(device, key)
+                .is_some_and(|owner| owner.id != id)
+        };
+        if taken(name)
+            || (device.is_none()
+                && self.feed.bots.values().any(|index| {
+                    if name.starts_with("momo-journal:") {
+                        index
+                            .by_session
+                            .keys()
+                            .any(|key| lists_conversation(name, key) && taken(key))
+                    } else {
+                        index
+                            .journal_refs
+                            .iter()
+                            .any(|key| lists_conversation(key, name) && taken(key))
+                    }
+                }))
+        {
+            return Err("This session is already linked to another item. Please open a new session for this item.".into());
+        }
+        Ok(())
     }
 
     /// The v1 runtime settles links and records worker reports only on retained rows.
@@ -352,10 +539,17 @@ impl Items {
         now: f64,
     ) -> Vec<String> {
         let access = self.access();
-        self.linked_rows(self.feed.bots.values(), targets)
+        let targets: Vec<_> = targets.into_iter().collect();
+        let wanted: HashSet<&str> = targets.iter().map(AsRef::as_ref).collect();
+        self.linked_rows(self.feed.bots.values(), &wanted)
             .into_iter()
             .map(|at| &self.items[at])
             .filter(|item| item.visible_at(now) && !access.blocked(&item.bot))
+            .filter(|item| {
+                item.links
+                    .iter()
+                    .any(|link| link.kind == "session" && wanted.contains(link.target.as_str()))
+            })
             .map(|item| item.id.clone())
             .collect()
     }
@@ -372,10 +566,17 @@ impl Items {
         let wanted: HashSet<_> = sessions.iter().copied().collect();
         let rows = self.linked_rows(std::iter::once(index), &wanted);
         let mut links = Vec::new();
+        let mut seen = HashSet::new();
         for at in rows {
             let item = &self.items[at];
             for link in &item.links {
-                if link.kind == "session" && wanted.contains(link.target.as_str()) {
+                if link.kind == "session"
+                    && wanted.contains(link.target.as_str())
+                    && self
+                        .session_owner(item.link_device(link), &link.target)
+                        .is_some_and(|owner| owner.id == item.id)
+                    && seen.insert((item.link_device(link), &link.target))
+                {
                     let mut row =
                         json!({"session":link.target,"number":item.number,"title":item.title});
                     if item.status == "done" {
@@ -390,11 +591,11 @@ impl Items {
         reply
     }
 
-    /// For each session name in `holders`, the newest item (highest `number`) of `bot` linked to it, on the computer the
+    /// For each session name in `holders`, the current item of `bot` linked to it, on the computer the
     /// link means. Matches `linkedItemTitle` on the renderer, and also falls back to active `item.work` bindings so a
     /// worker whose native session id promoted ahead of `item.links` stays paired to its item.
     ///
-    /// A link carries no computer, and one path can be a session on two of them. The item's own worker is on the one its
+    /// A legacy link carries no computer, and one path can be a session on two of them. The item's own worker is on the one its
     /// reservation says; any other name is this computer's when it has one, else the only computer's that has. Two
     /// others' name nobody (`linkedWorkerIndex` in `src/shared/bots.ts` reads a link the same way).
     pub fn bot_session_items(&self, bot: &str, holders: &Holders<'_>) -> SessionItems {
@@ -408,16 +609,16 @@ impl Items {
             return map;
         };
         let mut record = |device: Option<&str>, key: &str, item: &ItemRecord| {
-            let named = map.entry(device.map(str::to_owned)).or_default();
-            if named
-                .get(key)
-                .is_none_or(|existing| item.number > existing.1)
+            if self
+                .session_owner(device, key)
+                .is_some_and(|owner| owner.id != item.id)
             {
-                named.insert(
-                    key.to_owned(),
-                    (item.id.clone(), item.number, item.title.clone()),
-                );
+                return;
             }
+            map.entry(device.map(str::to_owned)).or_default().insert(
+                key.to_owned(),
+                (item.id.clone(), item.number, item.title.clone()),
+            );
         };
         let wanted: HashSet<_> = holders.keys().copied().collect();
         for at in self.linked_rows(std::iter::once(index), &wanted) {
@@ -429,19 +630,32 @@ impl Items {
                 else {
                     continue;
                 };
-                let held = item.work.as_ref().filter(|work| work.names(&link.target));
-                let device = match held {
-                    Some(work) => Some(work.device.as_deref()).filter(|device| on.contains(device)),
-                    None if on.contains(&None) => Some(None),
-                    None => on.iter().next().copied().filter(|_| on.len() == 1),
+                let linked_on = item.link_device(link);
+                if self
+                    .session_owner(linked_on, &link.target)
+                    .is_none_or(|owner| owner.id != item.id)
+                {
+                    continue;
+                }
+                let device = if on.contains(&linked_on) {
+                    Some(linked_on)
+                } else if linked_on.is_none()
+                    && on.len() == 1
+                    && !item.work.as_ref().is_some_and(|w| w.names(&link.target))
+                {
+                    on.iter().next().copied()
+                } else {
+                    None
                 };
                 if let Some(device) = device {
                     record(device, &link.target, item);
                 }
             }
-        }
-        for item in self.bot_open(bot) {
-            let Some(work) = item.work.as_ref().filter(|work| !work.released) else {
+            let Some(work) = item
+                .work
+                .as_ref()
+                .filter(|work| item.is_open() && !work.released)
+            else {
                 continue;
             };
             for candidate in [work.session.as_deref(), work.accepted_tab.as_deref()]

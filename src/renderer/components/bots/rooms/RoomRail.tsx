@@ -21,6 +21,7 @@ import { RailFrame, SummaryLine } from "../../layout/work-rail/WorkRail";
 import { botPageKey } from "../bot-page";
 import { rowPlace } from "../items/item-place";
 import { openItem } from "../items/item-store";
+import { useWorkingBots } from "../use-working-bots";
 
 const RoomRailSheet = lazyChunk(() => import("./RoomRailSheet"));
 
@@ -67,6 +68,7 @@ function RoomRate({ bots, line, home }: { bots: readonly Bot[]; line: boolean; h
 function Rail({ room, bots }: { room: Room; bots: readonly Bot[] }) {
 	const t = useT();
 	const items = useBotsStore(useShallow(s => bots.flatMap(bot => listedBotItems(s.state, bot.device, bot.id))));
+	const { working: busy, background } = useWorkingBots(bots, [room]);
 	const model = useMemo(() => {
 		const rails = bots.map(bot =>
 			botRail(
@@ -78,14 +80,19 @@ function Rail({ room, bots }: { room: Room; bots: readonly Bot[] }) {
 				bot,
 			),
 		);
+		// A settling chat may be the session behind a named job. Count it only when no row already represents it.
+		const running = rails.reduce(
+			(sum, rail, i) => sum + (rail.running + background[i] || Number(busy.has(bots[i]))),
+			0,
+		);
 		return {
-			empty: rails.every(rail => rail.empty),
+			empty: running === 0 && rails.every(rail => rail.empty),
 			needs: rails.flatMap(rail => rail.needs),
 			mergeable: rails.flatMap(rail => rail.mergeable),
-			running: rails.reduce((sum, rail) => sum + rail.running, 0),
+			running,
 			waiting: rails.reduce((sum, rail) => sum + rail.waiting, 0),
 		};
-	}, [bots, items]);
+	}, [bots, items, busy, background]);
 	if (model.empty) return null;
 	const owner = roomKey(room);
 	const home = () => useUiStore.getState().setPanelTab("room-items");

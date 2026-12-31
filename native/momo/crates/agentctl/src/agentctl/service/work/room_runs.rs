@@ -152,6 +152,8 @@ pub struct RoomRuns {
     /// One question at a time enters a member's chat of a room, in order: two quick posts never make two chats, and a
     /// question after a stop waits until the stopped one is over.
     gates: HashMap<(String, String), Gate>,
+    /// At most one outbox wake per question waiting for its member's gate.
+    waiting_for_gate: HashSet<RoomAsk>,
     /// Concurrent retries of one owner's post wait for the same upload move to finish.
     posts: HashMap<(String, String), Gate>,
     settling: bool,
@@ -1314,7 +1316,27 @@ impl AgentControl {
             .find(|mail| mail.id == ask.mail_id() && RoomAsk::of(mail).as_ref() == Some(ask))
     }
 
-    /// The outbox's pass over a question. Another question of the member is being handled now: the next pass is its.
+    /// A sweep can see the kept mail before room_next releases the gate. Don't block
+    /// other recipients or reuse the tab and path from before a model switch.
+    fn retry_after_gate(&self, ask: RoomAsk, gate: Gate) {
+        if !self.mem().room_runs.waiting_for_gate.insert(ask.clone()) {
+            return;
+        }
+        let control = self.clone();
+        tokio::spawn(async move {
+            drop(gate.lock().await);
+            control.mem().room_runs.waiting_for_gate.remove(&ask);
+            if !control.host.port().is_closed()
+                && control
+                    .room_turn(&ask)
+                    .is_some_and(|turn| turn.open() && !turn.delivered)
+            {
+                control.redeliver_mail_now().await;
+            }
+        });
+    }
+
+    /// The outbox's pass over a question.
     pub(super) async fn room_redeliver(
         &self,
         ask: RoomAsk,
@@ -1322,7 +1344,10 @@ impl AgentControl {
         mail: &OutboxMail,
     ) -> Option<MailAnswer> {
         let gate = self.room_gate(&ask.room, &ask.bot);
-        let _entry = gate.try_lock().ok()?;
+        let Ok(_entry) = gate.try_lock() else {
+            self.retry_after_gate(ask, gate);
+            return None;
+        };
         // A restored queue must pass room_next's ordering, admission and review checks first.
         if self
             .room_turn(&ask)

@@ -53,10 +53,10 @@
 ; electron-builder's one-click setup runs the old uninstaller first and only then unpacks the new files, so an unpack
 ; that fails (a full disk, a file another program holds, a setup that is cut off) leaves nothing installed. Here
 ; `customCheckAppRunning` (the step right before the old uninstaller; it keeps electron-builder's own check) first sets
-; the old folder aside as `<install>.move-backup` (a rename: instant and atomic; a copy when a handle keeps the folder
-; from being renamed), and `customInstall` (the step after the files, registry entries and shortcuts) checks that the
+; the old folder aside as <install>.move-backup by rename. Never copy a locked tree and let the old uninstaller
+; remove whatever it can. customInstall (after files, registry entries and shortcuts) checks that the
 ; new folder holds what the app needs: the shell, the core, the page and the preload. Complete: the backup is deleted. Not: the
-; partial folder is deleted, the old one comes back with its uninstall entry's values, the setup fails (exit code 2) and,
+; partial folder is moved aside, the old one comes back with its uninstall entry's values, the setup fails (exit code 2) and,
 ; for an automatic update, starts the old app again. A setup cut off before it could check leaves the backup beside a
 ; partial folder; the next run of the setup puts the backup back first and starts from the old app.
 ;
@@ -95,6 +95,7 @@ Var pid
   Var /GLOBAL ompFailed
   Var /GLOBAL ompCount
   Var /GLOBAL ompRetry
+  Var /GLOBAL ompMissing
 !endif
 
 ; An interrupted copy by an older setup may already occupy the backup name.
@@ -108,11 +109,17 @@ Var pid
     SetErrorLevel 2
     Quit
   ${endIf}
-  ${if} ${FileExists} "${FOLDER}\resources\app\out\preload\tauri.js"
-  ${andIfNot} ${FileExists} "${FOLDER}\resources\momo-bin\momo-core.exe"
-    !insertmacro ompLog "backup-incomplete: missing core"
-    SetErrorLevel 2
-    Quit
+  ; A missing preload is itself a failure on a native installation. Do not
+  ; interpret that absence as evidence of an older Electron layout.
+  ${if} ${FileExists} "${FOLDER}\momo-tauri.build.json"
+  ${orIf} ${FileExists} "${FOLDER}\resources\momo-bin\momo-core.exe"
+  ${orIf} ${FileExists} "${FOLDER}\resources\app\out\preload\tauri.js"
+    ${ifNot} ${FileExists} "${FOLDER}\resources\momo-bin\momo-core.exe"
+    ${orIfNot} ${FileExists} "${FOLDER}\resources\app\out\preload\tauri.js"
+      !insertmacro ompLog "backup-incomplete: missing core or preload"
+      SetErrorLevel 2
+      Quit
+    ${endIf}
   ${endIf}
 !macroend
 
@@ -134,13 +141,65 @@ Var pid
 
 !macro ompRetireBackup
   !insertmacro ompScratchFolder
-  ClearErrors
-  Rename "$ompBackup" "$ompCopy"
+  !insertmacro ompRename "$ompBackup" "$ompCopy" "retire"
   ${if} ${Errors}
     !insertmacro ompLog "backup-retained: could not retire the previous installation"
   ${else}
     RMDir /r "$ompCopy"
   ${endIf}
+!macroend
+
+; The installer, rollback and recovery use the same bounded wait for handles to drain.
+; Return the result explicitly since logging and loop bookkeeping can change the error flag.
+!macro ompRename SOURCE DEST STEP
+  ${For} $ompRetry 0 20
+    ClearErrors
+    Rename "${SOURCE}" "${DEST}"
+    ${ifNot} ${Errors}
+      ${ExitFor}
+    ${endIf}
+    ${if} $ompRetry == 0
+      !insertmacro ompLog "${STEP}: rename refused, retrying for 10 s"
+    ${endIf}
+    ${if} $ompRetry < 20
+      Sleep 500
+    ${endIf}
+  ${Next}
+  ${if} $ompRetry > 20
+    !insertmacro ompLog "${STEP}: rename still blocked"
+    SetErrors
+  ${else}
+    ClearErrors
+  ${endIf}
+!macroend
+
+; Never recursively delete the live tree. If it is locked, even a failed recovery
+; must leave the current tree and the known-good backup intact.
+!macro ompPutBack
+  SetOutPath "$TEMP"
+  StrCpy $ompCopy ""
+  ${if} ${FileExists} "$INSTDIR\*.*"
+    !insertmacro ompScratchFolder
+    !insertmacro ompRename "$INSTDIR" "$ompCopy" "set-aside"
+    ${if} ${Errors}
+      !insertmacro ompLog "restore-failed: previous installation retained in backup"
+      SetErrorLevel 2
+      Quit
+    ${endIf}
+  ${endIf}
+  !insertmacro ompRename "$ompBackup" "$INSTDIR" "restore"
+  ${if} ${Errors}
+    ${if} $ompCopy != ""
+      !insertmacro ompRename "$ompCopy" "$INSTDIR" "undo set-aside"
+    ${endIf}
+    !insertmacro ompLog "restore-failed: earlier backup retained"
+    SetErrorLevel 2
+    Quit
+  ${endIf}
+  ${if} $ompCopy != ""
+    RMDir /r "$ompCopy"
+  ${endIf}
+  !insertmacro ompLog "restored previous installation"
 !macroend
 
 !macro ompKeepOldFolder
@@ -150,16 +209,7 @@ Var pid
     ; A move cut off earlier left its backup beside a partial folder: the old app comes back first.
     ${if} ${FileExists} "$ompBackup\*.*"
       !insertmacro ompCheckBackup "$ompBackup"
-      DetailPrint "Putting back the old app an earlier setup set aside"
-      SetOutPath "$TEMP"
-      RMDir /r "$INSTDIR"
-      ClearErrors
-      Rename "$ompBackup" "$INSTDIR"
-      ${if} ${Errors}
-        !insertmacro ompLog "restore-failed: earlier backup retained"
-        SetErrorLevel 2
-        Quit
-      ${endIf}
+      !insertmacro ompPutBack
     ${endIf}
     ${if} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
     ${andIf} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
@@ -170,56 +220,43 @@ Var pid
       ReadRegStr $ompOldIcon SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" DisplayIcon
       ReadRegDWORD $ompOldSize SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" EstimatedSize
       SetOutPath "$TEMP"
-      ClearErrors
-      Rename "$INSTDIR" "$ompBackup"
-      ${ifNot} ${Errors}
-        StrCpy $ompBackupMode "renamed"
-      ${else}
-        ; Transient locks (Windows Defender, kernel handle drainage after process exit) often clear within a few seconds.
-        ; Retry the atomic rename before falling back to copying the install folder and running the old uninstaller.
-        ${For} $ompRetry 1 10
-          Sleep 500
-          ClearErrors
-          Rename "$INSTDIR" "$ompBackup"
-          ${ifNot} ${Errors}
-            StrCpy $ompBackupMode "renamed"
-            ${ExitFor}
+      !insertmacro ompRename "$INSTDIR" "$ompBackup" "backup"
+      ${if} ${Errors}
+        !insertmacro ompLog "backup-failed: keeping the installed app; close Momo and run setup again"
+        ${if} ${isUpdated}
+          !insertmacro ompUserDataDir
+          !insertmacro ompRecordFailure
+          ${if} ${isForceRun}
+            !ifndef OMP_MOVE_TEST
+              ${StdUtils.ExecShellAsUser} $0 "$INSTDIR\${APP_EXECUTABLE_FILENAME}" "open" ""
+            !endif
           ${endIf}
-        ${Next}
+        ${endIf}
+        SetErrorLevel 2
+        Quit
       ${endIf}
-      ${if} $ompBackupMode == "renamed"
-        CreateDirectory "$INSTDIR"
-      ${else}
-        ; A handle keeps the folder from moving: copy it. The old uninstaller then runs and clears the folder as it did.
-        !insertmacro ompLog "keep-old-folder: rename failed after retries; falling back to copy"
-        !insertmacro ompScratchFolder
-        ClearErrors
-        CopyFiles /SILENT "$INSTDIR\*.*" "$ompCopy"
-        ${ifNot} ${Errors}
-          !insertmacro ompCheckBackup "$ompCopy"
-          ClearErrors
-          Rename "$ompCopy" "$ompBackup"
-        ${endIf}
-        ${if} ${Errors}
-          RMDir /r "$ompCopy"
-          !insertmacro ompLog "backup-failed: keeping the installed app"
-          SetErrorLevel 2
-          Quit
-        ${else}
-          StrCpy $ompBackupMode "copied"
-        ${endIf}
+      StrCpy $ompBackupMode "renamed"
+      !insertmacro ompLog "backup: previous installation set aside"
+      ClearErrors
+      CreateDirectory "$INSTDIR"
+      ${if} ${Errors}
+        !insertmacro ompLog "install-failed: cannot create destination"
+        !insertmacro ompUserDataDir
+        !insertmacro ompRecordFailure
+        !insertmacro ompRestoreOldFolder "incomplete"
       ${endIf}
     ${endIf}
   !endif
 !macroend
 
-; One line in %TEMP%\momo-setup.log: what the setup did when it did not go the usual way.
+; Record setup phases with epoch seconds and package version in %TEMP%\momo-setup.log.
 !macro ompLog TEXT
   !ifndef BUILD_UNINSTALLER
     FileOpen $R8 "$TEMP\momo-setup.log" a
     ${if} $R8 != ""
       FileSeek $R8 0 END
-      FileWrite $R8 "${TEXT}$\r$\n"
+      ${StdUtils.Time} $R9
+      FileWrite $R8 "[$R9 v${VERSION}] ${TEXT}$\r$\n"
       FileClose $R8
     ${endIf}
   !endif
@@ -311,31 +348,8 @@ Var pid
   !ifndef BUILD_UNINSTALLER
     DetailPrint "The new app did not come up (${REASON}): putting the old app back"
     !insertmacro ompLog "${REASON}: putting the old app back ($ompBackupMode)"
-    ; The setup's own working folder is the install folder (SetOutPath): NSIS cannot delete the folder it stands in, and
-    ; a rename onto a folder that is still there fails, so it steps out first.
-    SetOutPath "$TEMP"
-    ${if} $ompBackupMode == "renamed"
-      RMDir /r "$INSTDIR"
-      ClearErrors
-      Rename "$ompBackup" "$INSTDIR"
-      ${if} ${Errors}
-        ; Fall back to the same checked copy used for a locked installation.
-        StrCpy $ompBackupMode "copied"
-      ${endIf}
-    ${endIf}
-    ${if} $ompBackupMode == "copied"
-      RMDir /r "$INSTDIR"
-      ClearErrors
-      CopyFiles /SILENT "$ompBackup\*.*" "$INSTDIR"
-      ${if} ${Errors}
-        ; Do not claim a successful restore or start a partially copied app.
-        !insertmacro ompLog "restore-failed: previous installation retained in backup"
-        SetErrorLevel 2
-        Quit
-      ${endIf}
-      !insertmacro ompRetireBackup
-    ${endIf}
     ${if} $ompBackupMode != ""
+      !insertmacro ompPutBack
       WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" DisplayName "$ompOldName"
       WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" DisplayVersion "$ompOldVersion"
       WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" UninstallString "$ompOldUninstall"
@@ -432,6 +446,11 @@ Var pid
       !insertmacro ompUserDataDir
       StrCpy $ompMarker "$ompUserData\app-started.json"
       Delete "$ompMarker"
+      ${if} ${FileExists} "$ompMarker"
+        !insertmacro ompLog "start-failed: could not clear stale app-started.json"
+        !insertmacro ompRecordFailure
+        !insertmacro ompRestoreOldFolder "start-failed"
+      ${endIf}
       ${if} ${isUpdated}
         StrCpy $ompArgs "--updated"
       ${else}
@@ -474,7 +493,7 @@ Var pid
         Delete "$ompFailed"
       ${else}
         !insertmacro ompRecordFailure
-        !insertmacro ompLog "start-failed: no app-started.json for ${VERSION} in $ompUserData (waited $ompWaited s)"
+        !insertmacro ompLog "start-failed: no app-started.json for ${VERSION} (waited $ompWaited s)"
         !insertmacro KILL_PROCESS "${APP_EXECUTABLE_FILENAME}" 1
         Sleep 3000
         !insertmacro ompRestoreOldFolder "start-failed"
@@ -561,10 +580,23 @@ Var pid
   !endif
 !macroend
 
-; What the app needs from the new folder: the shell (Momo.exe), its core, and the page and preload the shell
-; loads from <resources>\app\out (it fails to start without either: crates/tauri-shell main.rs reads preload/tauri.js and
-; renderer/index.html). The Tauri shell draws with the system's WebView2, so the package holds no CEF file (release.yml
-; asserts libcef.dll is absent); requiring one would roll back every update.
+; Check the actual bytes the shell needs. Antivirus can briefly deny reads just
+; after extraction. A zero-byte or unreadable file must never pass a silent quit.
+!macro ompRequireFile FILE
+  ${if} $ompMissing == ""
+    StrCpy $ompMissing "${FILE}"
+    ClearErrors
+    FileOpen $R6 "${FILE}" r
+    ${ifNot} ${Errors}
+      FileReadByte $R6 $R7
+      ${ifNot} ${Errors}
+        StrCpy $ompMissing ""
+      ${endIf}
+      FileClose $R6
+    ${endIf}
+  ${endIf}
+!macroend
+
 ; An incomplete unpack is written down like a start that failed (ompRecordFailure): the old app's updater reads the same
 ; file and holds that version, and an automatic setup of it is skipped (ompSkipRepeatedFailure), so it is not retried at
 ; every safe point.
@@ -574,12 +606,27 @@ Var pid
       !insertmacro ompMoveTestBeforeCheck
       !insertmacro ompMoveTestAfterInstall
     !endif
-    ${if} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
-    ${andIf} ${FileExists} "$INSTDIR\resources\momo-bin\momo-core.exe"
-    ${andIf} ${FileExists} "$INSTDIR\resources\app\out\preload\tauri.js"
-    ${andIf} ${FileExists} "$INSTDIR\resources\app\out\renderer\index.html"
+    ${For} $ompRetry 0 10
+      StrCpy $ompMissing ""
+      !insertmacro ompRequireFile "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+      !insertmacro ompRequireFile "$INSTDIR\${UNINSTALL_FILENAME}"
+      !insertmacro ompRequireFile "$INSTDIR\resources\momo-bin\momo-core.exe"
+      !insertmacro ompRequireFile "$INSTDIR\resources\momo-bin\momo.exe"
+      !insertmacro ompRequireFile "$INSTDIR\resources\app\out\preload\tauri.js"
+      !insertmacro ompRequireFile "$INSTDIR\resources\app\out\renderer\index.html"
+      ${if} $ompMissing == ""
+        ${ExitFor}
+      ${endIf}
+      ${if} $ompRetry < 10
+        Sleep 500
+      ${endIf}
+    ${Next}
+    ${if} $ompMissing == ""
+      !insertmacro ompLog "verified installed files after $ompRetry retries"
       !insertmacro ompStartAndVerify
     ${else}
+      ${GetFileName} "$ompMissing" $R6
+      !insertmacro ompLog "incomplete: missing, empty or unreadable $R6"
       !insertmacro ompUserDataDir
       !insertmacro ompRecordFailure
       !insertmacro ompRestoreOldFolder "incomplete"
@@ -599,40 +646,74 @@ Var pid
 ; -> settle -> core shutdown -> node stop, bounded by its 30 s quit watchdog). Electron-builder's _CHECK_APP_RUNNING
 ; only waits 1.3 s before killing processes and ~5 s before popping a modal `appCannotBeClosed` dialog that can
 ; stall behind SpiderBanner. Wait up to 35 s for processes under $INSTDIR to finish exiting cleanly, then force-stop
-; any stragglers before _CHECK_APP_RUNNING runs.
+; any stragglers. A manual install confirms exit after the close prompt.
 !macro ompWaitForAppExit
   !ifndef BUILD_UNINSTALLER
     ${if} ${isUpdated}
+    ${orIf} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+    ${orIf} ${FileExists} "$INSTDIR.move-backup\*.*"
       ${if} $IsPowerShellAvailable == 0
         System::Call 'kernel32::SetEnvironmentVariable(t "OMP_INSTALL_DIR", t "$INSTDIR")'
-        nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$d = $$env:OMP_INSTALL_DIR; if (-not $$d) { exit 0 }; if (-not $$d.EndsWith('\')) { $$d += '\' }; $$q = { @(Get-CimInstance Win32_Process -EA SilentlyContinue | ? { $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$d, [StringComparison]::OrdinalIgnoreCase) }) }; $$end = (Get-Date).AddSeconds(35); do { $$p = & $$q; if ($$p.Count -eq 0) { exit 0 }; Start-Sleep -Milliseconds 500 } while ((Get-Date) -lt $$end); $$p | % { Stop-Process -Id $$_.ProcessId -Force -EA SilentlyContinue }; $$end = (Get-Date).AddSeconds(5); do { if ((& $$q).Count -eq 0) { exit 2 }; Start-Sleep -Milliseconds 250 } while ((Get-Date) -lt $$end); exit 1"`
+        nsExec::Exec /TIMEOUT=50000 `"$PowerShellPath" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$d = $$env:OMP_INSTALL_DIR; if (-not $$d) { exit 3 }; if (-not $$d.EndsWith('\')) { $$d += '\' }; $$q = { @(Get-CimInstance Win32_Process -EA Stop | ? { $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$d, [StringComparison]::OrdinalIgnoreCase) }) }; $$end = (Get-Date).AddSeconds(35); do { $$p = @(& $$q); if ($$p.Count -eq 0) { exit 0 }; Start-Sleep -Milliseconds 500 } while ((Get-Date) -lt $$end); $$p | % { Stop-Process -Id $$_.ProcessId -Force -EA SilentlyContinue }; $$end = (Get-Date).AddSeconds(5); do { if (@(& $$q).Count -eq 0) { exit 2 }; Start-Sleep -Milliseconds 250 } while ((Get-Date) -lt $$end); exit 1"`
         Pop $R0
         ${if} $R0 == 2
           !insertmacro ompLog "wait-exit: processes remained after 35 s and were force-stopped"
         ${elseIf} $R0 != 0
-          !insertmacro ompLog "wait-exit: processes under $INSTDIR still running after 40 s (rc=$R0)"
+          !insertmacro ompLog "wait-exit: cannot confirm process exit (rc=$R0); keeping the installed app"
+          SetErrorLevel 2
+          Quit
+        ${else}
+          !insertmacro ompLog "wait-exit: no installed processes remain"
         ${endIf}
       ${else}
-        ${For} $ompRetry 1 35
-          !insertmacro FIND_PROCESS "${APP_EXECUTABLE_FILENAME}" $R0
-          ${if} $R0 != 0
-            ${ExitFor}
-          ${endIf}
-          Sleep 1000
-        ${Next}
+        ; The template's tasklist fallback sees only Momo.exe, not momo-core or helpers.
+        !insertmacro ompLog "wait-exit: PowerShell unavailable; keeping the installed app"
+        SetErrorLevel 2
+        Quit
       ${endIf}
     ${endIf}
   !endif
 !macroend
 
 !macro customCheckAppRunning
+  !ifndef BUILD_UNINSTALLER
+    ${if} ${isUpdated}
+      ${if} ${Silent}
+        !insertmacro ompLog "begin update (silent)"
+      ${else}
+        !insertmacro ompLog "begin update (visible)"
+      ${endIf}
+    ${else}
+      !insertmacro ompLog "begin standalone setup"
+    ${endIf}
+  !endif
   !insertmacro ompPinBanner
   !insertmacro ompCleanPowerShellEnv
   !insertmacro IS_POWERSHELL_AVAILABLE
+  ; A manual install keeps the builder's close prompt. The updater already
+  ; asked Momo to quit and only waits for processes inside this exact folder.
+  ${ifNot} ${isUpdated}
+    !insertmacro _CHECK_APP_RUNNING
+  ${endIf}
   !insertmacro ompWaitForAppExit
-  !insertmacro _CHECK_APP_RUNNING
   !insertmacro ompSkipRepeatedFailure
   !insertmacro ompKeepOldFolder
+!macroend
+
+; Handle NSIS aborts between the backup and customInstall (e.g. writing the
+; embedded uninstaller). A killed setup cannot call back. Its next run uses
+; the same checked recovery path in ompKeepOldFolder.
+!macro customHeader
+  !ifndef BUILD_UNINSTALLER
+    Function .onInstFailed
+      ${if} $ompBackupMode == "renamed"
+        !insertmacro ompLog "install-failed: NSIS aborted after backup"
+        !insertmacro ompUserDataDir
+        !insertmacro ompRecordFailure
+        !insertmacro ompRestoreOldFolder "incomplete"
+      ${endIf}
+    FunctionEnd
+  !endif
 !macroend
 
 !macro customInstall

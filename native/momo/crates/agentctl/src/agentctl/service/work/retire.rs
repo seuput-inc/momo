@@ -625,7 +625,9 @@ impl AgentControl {
                 && item.work.as_ref().is_some_and(|work| {
                     work.device.is_none()
                         // The layout can name the journal while the item names the conversation.
-                        && work.session.as_deref().is_some_and(|id| same_worker_session(tab, id))
+                        && work.session.as_deref().is_some_and(|id| {
+                            same_worker_session(tab, id) && items.worker_session_finished(None, id)
+                        })
                         && work.requested_by == opener
                         && work
                             .accepted_tab

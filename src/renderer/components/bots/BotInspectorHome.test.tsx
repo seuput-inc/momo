@@ -211,7 +211,7 @@ describe("the side panel's bot Home", () => {
 			"identity",
 		]);
 		const listed = [...document.querySelectorAll("[data-inspector-open-item]")];
-		expect(listed.map(row => row.getAttribute("data-inspector-open-item"))).toEqual(["w", "work-2", "p"]);
+		expect(listed.map(row => row.getAttribute("data-inspector-open-item"))).toEqual(["work-2", "w", "p"]);
 		// The panel's Items tab names the section: it draws no head of its own, no item count, no done count.
 		expect(document.querySelector('[data-panel-section="items"]')?.getAttribute("aria-label")).toBe("Items");
 		expect(document.querySelector('[data-panel-section="items"] h3')).toBeNull();
@@ -223,7 +223,7 @@ describe("the side panel's bot Home", () => {
 		expect(document.querySelector("[data-inspector-needs] [data-choice]")).toBeNull();
 	});
 
-	it("orders waiting, items in progress, planned, then done: every open one, the three highest done numbers, the rest folded into a list that scrolls in itself (#76)", async () => {
+	it("orders items in progress, waiting, planned, then done: every open one, the three highest done numbers, the rest folded into a list that scrolls in itself (#76)", async () => {
 		const stamp = (minute: number) => new Date(Date.parse(AT) + minute * 60_000).toISOString();
 		// More open items than any cut would keep, given out of order; 58 done over two archive pages, canceled between.
 		const opened = Array.from({ length: 12 }, (_, i) =>
@@ -255,11 +255,11 @@ describe("the side panel's bot Home", () => {
 		const ids = (selector: string, attribute: string) =>
 			[...doc.querySelectorAll(selector)].map(row => row.getAttribute(attribute));
 
-		// Waiting first, then in progress, then planned, each by number (#323); none is cut.
+		// In progress first, then waiting, then planned, each by number (#323); none is cut.
 		const byStatus = (status: Item["status"]) => opened.filter(row => row.status === status).map(row => row.id);
 		expect(ids("[data-inspector-open-item]", "data-inspector-open-item")).toEqual([
-			...byStatus("waiting"),
 			...byStatus("working"),
+			...byStatus("waiting"),
 			...byStatus("planned"),
 		]);
 		expect(byStatus("working")).toHaveLength(4);
@@ -275,8 +275,8 @@ describe("the side panel's bot Home", () => {
 		expect(ids("[data-inspector-done-item]", "data-inspector-done-item")).toEqual(recent.map(row => row.id));
 		const section = doc.querySelector('[data-panel-section="items"]');
 		const marks = [...doc.querySelectorAll("[data-inspector-open-item], [data-inspector-done-item]")];
-		expect(doc.querySelectorAll("[data-inspector-waiting] [data-inspector-open-item]")).toHaveLength(4);
-		expect(section?.querySelectorAll("[data-inspector-open-item]")).toHaveLength(8);
+		expect(doc.querySelectorAll("[data-inspector-waiting] [data-inspector-open-item]")).toHaveLength(0);
+		expect(section?.querySelectorAll("[data-inspector-open-item]")).toHaveLength(12);
 		expect(marks.map(row => row.hasAttribute("data-inspector-done-item"))).toEqual([
 			...Array.from({ length: 12 }, () => false),
 			true,
@@ -431,11 +431,11 @@ describe("the side panel's bot Home", () => {
 		).toEqual([
 			// One status reads by number, whatever its titles say.
 			"snoozed",
-			"wait-2",
-			"wait-10",
 			"work-b",
 			"work-a1",
 			"work-a2",
+			"wait-2",
+			"wait-10",
 			"plan-b",
 			"plan-a",
 			// #41 closed last but stays behind the fold below #42.
@@ -749,10 +749,10 @@ describe("the bot Home's operations", () => {
 			[...doc.querySelectorAll("[data-inspector-at-work] [data-inspector-open-item]")].map(row =>
 				row.getAttribute("data-inspector-open-item"),
 			);
-		// The open question and both other waits are already visible outside the preview.
+		// Only the question and the reminder stay above the preview.
 		expect(shown()).toEqual(["work-a", "work-2", "work-b", "work-10"]);
-		expect(doc.querySelectorAll("[data-inspector-waiting] [data-inspector-open-item]")).toHaveLength(2);
-		expect(doc.querySelector("[data-inspector-at-work-more]")?.textContent).toBe("+1 more");
+		expect(doc.querySelectorAll("[data-inspector-waiting] [data-inspector-open-item]")).toHaveLength(1);
+		expect(doc.querySelector("[data-inspector-at-work-more]")?.textContent).toBe("+2 more");
 		// A row opens its item as the full list's does.
 		await click('[data-inspector-at-work] [data-inspector-open-item="work-a"] button');
 		expect(useItemsUi.getState().open[panelItemsOwner(bot)]).toBe(itemPlace(bot.id, bot.device, "work-a"));
@@ -762,7 +762,7 @@ describe("the bot Home's operations", () => {
 		expect(doc.querySelector('[data-panel-section="items"]')?.getAttribute("data-sheet-fold")).toBe("open");
 		expect(doc.querySelector("[data-inspector-at-work]")).toBeNull();
 		expect(doc.querySelectorAll("[data-inspector-open-item]")).toHaveLength(7);
-		expect(doc.querySelectorAll("[data-inspector-items] [data-inspector-open-item]")).toHaveLength(5);
+		expect(doc.querySelectorAll("[data-inspector-items] [data-inspector-open-item]")).toHaveLength(6);
 	});
 
 	it("shows no +N line when every open item is at work, and the Items line alone while none is", async () => {
@@ -1000,9 +1000,19 @@ describe("the bot Home's items in progress (#79)", () => {
 		const section = document.querySelector('[data-panel-section="needs"]');
 		expect(section?.textContent).toContain("Waiting");
 		expect(section?.querySelectorAll("[data-inspector-needs-you]")).toHaveLength(7);
-		expect(section?.querySelectorAll("[data-inspector-open-item]")).toHaveLength(2);
+		expect(section?.querySelectorAll("[data-inspector-open-item]")).toHaveLength(1);
 		expect(row("reminder")?.textContent).toMatch(/Until .*\d:\d\d/);
-		expect(openItemIds()).toEqual(["reminder", waiting.id, working.id]);
+		expect(openItemIds()).toEqual(["reminder", working.id]);
+		await click("[data-inspector-at-work-more]");
+		expect(openItemIds()).toEqual(["reminder", working.id, waiting.id]);
+	});
+
+	it("keeps ordinary waits in Items even when a question is the only other row", async () => {
+		await show(bot, [waiting, asking], true);
+		expect(document.querySelector("[data-inspector-needs-you]")).not.toBeNull();
+		expect(document.querySelector("[data-inspector-waiting]")).toBeNull();
+		await click('[data-panel-section="items"] [data-row-hit]');
+		expect(openItemIds()).toEqual([waiting.id]);
 	});
 
 	it("keeps a waiting-only phone sheet visible without suggesting that a question is open", async () => {
@@ -1025,11 +1035,37 @@ describe("the bot Home's items in progress (#79)", () => {
 		expect(command).toHaveBeenCalledWith({ action: "stopWorker", id: bot.id, session: runner.session });
 	});
 
+	it("keeps the bot's choices on Home without a worker or a verdict", async () => {
+		const merge = item("merge", 1, { stage: "merge" });
+		const review = item("review", 3, { stage: "review" });
+		const row = await show(bot, [merge, working, review]);
+		expect(openItemIds()).toEqual([working.id, review.id, merge.id]);
+		expect(row(review.id)?.textContent).toContain("In review");
+		expect(row(merge.id)?.textContent).toContain("Ready to merge");
+		expect(row(merge.id)?.querySelector("[data-inspector-item-actions]")).toBeNull();
+	});
+
+	it("keeps Stop on the live reviewer when the bot selects a different stage", async () => {
+		const builder = { ...runner, state: "idle" as const };
+		const reviewer = {
+			...runner,
+			session: "/s/look.jsonl",
+			tabId: "t-look",
+			branch: null,
+			state: "working" as const,
+		};
+		const row = await show({ ...bot, workers: [builder, reviewer] }, [{ ...linked, stage: "merge" }]);
+		expect(row(linked.id)?.textContent).toContain("Ready to merge");
+		expect(command).not.toHaveBeenCalled();
+		await click(`[data-inspector-open-item="${linked.id}"] button[aria-label="Stop"]`);
+		expect(command).toHaveBeenCalledWith({ action: "stopWorker", id: bot.id, session: reviewer.session });
+	});
+
 	it("shows why work is paused, but keeps review and approval visible", async () => {
 		const owner: Bot = { ...bot, paused: true, workers: [{ ...runner, state: "idle" }] };
 		const paused = item("paused", 7, { wait: { text: "Check schedule" } });
 		const row = await show(owner, [linked, paused, waiting]);
-		expect(openItemIds()).toEqual([waiting.id, paused.id, linked.id]);
+		expect(openItemIds()).toEqual([linked.id, waiting.id, paused.id]);
 		expect(row(paused.id)?.textContent).toContain("Waiting");
 		expect(row(paused.id)?.textContent).toContain("Paused · Check schedule");
 		expect(row(paused.id)?.querySelector("[data-inspector-item-elapsed], [data-particles]")).toBeNull();
@@ -2001,7 +2037,7 @@ describe("the bot Home's items in progress (#79)", () => {
 		}
 	});
 
-	it("groups waiting, running workers, other work in progress, review, planned, then done items by descending number (#323, #899)", async () => {
+	it("groups running workers, other work in progress, review, waiting, planned, then done items by descending number (#323, #899)", async () => {
 		const stamp = (minute: number) => new Date(Date.parse(AT) + minute * 60_000).toISOString();
 		const session = (id: string) => `/s/${id}.jsonl`;
 		const work = (id: string, number: number, status: Item["status"] = "working") =>
@@ -2051,7 +2087,6 @@ describe("the bot Home's items in progress (#79)", () => {
 		expect(
 			rows.map(row => row.getAttribute("data-inspector-open-item") ?? row.getAttribute("data-inspector-done-item")),
 		).toEqual([
-			"wait-321",
 			"run-311",
 			"run-318",
 			"run-320",
@@ -2059,6 +2094,7 @@ describe("the bot Home's items in progress (#79)", () => {
 			"lead-317",
 			"review-316",
 			"review-319",
+			"wait-321",
 			"run-313",
 			"plan-322",
 			// #314 closed before #310 but has a higher number.
@@ -2066,7 +2102,7 @@ describe("the bot Home's items in progress (#79)", () => {
 			"done-314",
 			"done-310",
 		]);
-		expect(rows.slice(6, 8).map(row => row.getAttribute("data-inspector-item-state"))).toEqual(["review", "review"]);
+		expect(rows.slice(5, 7).map(row => row.getAttribute("data-inspector-item-state"))).toEqual(["review", "review"]);
 		// When a worker finishes, its row moves down into the review group in number order.
 		await show(
 			{
@@ -2078,7 +2114,6 @@ describe("the bot Home's items in progress (#79)", () => {
 			items,
 		);
 		expect(openItemIds()).toEqual([
-			"wait-321",
 			"run-311",
 			"run-320",
 			"idle-312",
@@ -2086,21 +2121,26 @@ describe("the bot Home's items in progress (#79)", () => {
 			"review-316",
 			"run-318",
 			"review-319",
+			"wait-321",
 			"run-313",
 			"plan-322",
 		]);
 	});
 
-	it("counts from the item's last move and says In progress while no worker is linked, and offers no worker action", async () => {
+	it("does not use a session's age as its item's clock when the host omits elapsed time", async () => {
+		const row = await show({ ...bot, workers: [{ ...runner, state: "working" }] }, [linked]);
+		expect(row(linked.id)?.querySelector("[data-inspector-item-elapsed]")).toBeNull();
+		expect(row(linked.id)?.querySelector("[data-inspector-item-actions]")).not.toBeNull();
+	});
+
+	it("says In progress without a clock or worker action while no worker is linked", async () => {
 		const row = await show(bot, [working]);
 		const line = row("work-2");
-		expect(line?.querySelector("[data-inspector-item-elapsed]")?.textContent).not.toBe("");
+		expect(line?.querySelector("[data-inspector-item-elapsed]")).toBeNull();
 		expect(line?.querySelector("[data-inspector-item-activity]")?.textContent).toBe("In progress");
 		expect(line?.querySelector("[data-inspector-item-side]")).toBeNull();
 		expect(line?.querySelector("[data-inspector-item-actions]")).toBeNull();
-		expect(line?.textContent).toBe(
-			`#2 Tidy the changelog${line?.querySelector("[data-inspector-item-elapsed]")?.textContent}In progress`,
-		);
+		expect(line?.textContent).toBe("#2 Tidy the changelogIn progress");
 	});
 
 	it.each([
@@ -2121,7 +2161,7 @@ describe("the bot Home's items in progress (#79)", () => {
 			if (sheet) await click('[data-panel-section="items"] [data-row-hit]');
 			const activity = () => row(idle.id)?.querySelector("[data-inspector-item-activity]")?.textContent;
 			expect(activity()).toBe("Idle");
-			expect(openItemIds()).toEqual([waiting.id, idle.id, inProgress.id]);
+			expect(openItemIds()).toEqual([idle.id, inProgress.id, waiting.id]);
 			const reported: Item = {
 				...idle,
 				events: [{ id: 1, at: AT, actor: "bot", kind: "worker", state: "done", link: runner.session }],
@@ -2134,7 +2174,7 @@ describe("the bot Home's items in progress (#79)", () => {
 			await act(async () =>
 				useBotsStore.setState({ state: { bots: [owner], items: feed.open.map(it => ({ ...it, device })) } }),
 			);
-			expect(openItemIds()).toEqual([waiting.id, inProgress.id, idle.id]);
+			expect(openItemIds()).toEqual([inProgress.id, idle.id, waiting.id]);
 			expect(row(idle.id)?.getAttribute("data-inspector-item-state")).toBe("review");
 			expect(activity()).toBe("In review");
 			expect(row(idle.id)?.querySelector("[data-bot-item-worker-done]")?.textContent).toBe(activity());

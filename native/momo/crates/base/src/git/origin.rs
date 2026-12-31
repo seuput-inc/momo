@@ -25,6 +25,7 @@ pub struct ProjectFailure {
     stage: &'static str,
     kind: &'static str,
     elapsed_ms: u128,
+    times: Option<crate::run::TimeoutTimes>,
 }
 
 impl ProjectFailure {
@@ -33,7 +34,13 @@ impl ProjectFailure {
             stage,
             kind,
             elapsed_ms: started.elapsed().as_millis(),
+            times: None,
         }
+    }
+
+    pub fn with_times(mut self, times: Option<crate::run::TimeoutTimes>) -> Self {
+        self.times = times;
+        self
     }
 
     pub fn git(stage: &'static str, fault: &Fault, started: Instant) -> Self {
@@ -53,7 +60,15 @@ impl std::fmt::Display for ProjectFailure {
             f,
             "stage={} kind={} elapsed_ms={}",
             self.stage, self.kind, self.elapsed_ms
-        )
+        )?;
+        if let Some(t) = self.times {
+            write!(
+                f,
+                " queue_ms={} start_ms={} run_ms={} stop_ms={} drain_ms={}",
+                t.queue_ms, t.start_ms, t.run_ms, t.stop_ms, t.drain_ms
+            )?;
+        }
+        Ok(())
     }
 }
 

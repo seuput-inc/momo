@@ -1,5 +1,45 @@
 # Changelog
 
+## [0.18.70] - 2026-12-31
+
+봇 그룹에서 내 답변이 필요한 작업이 목록 맨 위에 오고, 어떤 봇이 작업 중인지 다시 확인할 수 있습니다.
+
+- **그룹 질문** — 질문을 바로 전달할 수 없으면 전달이 가능해지는 즉시 다시 시도합니다. 대화 이름이나 저장 경로가 바뀌어도 내 답변을 기다리는 질문이 사라지거나 중복으로 오지 않습니다.
+- **작업 순서** — 그룹 보드와 봇 홈, 할 일 목록에서 답변이 필요한 작업을 먼저 보여 줍니다. 그 아래에는 진행중, 검토중, 병합대기, 대기, 예정, 완료 순으로 정렬합니다. 모바일에서도 순서가 같습니다.
+- **작업 중인 봇** — 그룹 목록과 사이드바, 탭에서 작업 중인 구성원을 다시 표시합니다. 모바일에서도 그룹을 열어 구성원별로 백그라운드에서 실행 중인 작업을 확인할 수 있습니다.
+- **코드 검토** — 위험이 낮은 변경은 관련 검사를 통과하면 조율 봇이 바로 병합합니다. 위험이 높은 변경만 별도의 검토 봇에 맡깁니다.
+
+<!-- en -->
+
+Bot groups now list tasks that need your answer first and once again show which bots are working.
+
+- **Group questions** — If Momo can’t deliver a question right away, it retries as soon as it can. Renaming a chat or changing its file path no longer causes questions awaiting your answer to disappear or arrive twice.
+- **Task order** — Group boards, bot Home and to-do lists put tasks that need your answer first, followed by In progress, In review, Ready to merge, Waiting, Planned and Done. Mobile uses the same order.
+- **Bot activity** — The group list, sidebar and tabs once again show which members are working. On mobile, open a group to see each member’s background tasks.
+- **Code review** — Coordinating bots merge low-risk changes as soon as the relevant checks pass. They send only high-risk changes to a separate reviewer.
+
+## [0.18.69] - 2026-12-31
+
+설정에서 Momo가 최근에 삭제한 작업 폴더와 브랜치, 삭제 이유를 확인할 수 있습니다.
+
+- **최근 삭제 기록** — ‘자동 정리’에서 최근 50건의 정리 시각과 이유를 확인할 수 있습니다. 각 기록에는 폴더와 브랜치 중 무엇을 삭제하고 무엇을 남겼는지 표시합니다.
+- **작업자 중지** — 봇 홈에서 작업자를 직접 중지하면 해당 작업이 일시정지 상태로 남습니다. Momo를 다시 열어도 작업자가 자동으로 재개되지 않습니다.
+- **임시 파일** — 작업자 탭을 닫거나 디스크를 정리해도 작업이 끝나지 않았거나 완료 여부를 알 수 없으면 임시 파일을 보관합니다. 보관 표시가 있는 임시 폴더도 그대로 남깁니다.
+- **작업 보드** — 봇이 작업을 ‘검토중’이나 ‘병합대기’로 직접 표시할 수 있습니다. 작업자 탭을 닫아도 이 표시가 유지됩니다.
+- **Windows 폴더 첨부** — 다른 프로그램이 사용 중인 파일 때문에 폴더를 첨부할 수 없을 때 파일을 닫고 다시 시도하도록 안내합니다.
+- **홈 레포** — 프로젝트를 찾을 때 Git 저장소 밖의 폴더에서는 불필요하게 Git을 실행하지 않습니다. Windows에서는 Git이 늦게 시작해도 조회를 마칠 수 있도록 대기 시간을 늘렸습니다.
+
+<!-- en -->
+
+In Settings, you can now see which work folders and branches Momo recently deleted and why.
+
+- **Recent deletions** — Automatic cleanup shows when and why Momo made each of the last 50 deletions. Each entry lists separate results for the folder and the branch.
+- **Stopping workers** — Stopping a worker from bot Home pauses its task. The worker stays paused when you reopen Momo.
+- **Temporary files** — Closing a worker tab or freeing up disk space now preserves temporary files for unfinished tasks and tasks whose completion Momo can’t confirm. Momo also keeps temporary folders marked for retention.
+- **Work board** — Bots can mark tasks as In review or Ready to merge. These labels stay in place when you close the worker tab.
+- **Folder attachments on Windows** — If another program is using a file and blocking a folder attachment, Momo prompts you to close the file and try again.
+- **Home repo** — When looking up a project, Momo skips unnecessary Git commands for folders outside Git repositories. On Windows, Momo allows more time for the lookup when Git starts slowly.
+
 ## [0.18.68] - 2026-12-31
 
 Momo 데스크톱 앱에서 일반 채팅, 봇 대화, 그룹 채팅에 폴더를 첨부할 수 있습니다.

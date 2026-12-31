@@ -57,8 +57,13 @@ fn intact(slot: &Path, marker: &Path, identity: &str) -> bool {
         && worker::identity(slot).is_ok_and(|id| id == identity)
         && worker::receipt(marker)
         && fs::read_dir(slot).is_ok_and(|mut entries| {
-            entries
-                .all(|e| e.is_ok_and(|entry| entry.file_name() == "work" || entry.path() == marker))
+            entries.all(|e| {
+                e.is_ok_and(|entry| {
+                    entry.file_name() == "work"
+                        || entry.file_name() == worker::KEEP
+                        || entry.path() == marker
+                })
+            })
         })
 }
 
@@ -131,7 +136,8 @@ fn remove_slot(slot: &Path, identity: &str, after_check: impl FnOnce()) {
     {
         after_check();
         match worker::remove_closed(slot, identity) {
-            Ok(()) => worker::removed(slot, "session-closed"),
+            Ok(true) => worker::removed(slot, "session-closed"),
+            Ok(false) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => eprintln!("Worker scratch cleanup failed: {error}"),
         }
@@ -267,7 +273,7 @@ impl Scratch {
         let lease = self.lease.relock();
         self.work
             .parent()
-            .is_some_and(|slot| intact(slot, &lease.marker, &lease.identity))
+            .is_some_and(|slot| intact(slot, &lease.marker, &lease.identity) && !worker::keep(slot))
     }
 
     // A rejected deletion must not fall back to an AutoApprove shell. Look for
@@ -360,14 +366,18 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let mut lease = self.lease.relock();
-        if !lease.remove_on_drop {
-            return;
-        }
         let slot = self
             .work
             .parent()
             .expect("issued scratch parent")
             .to_owned();
+        if worker::keep(&slot) {
+            return;
+        }
+        if !lease.remove_on_drop {
+            worker::kept(&slot, "session-retained");
+            return;
+        }
         if intact(&slot, &lease.marker, &lease.identity)
             && fs::rename(&lease.marker, slot.join(worker::CLOSED)).is_ok()
         {
@@ -501,6 +511,74 @@ mod tests {
         dir.remove_on_drop(true);
         drop(dir);
         assert!(!work.exists());
+    }
+
+    #[test]
+    fn worker_scratch_interrupted_reopen_requires_the_session_receipt() {
+        for state in ["bound", "closed", worker::CLOSED, "unmarked"] {
+            let temp = tempfile::tempdir().unwrap();
+            let open = || Scratch::open(temp.path(), Some("worker"), false).unwrap();
+            let scratch = open();
+            let path = scratch.work.clone();
+            let marker = scratch.lease.relock().marker.clone();
+            drop(scratch);
+            match state {
+                "closed" | worker::CLOSED => {
+                    fs::rename(&marker, marker.with_file_name(state)).unwrap()
+                }
+                "unmarked" => fs::remove_file(marker).unwrap(),
+                _ => {}
+            }
+            fs::write(path.join("first"), "first").unwrap();
+            fs::write(path.join("second"), "remaining").unwrap();
+            fs::remove_file(path.join("first")).unwrap();
+            let reopened = open();
+            assert_eq!(reopened.work == path, state == "bound");
+            assert_eq!(
+                fs::read_to_string(path.join("second")).unwrap(),
+                "remaining"
+            );
+        }
+    }
+
+    #[test]
+    fn worker_scratch_keep_survives_close_and_reopens_in_place() {
+        for location in ["work/KEEP.txt", "KEEP.txt"] {
+            let temp = tempfile::tempdir().unwrap();
+            let open = || Scratch::open(temp.path(), Some("worker"), true).unwrap();
+            let scratch = open();
+            let path = scratch.work.clone();
+            let keep = path.parent().unwrap().join(location);
+            fs::write(&keep, "retain").unwrap();
+            fs::write(path.join("progress"), "draft").unwrap();
+            drop(scratch);
+            assert_eq!(fs::read_to_string(&keep).unwrap(), "retain");
+            assert_eq!(fs::read_to_string(path.join("progress")).unwrap(), "draft");
+            assert_eq!(open().work, path);
+        }
+    }
+
+    #[test]
+    fn worker_scratch_keep_after_validation_prevents_even_partial_removal() {
+        for location in ["work/KEEP.txt", "KEEP.txt"] {
+            let temp = tempfile::tempdir().unwrap();
+            let scratch = Scratch::open(temp.path(), Some("worker"), false).unwrap();
+            let slot = scratch.work.parent().unwrap().to_owned();
+            let marker = scratch.lease.relock().marker.clone();
+            let identity = worker::identity(&slot).unwrap();
+            drop(scratch);
+            fs::rename(marker, slot.join(worker::CLOSED)).unwrap();
+            fs::write(slot.join("work/progress"), "draft").unwrap();
+            remove_slot(&slot, &identity, || {
+                fs::write(slot.join(location), "retain").unwrap()
+            });
+            assert_eq!(
+                fs::read_to_string(slot.join("work/progress")).unwrap(),
+                "draft"
+            );
+            assert!(slot.join(location).exists());
+            assert!(slot.join(worker::CLOSED).exists());
+        }
     }
 
     #[test]

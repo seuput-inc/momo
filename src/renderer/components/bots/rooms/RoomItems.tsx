@@ -1,6 +1,6 @@
 /**
  * A group's items in one flat list, drawn as a bot's own Home draws them (`home-items`), each with its bot's face and
- * its project: every member's open items in Home's order, the workers no item names, then under a rule the newest
+ * its project: every member's open items in Home's order, the workers no item names, background tasks, then the newest
  * closed ones, the rest behind a fold. The filter at the top keeps chosen members (`useItemsUi.only`, which the Members
  * tab sets too).
  */
@@ -10,13 +10,18 @@ import { useShallow } from "zustand/react/shallow";
 import { type Bot, workerKey } from "../../../../shared/bots";
 import type { ListedItem } from "../../../../shared/items-v2";
 import { useT } from "../../../lib/i18n";
+import { roomByKey } from "../../../lib/rooms";
+import { useListedBackground } from "../../../stores/bot-background";
 import { itemCounts, useBotsStore } from "../../../stores/bots";
-import { Button, Chip, type ContextMenuItem, EmptyState, MenuButton } from "../../common";
+import { Button, Chip, type ContextMenuItem, EmptyState, MenuButton, WorkingArc } from "../../common";
+import { BackgroundTasks } from "../BackgroundTasks";
+import { BotAvatar } from "../BotAvatar";
 import { homeItemOrder } from "../bot-home-order";
 import { botPageKey } from "../bot-page";
 import { HomeItemRow, type HomeItems, RECENT_DONE, useHomeItems, WorkerRow } from "../home-items";
 import { rowPlace } from "../items/item-place";
 import { showOnly, useItemsUi } from "../items/item-store";
+import { useWorkingBots } from "../use-working-bots";
 
 /** Reads one member's items for the list; it draws nothing. */
 const MemberItems = memo(function MemberItems({
@@ -32,6 +37,7 @@ const MemberItems = memo(function MemberItems({
 }) {
 	const list = useHomeItems(bot, { active, earlier });
 	const key = botPageKey(bot.id, bot.device);
+	useListedBackground(key, active && list.online && list.home.fresh ? list.home.backgroundTasks.length : undefined);
 	// Keep each member's archive and worker state mounted behind the inspector. Publish the
 	// latest rows together before the list is visible again, without re-sorting it in the meantime.
 	useLayoutEffect(() => {
@@ -89,6 +95,25 @@ export function RoomItems({
 		item => listOf.get(item)?.bot.paused ?? false,
 	);
 	const workers = shown.flatMap(list => list.unlinkedWorkers.map(worker => ({ list, worker })));
+	const background = shown.flatMap(({ bot, home, online }) =>
+		online ? home.backgroundTasks.map(task => ({ ...task, bot })) : [],
+	);
+	const room = useBotsStore(
+		useShallow(s => {
+			const current = active && roomByKey(s.state.rooms, owner);
+			if (!current) return;
+			const { members, roster, threads } = current;
+			return { members, roster, threads };
+		}),
+	);
+	const { working } = useWorkingBots(active ? members : [], room ? [room] : [], { listed: true });
+	const chats = shown.filter(
+		({ bot, home, rest, needs }) =>
+			working.has(bot) &&
+			!home.backgroundTasks.length &&
+			!home.workers.some(worker => worker.state === "working") &&
+			![...needs, ...rest].some(item => item.status === "working"),
+	);
 	const done = shown.flatMap(list => list.done.rows).sort((a, b) => closedAt(b) - closedAt(a) || b.number - a.number);
 	const recent = done.slice(0, RECENT_DONE);
 	const total = shown.reduce((sum, list) => sum + (list.done.total ?? list.done.rows.length), 0);
@@ -169,6 +194,15 @@ export function RoomItems({
 					))}
 				</ul>
 			)}
+			{chats.map(({ bot }) => (
+				<div className="flex min-h-7 items-center gap-2 text-sc-sm" key={keyOf(bot)}>
+					<WorkingArc state="turn" />
+					<BotAvatar bot={bot} size={16} working />
+					<span className="truncate">{bot.name}</span>
+					<span className="shrink-0 text-sc-xs text-(--sc-text-muted)">{t("titlebar.status.working")}</span>
+				</div>
+			))}
+			<BackgroundTasks tasks={background} />
 			{recent.length > 0 && (
 				<ul
 					className="-mx-2 mt-1 flex flex-col border-t border-(--sc-line) pt-1 first:mt-0 first:border-t-0 first:pt-0"
@@ -198,7 +232,7 @@ export function RoomItems({
 					{done.slice(RECENT_DONE).map(row)}
 				</ul>
 			)}
-			{shown.length > 0 && openItems.length + workers.length + total === 0 && (
+			{shown.length > 0 && openItems.length + workers.length + chats.length + background.length + total === 0 && (
 				<EmptyState icon={<ListChecks />} size="row" title={t("bots.items.empty.title")} />
 			)}
 		</div>

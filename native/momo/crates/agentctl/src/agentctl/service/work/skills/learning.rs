@@ -94,6 +94,17 @@ impl Store {
         skill: &Skill,
         enabled: bool,
     ) -> R<()> {
+        self.move_skill(target, name, skill, enabled, false)
+    }
+
+    pub(super) fn move_skill(
+        &mut self,
+        target: &Target,
+        name: &str,
+        skill: &Skill,
+        enabled: bool,
+        archive: bool,
+    ) -> R<()> {
         if enabled != skill.enabled {
             bot_files::check_skill_destination(&target.folder)?;
             let rel = if enabled {
@@ -103,7 +114,38 @@ impl Store {
             };
             let from = bot_files::inside(&target.folder, &skill.rel)?;
             let to = bot_files::inside(&target.folder, &rel)?;
-            move_entry(&from, &to).map_err(|e| Fail::other(e.to_string()))?;
+            let move_checked = || {
+                if bot_files::read_text(&target.folder, &skill.rel)?.as_deref()
+                    != Some(skill.content.as_str())
+                    || (archive
+                        && modified(&target.folder, &skill.rel).ok() != skill.history.modified())
+                {
+                    return fail("Skill changed before moving.");
+                }
+                move_entry(&from, &to).map_err(|e| Fail::other(e.to_string()))
+            };
+            let state = &skill.history.curation;
+            let record = archive
+                || state.archived
+                || state.stale_since.is_some()
+                || (enabled && skill.history.reviewable());
+            if !record {
+                return move_checked();
+            }
+            // Save first so a failed write never silently disables an entry.
+            // An interrupted archive is shown as archived only if moved.
+            let key = target.key(name);
+            let mut next = skill.history.clone();
+            next.curation.archived = archive;
+            next.curation.stale_since = None;
+            if enabled {
+                next.curation.touch(crate::clock::now_ms());
+            }
+            self.save(&key, &next)?;
+            if let Err(error) = move_checked() {
+                self.save(&key, &skill.history)?;
+                return Err(error);
+            }
         }
         Ok(())
     }
@@ -114,6 +156,7 @@ impl Store {
         control: Option<&AgentControl>,
     ) -> R<Vec<Value>> {
         let mut rows = vec![];
+        let mut seen = std::collections::HashMap::new();
         for name in names(&target.folder, target.scope)? {
             match self.owner_skill(target, &name) {
                 Ok(Some(mut skill)) => {
@@ -122,6 +165,13 @@ impl Store {
                     }
                     let mut row = skill.history.owner_summary(&name, skill.enabled);
                     let doc = routing::Document::parse(&skill.content);
+                    skill.history.curation.annotate(
+                        &mut seen,
+                        &name,
+                        skill.enabled,
+                        doc.body,
+                        &mut row,
+                    );
                     row["description"] = json!(doc.description);
                     row["tags"] = json!(doc.tags);
                     row["scope"] = json!(target.scope.label());

@@ -15,6 +15,7 @@ import { BotAvatar, type BotMark, BotMarkDot } from "../BotAvatar";
 import { useBotWork } from "../BotWorkCounts";
 import { botPageKey } from "../bot-page";
 import { botsLive } from "../bot-view";
+import { useWorkingBots } from "../use-working-bots";
 import type { OpenAsk } from "./room-opened";
 
 /** Where each face stands, by how many are drawn, and how much of the square it takes. */
@@ -130,17 +131,23 @@ export function useGroupWork(room: Room | undefined) {
 	const all = useBotsStore(useShallow(s => s.state.bots));
 	const members = useMemo(() => (room ? roomBots(room, all) : []), [room, all]);
 	const answering = useMemo(() => (room ? roomAnswering(room) : new Set<string>()), [room]);
-	return { members, answering, work: useBotWork(members) };
+	const { working: busy } = useWorkingBots(members, room ? [room] : []);
+	const working = new Set(answering);
+	for (const bot of busy) working.add(bot.id);
+	return { members, answering, working, work: useBotWork(members) };
 }
 
 /** Whether a group is at work, as its tab says with a session tab's spinner: a member answers in its room, or work of one runs. */
-export function roomWorking(state: ListedBotsState, room: Room | undefined): boolean {
+export function roomWorking(state: ListedBotsState, room: Room | undefined, working?: ReadonlySet<Bot>): boolean {
 	if (!room) return false;
 	if (roomAnswering(room).size > 0) return true;
 	const members = roomBots(room, state.bots);
-	return botsLive(
-		members,
-		members.flatMap(bot => listedBotItems(state, bot.device, bot.id)),
+	return (
+		members.some(bot => working?.has(bot)) ||
+		botsLive(
+			members,
+			members.flatMap(bot => listedBotItems(state, bot.device, bot.id)),
+		)
 	);
 }
 

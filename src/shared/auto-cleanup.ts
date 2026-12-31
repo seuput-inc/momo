@@ -116,12 +116,31 @@ export interface AutoCleanupRun {
 	error?: string;
 }
 
+/** A journal entry, independent of rule runs and previews. Older entries can lack individual fields. */
+export interface AutoCleanupRemoval {
+	/** Position in the append-only journal, stable across refreshes. */
+	index: number;
+	at?: number;
+	source?: string;
+	trigger?: string;
+	reason?: string;
+	repo?: string;
+	path?: string;
+	branch?: string;
+	commit?: string;
+	folderRemoved?: boolean;
+	branchRemoved?: boolean;
+}
+
 /** What Settings shows (`resources:read` `{ autoCleanup: true }`). */
 export interface AutoCleanupReport {
 	rules: AutoCleanupRules;
 	projects: Record<string, AutoCleanupProjectPolicy>;
 	/** Newest first, at most 20. */
 	runs: AutoCleanupRun[];
+	/** Newest first, absent on older hosts. */
+	removals?: AutoCleanupRemoval[];
+	moreRemovals?: boolean;
 	running: boolean;
 	/** Null when no rule is on or runs are not automatic here. */
 	nextRunAt: number | null;

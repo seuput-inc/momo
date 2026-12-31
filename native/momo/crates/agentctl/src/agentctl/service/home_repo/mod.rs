@@ -634,6 +634,31 @@ fn check_cwd(cwd: &str) -> std::result::Result<(), ProjectFailure> {
     Ok(())
 }
 
+// Git walks up from the physical cwd. Any .git (including a worktree
+// pointer), bare HEAD or uncertain metadata needs Git's own discovery.
+// Recheck on each lookup so creating/replacing a checkout takes effect
+// immediately. Never interpret a failed Git invocation as a local project.
+async fn outside_checkout(cwd: &str, local: &Path) -> bool {
+    let cwd = PathBuf::from(cwd);
+    let physical = local.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let clear = |path: &Path| {
+            path.ancestors().all(|dir| {
+                [".git", "HEAD"].iter().all(|name| {
+                    matches!(std::fs::symlink_metadata(dir.join(name)),
+                        Err(e) if e.kind() == ErrorKind::NotFound)
+                })
+            })
+        };
+        physical.is_dir()
+            && clear(&physical)
+            && (cwd == physical || clear(&cwd))
+            && std::fs::canonicalize(&cwd).is_ok_and(|after| after == physical)
+    })
+    .await
+    .unwrap_or(false)
+}
+
 // A folder name alone must never unite two unrelated projects. Prefer the
 // repository identity shared by linked checkouts and machines. A local-only
 // directory gets an opaque name scoped to this device, never a published path.
@@ -653,12 +678,17 @@ async fn project(
         };
         ProjectFailure::new("canonicalize", kind, started)
     })?;
-    let mut root = local;
     let started = Instant::now();
     let mut runner = default_git_runner()
         .await
         .ok_or_else(|| ProjectFailure::new("git_lookup", "unavailable", started))?;
+    if outside_checkout(cwd, &local).await {
+        return local_project(cwd, device, local);
+    }
     runner.env = without_selectors(runner.env);
+    // Windows starts Git suspended and assigns its job before resuming.
+    // Bound the remaining probes even on slow launches.
+    let timeout_ms = if cfg!(windows) { 3_000 } else { 500 };
     let git = Git::new(runner, Scope::detached());
     // Most workspaces have a remote. Resolve that identity with a single
     // local config read before falling back to worktree discovery.
@@ -674,12 +704,14 @@ async fn project(
                 "remote.origin.url",
             ],
             Opts {
-                timeout_ms: Some(500),
+                timeout_ms: Some(timeout_ms),
                 ..Default::default()
             },
         )
         .await
-        .map_err(|fault| ProjectFailure::git("git_config", &fault, started))?;
+        .map_err(|fault| {
+            ProjectFailure::git("git_config", &fault, started).with_times(git.first_timeout())
+        })?;
     if remote.code == 0
         && !remote.truncated
         && let Some(id) = hosted_project(remote.text().trim())
@@ -687,12 +719,22 @@ async fn project(
         return Ok((id, PathBuf::from(cwd)));
     }
     let started = Instant::now();
-    if let Some(facts) = origin::read(&git, cwd, 500)
+    let root = if let Some(facts) = origin::read(&git, cwd, timeout_ms)
         .await
         .map_err(|fault| ProjectFailure::git("git_discovery", &fault, started))?
     {
-        root = facts.try_project_root(&git, 500).await?;
-    }
+        facts.try_project_root(&git, timeout_ms).await?
+    } else {
+        local
+    };
+    local_project(cwd, device, root)
+}
+
+fn local_project(
+    cwd: &str,
+    device: &str,
+    root: PathBuf,
+) -> std::result::Result<(String, PathBuf), ProjectFailure> {
     let started = Instant::now();
     let key = serde_json::to_vec(&(device, root))
         .map_err(|_| ProjectFailure::new("project_key", "encode_failed", started))?;

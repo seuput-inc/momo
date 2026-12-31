@@ -1387,11 +1387,19 @@ async fn command_for(
     }
     // Queue operations, transcript reads and the spend per provider belong to the lane's GUI dispatcher: stock's RPC has
     // none of them.
-    let answer = if stock
+    let answer = if kind == "abort" && request["origin"]["surface"] == "bot-worker-stop" {
+        // The owner stopped this worker from Home. As with Stop in the tab, clear its
+        // resume marker before delivering the abort to the current process.
+        let command = LocalCommand::page_abort(&request)
+            .ok_or_else(|| Fault::invalid_params("Invalid worker stop"))?;
+        let stop = json!({"command":kind,"origin":request["origin"],"window":win});
+        pool::ipc_abort_in(ctx, win, Some(tab.into()), stop, command, timeout).await?
+    } else if stock
         && matches!(
             kind.as_str(),
             "get_transcript_page" | "queue_clear" | "get_session_spend"
-        ) {
+        )
+    {
         let local = LocalCommand::from_page(&request)
             .ok_or_else(|| Fault::invalid_params(format!("Invalid {kind} request")))?;
         lane.command(local, timeout).await?
@@ -1711,6 +1719,36 @@ async fn live_omp_transcript_pages_use_the_gui_route_only_for_stock() {
             json!({"gui":false,"command":last})
         );
     }
+    ctx.name_lane("held", None);
+}
+
+#[tokio::test]
+async fn owner_stop_drops_the_worker_marker_before_the_turn_ends() {
+    use pool::desktop_resume;
+    let (_profile, ctx) = desktop_resume::test_desktop_without_omp();
+    desktop_resume::launch().await.unwrap();
+    let lane = "control-stop-marker";
+    let backend = json!({"backend":{"kind":"provider_cli","provider":"codex"}});
+    let mut seen =
+        crate::sidecar::register_test_command_lane_with_state(lane, Some(backend.clone()));
+    ctx.name_lane("held", Some(lane.into()));
+    crate::sidecar::unregister_test_lane(lane);
+    ctx.with(|p| {
+        p.entries[0].backend = Some(serde_json::from_value(backend["backend"].clone()).unwrap());
+        p.entries[0].tracking.run.running = true;
+    });
+    ctx.register_session_file("held", "/work/worker.jsonl")
+        .await
+        .unwrap();
+    assert_eq!(desktop_resume::test_markers()[0]["reason"], "running");
+    let stop =
+        json!({"tabId":"held","command":{"type":"abort","origin":{"surface":"bot-worker-stop"}}});
+    assert_eq!(
+        dispatch(&ctx, "command", &stop).await.unwrap()["success"],
+        true
+    );
+    assert!(seen.try_recv().is_ok());
+    assert_eq!(desktop_resume::test_markers(), json!([]));
     ctx.name_lane("held", None);
 }
 
@@ -2946,40 +2984,86 @@ async fn a_close_asked_for_one_session_ends_when_its_tab_starts_to_leave_it() {
 /// that account for a mail it is not for.
 #[tokio::test]
 async fn a_waking_mail_never_moves_the_session_that_took_its_tab() {
+    use crate::agentctl::rules::mail::{MailKind, delivery_for};
     let (profile, ctx) = pool::desktop_resume::test_desktop();
     // The fixture numbers its tab itself; the pool's own numbers go on from there, as they do in the app.
     ctx.with(|p| p.next_seq());
     let registry = crate::accounts::registry_for_dir(profile.path());
-    let [first, _second] = pool::turn::quota_accounts(&registry);
+    let [first, second] = pool::turn::quota_accounts(&registry);
     let lane = "control-pinned-mail-turn";
-    let backend = json!({"backend":{"kind":"direct_api","provider":"google"}});
-    let mut seen = crate::sidecar::register_test_command_lane_with_state(lane, Some(backend));
+    let mut seen = crate::sidecar::register_test_scripted_lane(lane);
     ctx.name_lane("held", Some(lane.into()));
     crate::sidecar::unregister_test_lane(lane);
     ctx.register_session_file("held", "/work/a.jsonl")
         .await
         .unwrap();
     ctx.with(|p| {
+        p.desktop.as_mut().unwrap().inputs = json!({"prefs":profile.path().join("prefs.json")});
         p.accounts_override = Some(registry.clone());
         let e = p.entry_mut("held").unwrap();
         e.backend = Some(first.backend);
         e.account_id = Some(first.id.clone());
         e.model_id = Some(first.cached_models[0].id.clone());
     });
-    crate::usage::book_for_dir(profile.path()).cool_down(
-        &first.id,
-        "google",
-        momo_base::clock::now_ms() + 600_000,
-    );
+    let book = crate::usage::book_for_dir(profile.path());
+    book.cool_down(&first.id, "google", momo_base::clock::now_ms() + 600_000);
     let before = ctx.with(|p| p.entry("held").unwrap().switch_gen);
-    let args = json!({"tabId":"held","content":"report","details":{"id":"wakes","from":"worker","kind":"done"},
-        "delivery":{"triggerTurn":true},"expected":{"sessionPath":"/work/a.jsonl"}});
-    let (sent, ()) = tokio::join!(dispatch(&ctx, "mail", &args), async {
-        ctx.register_session_file("held", "/work/b.jsonl")
+    let (events, _tx, mut frames) = crate::server::Events::capture();
+    let port = crate::ports::Port::open(&events, 98_423, Default::default()).unwrap();
+    let control = service::AgentControl::new(
+        port.clone(),
+        Default::default(),
+        &service::Files {
+            mail_outbox: Some(Default::default()),
+            momo_home: Some(profile.path().into()),
+            ..Default::default()
+        },
+        Default::default(),
+        crate::agentctl::journal::system_clock(),
+    )
+    .unwrap();
+    let publish = async |seq| {
+        let state = super::snapshot_with(&ctx, vec![], |_| unreachable!())
             .await
             .unwrap();
+        port.push_value(seq, state).unwrap();
+    };
+    let mail_call = |bytes: &[u8]| {
+        let event: Value = serde_json::from_slice(bytes).unwrap();
+        let call = &event["data"];
+        assert_eq!(call["method"], "mail");
+        assert_eq!(call["args"]["expected"]["sessionPath"], "/work/a.jsonl");
+        (call["ask"].as_u64().unwrap(), call["args"].clone())
+    };
+    publish(1).await;
+    let outbox = control.host.outbox().unwrap();
+    let details = json!({"id":"wakes","from":"worker","kind":"done"});
+    let send = control.host.mail_held(
+        "held",
+        "report",
+        &details,
+        delivery_for(MailKind::Done),
+        None,
+        None,
+    );
+    let (sent, ()) = tokio::join!(send, async {
+        let (ask, args) = mail_call(frames.recv().await.unwrap().parts().0);
+        // spawn_blocking can finish before its first poll. Once switching_backend is
+        // set, a new file names the same conversation, and a real switch is refused.
+        let gate = std::sync::Arc::new(tokio::sync::Notify::new());
+        let mail = pool::turn::ROTATION_GATE.scope(gate.clone(), dispatch(&ctx, "mail", &args));
+        let (answer, ()) = tokio::join!(biased; mail, async {
+            assert_eq!(ctx.with(|p| p.entries[0].tracking.run.pending_starts.len()), 1);
+            ctx.register_session_file("held", "/work/b.jsonl").await.unwrap();
+            gate.notify_one();
+        });
+        let error = answer.unwrap_err();
+        assert_eq!(error.code, "target_changed");
+        crate::ports::apply_answer(&port, ask, Err((&error.message, Some(&error.code))));
     });
-    assert_eq!(sent.unwrap_err().code, "target_changed");
+    let failure = sent.unwrap_err();
+    assert!(failure.kept && failure.error.has_code("target_changed"));
+    assert!(book.assignments_snapshot().contains_key(&second.id));
     assert!(seen.try_recv().is_err());
     ctx.with(|p| {
         let e = p.entry("held").unwrap();
@@ -2988,5 +3072,39 @@ async fn a_waking_mail_never_moves_the_session_that_took_its_tab() {
         assert_eq!(e.account_id.as_ref(), Some(&first.id));
         assert!(e.tracking.run.pending_starts.is_empty());
     });
+    publish(2).await;
+    tokio::select! {
+        () = control.redeliver_mail_now() => {}
+        _ = frames.recv() => panic!("attempted delivery to the replacement session"),
+    }
+    assert!(frames.try_recv().is_err());
+    assert!(seen.try_recv().is_err());
+    assert!(outbox.kept_for("/work/b.jsonl").is_empty());
+    let kept = outbox.kept_for("/work/a.jsonl");
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].id, "wakes");
+
+    // Only the original session takes it, and only its journal receipt retires it.
+    ctx.register_session_file("held", "/work/a.jsonl")
+        .await
+        .unwrap();
+    // The original chat is now busy, so the report queues on its existing lane.
+    ctx.with(|p| p.entry_mut("held").unwrap().tracking.run.running = true);
+    publish(3).await;
+    tokio::join!(control.redeliver_mail_now(), async {
+        let (ask, args) = mail_call(frames.recv().await.unwrap().parts().0);
+        let (answer, ()) = tokio::join!(dispatch(&ctx, "mail", &args), async {
+            let mail = seen.recv().await.unwrap();
+            assert_eq!(mail.kind, "agent_control_mail");
+            assert_eq!(mail.body["content"], "report");
+            assert_eq!(mail.body["details"], details);
+            assert_eq!(mail.body["triggerTurn"], true);
+            mail.answer(json!({"duplicate":true,"journaled":true}));
+        });
+        crate::ports::apply_answer(&port, ask, Ok(&answer.unwrap().to_string()));
+    });
+    assert!(!outbox.holds("wakes"));
+    assert!(seen.try_recv().is_err());
+    port.close();
     ctx.name_lane("held", None);
 }
