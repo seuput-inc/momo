@@ -1,3 +1,4 @@
+import { costKinds } from "../../src/renderer/lib/spend";
 import { effortLabel, heldEffort, modelEffortOptions } from "../../src/renderer/lib/thinking-label";
 import { usageLimitLabel, usageWindowName } from "../../src/renderer/lib/usage-labels";
 import { THINKING_LEVEL_VALUES } from "../../src/shared/rpc-types";
@@ -57,4 +58,25 @@ export function verifyLabels(compare: Compare) {
 		selected: heldEffort(options, held),
 		label: held === null ? null : effortLabel(translate, held),
 	}));
+
+	const costs = [];
+	for (const model of [undefined, "", "plain", "/model", "sub/model", "paid/", "free/model", "new/x/y", "SUB/model"]) {
+		for (const cost of [undefined, -1, 0, 0.125, 10])
+			for (const split of [undefined, { charged: 0, estimate: 0 }, { charged: 0.25, estimate: 2 }]) {
+				for (const billing of [
+					undefined,
+					[],
+					[
+						["sub", "subscription"],
+						["paid", "metered"],
+						["free", "free"],
+					],
+				] as const) {
+					costs.push({ model, cost, split, billing: billing?.map(([provider, kind]) => ({ provider, kind })) });
+				}
+			}
+	}
+	compare("cost_kinds", costs, ({ billing, ...usage }) =>
+		costKinds(usage, billing && Object.fromEntries(billing.map(({ provider, kind }) => [provider, kind]))),
+	);
 }

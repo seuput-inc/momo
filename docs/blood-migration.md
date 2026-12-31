@@ -741,3 +741,17 @@ translation keys and counts directly. Numeric spans use safe integer counts.
 | Blood | limit_label · [usageLimitLabel](../src/renderer/lib/usage-labels.ts) | 1,120 | 34.11 | invert empty label guard |
 | Blood | effort_options · [modelEffortOptions](../src/renderer/lib/thinking-label.ts) | 5,490 | 40.75 | require three options for auto |
 | Blood | effort_held · [heldEffort and effortLabel](../src/renderer/lib/thinking-label.ts) | 119 | 32.39 | invert legacy off fallback |
+| Blood | cost_kinds · [costKinds](../src/renderer/lib/spend.ts) | 405 | 43.08 | express positive byte offset as at least one |
+
+Effort fixtures include every ordered triple drawn from known levels, two
+custom names, auto and the empty string for both backend modes. Cost fixtures
+distinguish absent and empty billing tables and keep reported splits intact.
+No provider account, billing service or stored preferences are accessed.
+
+At the start, 11 jobs were waiting for heavy checks and the internal SSD had
+13,873,336 KiB available. Rust work moves to milestone 25.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 7,236 | 117 | 89,680 |
