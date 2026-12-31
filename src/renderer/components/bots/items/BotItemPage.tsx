@@ -6,7 +6,7 @@
  *
  * - Top: Back to the list, "i / n" and the previous and next item in the list's order (keys `botItem.back`,
  *   `botItem.previous`, `botItem.next`, rebindable in Settings › Keyboard, only while focus is in the page).
- * - Header: `#n` and title, its status, its links (sessions with their state, PRs with the newer of this page's read
+ * - Header: `#n` and title, its status, its links (current session with its state, PRs with the newer of this page's read
  *   and the PR center's, CI only on open or draft ones, addresses, files) and, while the question is off screen,
  *   Reply ↑/↓. A snoozed item says until when. Then its description, close note, chat and Done means.
  * - Activity: comments as cards (the bot's as Markdown, the owner's as typed), one muted line for everything else
@@ -278,7 +278,7 @@ export function BotItemPage({
 							</span>
 						)}
 						{"events" in item &&
-							item.links.map(link => (
+							detailLinks(item, bot).map(link => (
 								<LinkChip key={`${link.kind}:${link.ref}`} link={link} device={item.device} />
 							))}
 						{question && questionPlace !== "visible" && (
@@ -434,6 +434,18 @@ function Notice({ hook, alarm = false, children }: { hook: string; alarm?: boole
 			<span className="flex-1">{children}</span>
 		</div>
 	);
+}
+
+/** Older paired hosts include previous assignments. Keep their reports in Activity and one session in the header. */
+function detailLinks(item: Item, bot: Bot): ItemLink[] {
+	const sessions = item.links.filter(link => link.kind === "session");
+	if (sessions.length < 2) return item.links;
+	const holder = bot.workers?.findLast(worker => worker.holdsItem && worker.itemId === item.id);
+	const current =
+		(holder && sessions.findLast(link => link.ref === holder.session || link.ref === holder.tabId)) ??
+		sessions.findLast(link => link.state === "working" || link.state === "waiting") ??
+		sessions.at(-1);
+	return item.links.filter(link => link.kind !== "session" || link === current);
 }
 
 /** One link of the item: a session with its state, a PR with its live state, an address, a file. */

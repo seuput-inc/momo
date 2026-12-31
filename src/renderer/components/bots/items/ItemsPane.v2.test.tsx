@@ -337,6 +337,41 @@ it.each([
 	},
 );
 
+it.each([
+	["holder", "Build"],
+	["no holder", "Live"],
+] as const)("shows only the current session from a legacy paired detail with %s", async (assignment, expected) => {
+	if (assignment === "holder")
+		remote.workers = [
+			{
+				session: "/build",
+				tabId: "tab-build",
+				itemId: item.id,
+				holdsItem: true,
+				title: "Build",
+				cwd: "/w",
+				branch: "feature",
+				since: at,
+				state: "idle",
+			},
+		];
+	item.links = [
+		{ kind: "session", ref: "/old", state: "done", title: "Old" },
+		{ kind: "url", ref: "https://example.com", title: "Design" },
+		{ kind: "session", ref: "tab-build", state: "done", title: "Build" },
+		{ kind: "session", ref: "/live", state: "working", title: "Live" },
+		{ kind: "session", ref: "/other", state: "done", title: "Other" },
+	];
+	item.events.push({ id: 53, at, actor: "bot", kind: "worker", state: "done", link: "/old", text: "Past report" });
+	publish();
+	await mount();
+	await click('[data-bot-item-open="i"]');
+	const sessions = document.querySelectorAll('[data-bot-item-link="session"]');
+	expect([...sessions].map(chip => chip.textContent)).toEqual([expected]);
+	expect(document.querySelector("[data-bot-item-page]")?.textContent).toContain("Design");
+	expect(document.querySelector('[data-bot-item-event="worker"]')?.textContent).toContain("Past report");
+});
+
 it("keeps a reported worker in review on the paired list and detail until a session resumes", async () => {
 	item.links = [{ kind: "session", ref: "/worker", state: "done" }];
 	item.events.push({ id: 53, at, actor: "bot", kind: "worker", state: "done", link: "/worker" });
@@ -454,6 +489,7 @@ it("distinguishes an idle branch from a completed item or failed session on its 
 	await show();
 	expect(document.querySelector('[data-bot-item-status] [data-item-glyph="review"]')).not.toBeNull();
 	expect(document.querySelector("[data-bot-item-worker-done]")?.textContent).toBe("In review");
+	expect(document.querySelectorAll('[data-bot-item-link="session"]')).toHaveLength(1);
 	expect(document.querySelector('[data-bot-item-link="session"] [data-item-glyph="failed"]')).not.toBeNull();
 	for (const status of ["done", "canceled"] as const) {
 		item = { ...item, status, closedAt: at };
