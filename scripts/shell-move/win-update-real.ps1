@@ -30,7 +30,7 @@ param(
 	[Parameter(ParameterSetName='Update')] [switch] $UsePreparedBaseline,
 	[Parameter(Mandatory)] [string] $OldVersion,
 	[Parameter(Mandatory)] [string] $Out,
-	[Parameter(ParameterSetName='Update')] [switch] $RunningApp,
+	[Parameter(ParameterSetName='Update')] [ValidateSet('click', 'auto')] [string] $LiveBaseline,
 	[string] $NewVersion = '',
 	[string] $FeedScript = '',
 	[int] $CpuLoad = 0
@@ -253,7 +253,7 @@ try {
 		$mark = $null
 		for ($i = 0; $i -lt 45 -and $mark.version -ne $OldVersion; $i++) { Start-Sleep -Seconds 2; $mark = Read-Json (Join-Path $userData 'app-started.json') }
 		Check ($mark.version -eq $OldVersion) "v$OldVersion started once and wrote app-started.json"
-		if (-not $RunningApp) {
+		if (-not $LiveBaseline) {
 			Stop-Installed
 			Start-Sleep -Seconds 3
 		}
@@ -274,7 +274,9 @@ try {
 		$package = Join-Path $pending 'momo-windows-setup.exe'
 		Copy-Item -LiteralPath $NewSetup -Destination $package -Force
 		# A native Restart & install click (update_setup.rs) has no Electron package argument.
-		if ($RunningApp) {
+		if ($LiveBaseline -eq 'auto') {
+			$updaterArgs = @('--updated', '/S', '--force-run')
+		} elseif ($LiveBaseline) {
 			$updaterArgs = @('--updated', '--force-run')
 		} else {
 			$updaterArgs = @('--updated', '--force-run', "--package-file=$package")
@@ -294,18 +296,18 @@ try {
 		Evidence "setup command: $package $($updaterArgs -join ' ')"
 		Add-Snapshot 'before'
 		$t0 = Get-Date
-		if ($RunningApp) {
+		if ($LiveBaseline) {
 			$oldCore = @(Get-Process -Name momo-core | Where-Object Path -eq "$installDir\resources\momo-bin\momo-core.exe")
 			if ($first.HasExited -or !$oldCore.Count) { throw 'Baseline shell or core exited before setup' }
 			Evidence "running at setup launch: shell $($first.Id), core $($oldCore.Id)"
 		}
 		$setup = Start-Process -FilePath $package -ArgumentList $updaterArgs -PassThru
 		$null = $setup.Handle
-		if ($RunningApp) {
+		if ($LiveBaseline) {
 			# Simulate a slow teardown. The setup must wait for the live installation.
 			if ($setup.WaitForExit(13000)) { throw "Setup exited during teardown ($($setup.ExitCode))" }
 			if ($first.HasExited) { throw 'Setup killed the app during the grace period' }
-			$first, $oldCore | ForEach-Object { $_ | Stop-Process -Force -ErrorAction SilentlyContinue }
+			@($first) + $oldCore | ForEach-Object { $_ | Stop-Process -Force -ErrorAction SilentlyContinue }
 		}
 		$deadline = (Get-Date).AddMinutes(10)
 		while (-not $setup.HasExited -and (Get-Date) -lt $deadline) { Add-Snapshot 'setup running'; Watch-ErrorWindows; Start-Sleep -Seconds 3 }
@@ -424,7 +426,7 @@ try {
 	Write-Facts 'after' | Out-Null
 	$entry = Get-Entry
 	$setupText = if (Test-Path -LiteralPath $setupLog) { Get-Content -Raw -LiteralPath $setupLog } else { '' }
-	$runningApp = @(Get-Snapshot | Where-Object { $_.name -eq 'Momo.exe' -and $_.path -like "$installDir*" })
+	$runningApp = @(Get-Snapshot | Where-Object { $_.name -eq 'Momo.exe' -and $_.path -eq $exe })
 	$runningCore = @(Get-Snapshot | Where-Object { $_.name -eq 'momo-core.exe' -and $_.path -like "$installDir*" })
 	$runningNode = @(Get-Snapshot | Where-Object { $_.name -eq 'node.exe' -and $_.path -like "$installDir*" })
 	$runningWebView = @(Get-Snapshot | Where-Object { $_.name -eq 'msedgewebview2.exe' })
@@ -451,10 +453,15 @@ try {
 	Check ($runningNode.Count -eq 0) 'the installed app runs without a Node process'
 	Check (-not (Test-Path -LiteralPath (Join-Path $installDir 'resources\node'))) 'the installed app carries no Node runtime'
 	Check (-not (Test-Path -LiteralPath (Join-Path $installDir 'resources\app\out\main'))) 'the installed app carries no main bundle'
+	if ($LiveBaseline) {
+		Check ($runningApp.pid -contains $mark.pid) 'the running shell wrote the start marker'
+	}
 	Check ($runningApp.Count -eq 1) 'one installed Momo.exe is running after the update'
 	Test-SingleUpdateStart
 	if ($Mode -eq 'installer') {
 		Check ($setupExit -eq 0) 'the setup exited 0'
+	}
+	if ($Mode -eq 'installer' -and $LiveBaseline -ne 'auto') {
 		# The banner contract in one update (see the seeding above): the folder an earlier setup left is gone, this setup
 		# recorded its own, and that one is what the next setup removes (under %TEMP%\ns, only SpiderBanner.dll, which no
 		# process holds once this setup ended).
@@ -471,7 +478,7 @@ try {
 		if ($first) { try { ([System.IO.File]::Open((Join-Path $first 'SpiderBanner.dll'), 'Open', 'ReadWrite', 'None')).Dispose(); $bannerFree = $true } catch { Evidence "SpiderBanner.dll is held: $($_.Exception.Message)" } }
 		Check ($firstLong.StartsWith($tempNs, [System.StringComparison]::OrdinalIgnoreCase) -and $firstItems.Count -eq 1 -and $bannerFree) "the recorded folder is one the next setup removes: under %TEMP%\ns, only SpiderBanner.dll, and no process holds it"
 	}
-	else {
+	elseif ($Mode -eq 'feed') {
 		$rows = Get-UpdateRows
 		$events = @($rows | ForEach-Object { "$($_.message) $($_.details.event)".Trim() })
 		foreach ($wanted in 'check found', 'download verified', 'swap helper', 'swap result') { Check ($events -contains $wanted) "the update log has `"$wanted`"" }

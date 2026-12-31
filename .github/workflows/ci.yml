@@ -323,6 +323,10 @@ jobs:
   running-update:
     needs: gate
     if: github.event_name == 'workflow_dispatch' && inputs.win_update_from
+    strategy:
+      fail-fast: false
+      matrix:
+        trigger: [click, auto]
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -358,7 +362,7 @@ jobs:
         shell: pwsh
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          ./scripts/shell-move/win-update-real.ps1 -Mode installer -RunningApp -Out update-proof `
+          ./scripts/shell-move/win-update-real.ps1 -Mode installer -LiveBaseline ${{ matrix.trigger }} -Out update-proof `
             -OldSetup old/momo-windows-setup.exe -OldVersion $env:FROM.Substring(1) `
             -NewSetup "dist/momo-$version-setup.exe" -NewVersion $version
           if (-not (Select-String -LiteralPath update-proof/run.log -Pattern '^RESULT: ok$' -Quiet)) { throw 'Update failed' }
