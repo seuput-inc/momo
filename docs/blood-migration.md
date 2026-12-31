@@ -521,3 +521,4 @@ Timings below measure a single edit in a warmed scratch copy on macOS arm64.
 | Track | Module and original functions | Matches | Incremental check (ms) | Scratch edit |
 | --- | --- | ---: | ---: | --- |
 | Blood | chrome_layout · [chromeViewer and chromeLayout](../src/renderer/lib/chrome-layout.ts) | 32 | 48.88 | Windows caption width 138 to 140 |
+| Blood | render_tail · [renderableTail](../src/renderer/lib/streaming-markdown.ts) | 1,320 | 26.08 | marker digit limit 9 to 8 |
