@@ -1,3 +1,4 @@
+import { fitSides, type SideInput } from "../../src/renderer/components/layout/side-widths";
 import {
 	findSplitLeaf,
 	isSplitLeaf,
@@ -171,4 +172,33 @@ export function verifyLayouts(compare: Compare) {
 		}),
 		({ tab }, i) => packView(viewAfterPick(views[i], tab)),
 	);
+
+	const docks: SideInput[] = [];
+	for (const window of [
+		360, 539, 540, 579, 580, 600, 639, 640, 759, 760, 799, 800, 819, 820, 859, 860, 879.5, 880, 1000, 1440, 2400,
+	]) {
+		for (const leftFixed of [0, 40]) {
+			for (const panelMin of [220, 280]) {
+				for (const [list, panel] of [
+					[null, null],
+					[null, 900],
+					[550, null],
+					[0, 0],
+					[280, 280],
+					[500, 840],
+					[340.25, 476.5],
+					[322.1, 416.4],
+				] as const) {
+					docks.push({
+						window,
+						list,
+						panel,
+						...(leftFixed ? { leftFixed } : {}),
+						...(panelMin === 280 ? { panelMin } : {}),
+					});
+				}
+			}
+		}
+	}
+	compare("side_fit", docks, fitSides);
 }

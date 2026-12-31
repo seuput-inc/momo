@@ -322,3 +322,22 @@ The pilots assume valid nodes and unique pane keys. They never load window state
 | split_tabs | 224 | 35.67 | reset surviving dividers to 0.5 |
 | split_move | 448 | 30.16 | swap files for terminal in the single-view rule |
 | split_pick | 224 | 31.17 | identify retained splits by their child count |
+
+## Tenth milestone
+
+The geometry pilots take synthetic finite CSS pixel measurements. They use the renderer's
+pure functions as references without mounting components, reading preferences or measuring a window.
+The [shared geometry](../src/shared/boot-shell-geometry.json) supplies the reference widths.
+The Blood constants are local to the pilots so the comparison catches changes in the reference.
+
+| Order and source | Comparison | Boundary to preserve |
+| --- | --- | --- |
+| 1. [fitSides](../src/renderer/components/layout/side-widths.ts) | All nine output fields | Account for the fixed rail and touch minimum. Shrink the panel before the list. |
+| 2. [expandedPanelWidth](../src/renderer/components/layout/side-widths.ts) | Expanded width | Round the requested share and respect the current width and available space. |
+| 3. [paneRoom and laidOut](../src/renderer/components/layout/session-room.ts) | Raw and rounded dimensions | Subtract the divider on one axis. Round to 1/64 px only for layout. |
+| 4. [splitFits](../src/renderer/components/layout/session-room.ts) | Visibility for a whole tree | Propagate unrounded dimensions to both children and check both minima at each leaf. |
+| 5. [splitGrid](../src/renderer/components/layout/session-room.ts) | Both CSS grid tracks | Compare the full strings, including the complementary share and divider. |
+
+| Entry | Matches | Single-line check (ms) | Edit in disposable copy |
+| --- | ---: | ---: | --- |
+| side_fit | 672 | 38.70 | raise the minimum session width by one pixel |
