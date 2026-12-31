@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { JSONReportSuite } from "@playwright/test/reporter";
 import { parseWorktreeList } from "../../scripts/build-native";
 import { biomeFiles } from "../../scripts/changed-scope";
+import { browsersNeeded } from "../../scripts/e2e-browsers";
 import { planShards } from "../../scripts/e2e-shard";
 import { releaseSpecSeconds } from "../../scripts/e2e-shard-costs";
 import { commandKind } from "../../scripts/lock-log";
@@ -748,6 +749,29 @@ for (const dir of [
 	}
 }
 compare("biome_files", fileLists, biomeFiles);
+
+const specSources = [];
+for (const gap of ["", " ", "\n\t", "\u3000"]) {
+	for (const part of [
+		"webkit",
+		"chromium as browser",
+		"firefox\tas\nf",
+		"type webkit",
+		"webkit2",
+		"webkit, firefox, chromium",
+		"test, expect",
+		"firefox as",
+	]) {
+		for (const source of ["'@playwright/test'", '"@playwright/test"', "'./test'", "'@playwright/test-extra'"]) {
+			const statement = `import${gap}{${gap}${part},${gap}}${gap}from${gap}${source}`;
+			specSources.push(
+				statement,
+				`${statement};\nimport { type Browser, chromium, chromium } from '@playwright/test'`,
+			);
+		}
+	}
+}
+compare("browser_imports", specSources, browsersNeeded);
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);
