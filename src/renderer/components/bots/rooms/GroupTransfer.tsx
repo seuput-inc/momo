@@ -15,7 +15,7 @@ import { useRemoteStore } from "../../../stores/remote";
 import { webRuntime } from "../../../web/runtime";
 import { failureText } from "../bot-kit";
 import { matchMembers } from "./TransferMembers";
-import { type Draft, TransferPlan } from "./TransferPlan";
+import { type Draft, missingMember, TransferPlan } from "./TransferPlan";
 import { TransferReview } from "./TransferReview";
 import { TransferStatus } from "./TransferStatus";
 
@@ -374,7 +374,7 @@ export function GroupTransfer({
 					conflict?.name !== before.conflict?.name
 				);
 			});
-		if (!online || changed) {
+		if (!online || changed || missingMember(rows, devices)) {
 			setView({ kind: "plan", room: current });
 			setError(t("bots.move.previewAgain"));
 			return null;

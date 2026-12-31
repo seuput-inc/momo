@@ -19,7 +19,10 @@ export function matchMembers(
 ) {
 	const current = roomMembers(room, bots);
 	const targets = bots.filter(bot => bot.device === destination);
-	return room.members.map(id => {
+	// The local owner's roster includes cached paired bots even while offline.
+	// Without that roster, an unresolved id must still block the preview.
+	const members = !room.device && room.roster ? current.map(member => member.id) : room.members;
+	return members.map(id => {
 		const source = current.find(bot => bot.id === id);
 		const fixed = source?.bot && source.device === destination;
 		const value = fixed ? KEEP : (choices.get(id) ?? "");

@@ -289,6 +289,40 @@ async function approve() {
 	await checked(2, true);
 	await click("Move group");
 }
+it("omits a deleted id only when the local group roster no longer lists it", async () => {
+	const roster = bots.filter(bot => room.members.includes(bot.id));
+	const legacy = { ...room, members: ["gone", ...room.members], roster };
+	useBotsStore.setState({ state: { ...state, rooms: [legacy, other] } });
+	await start();
+	expect(get("[data-match=gone]")).toBeNull();
+	expect(button("Preview move")?.hasAttribute("disabled")).toBe(false);
+	command.mockResolvedValueOnce(reply("preview"));
+	await click("Preview move");
+	expect(command.mock.calls[1][0]).toEqual({ action: "roomTransfer", step: "preview", ...expected });
+	const away = { id: "gone", name: "Courier", device: "away" };
+	await act(async () =>
+		useBotsStore.setState({ state: { ...state, rooms: [{ ...legacy, roster: [...roster, away] }, other] } }),
+	);
+	expect(get("[data-match=gone]")?.hasAttribute("disabled")).toBe(true);
+	expect(button("Preview move")?.hasAttribute("disabled")).toBe(true);
+	expect(button("Move group")).toBeUndefined();
+});
+
+it("keeps a cached offline member in the plan and requires the host to return", async () => {
+	const away = bot("b", "Forest", "away");
+	const remote = { device: "away", name: "Laptop", online: false, bots: [away], items: [] };
+	const cached = {
+		...state,
+		bots: bots.map(b => (b.id === away.id ? away : b)),
+		remote: [...state.remote, remote],
+	};
+	useBotsStore.setState({ state: cached });
+	await start();
+	expect(button("Preview move")?.hasAttribute("disabled")).toBe(true);
+	expect(get("[data-match=b]")).toBeTruthy();
+	expect(command).toHaveBeenCalledOnce();
+});
+
 it("commits just the exact preview once and keeps the result when the source disappears", async () => {
 	await start();
 	command.mockResolvedValueOnce(reply("preview"));
