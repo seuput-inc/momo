@@ -1,5 +1,5 @@
-import { holdsBot, roomByKey, roomKey, roomUnread, toRoom } from "../../src/renderer/lib/rooms";
-import type { Room } from "../../src/shared/bots";
+import { holdsBot, roomBots, roomByKey, roomKey, roomMembers, roomUnread, toRoom } from "../../src/renderer/lib/rooms";
+import type { Bot, Room } from "../../src/shared/bots";
 import type { Compare } from "./verify";
 
 export function verifyRooms(compare: Compare) {
@@ -37,4 +37,32 @@ export function verifyRooms(compare: Compare) {
 	);
 	const checks = rooms.flatMap(room => refs.map(bot => ({ room, bot })));
 	compare("room_hold", checks, q => holdsBot(q.room, q.bot));
+
+	const live = refs.map((ref, i) => ({ ...ref, name: "live" + i }));
+	const lists = rooms.flatMap(room =>
+		[[], live, live.slice(3, 6), [...live].reverse(), [live[1], live[1], live[0]]].map(bots => ({ room, bots })),
+	);
+	compare("room_roster", lists, q => {
+		const bots: Bot[] = q.bots.map(b => ({
+			...b,
+			folder: "",
+			home: null,
+			sessions: [],
+			paused: false,
+			model: null,
+			autoApprove: false,
+			reach: [],
+			staleDays: null,
+			createdAt: "",
+		}));
+		return {
+			indices: roomBots(q.room, bots).map(b => bots.indexOf(b)),
+			rows: roomMembers(q.room, bots).map(m => ({
+				id: m.id,
+				name: m.name,
+				device: m.device ?? null,
+				index: m.bot ? bots.indexOf(m.bot) : null,
+			})),
+		};
+	});
 }

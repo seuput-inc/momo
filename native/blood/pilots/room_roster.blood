@@ -1,0 +1,49 @@
+namespace pilots.room_roster
+
+@derive(std.Json)
+struct Input { room: pilots.room_hold.Room, bots: Vec<pilots.room_hold.Member> }
+
+@derive(std.Json)
+struct Row { id: str, name: str, device: Option<str>, index: Option<u64> }
+
+@derive(std.Json)
+struct Roster { rows: Vec<Row>, indices: Vec<u64> }
+
+fn roster(q: Input) -> Roster {
+    let rows = Vec.new<Row>()
+    let indices = Vec.new<u64>()
+    for id in q.room.members {
+        let saved = pilots.room_hold.listed(q.room, id)
+        let chosen = saved.clone()
+        let index: Option<u64> = .None
+        for i in 0..q.bots.len() {
+            let bot = q.bots[i]
+            if bot.id == id && pilots.room_hold.matches(bot, saved) {
+                chosen = .Some(bot.clone())
+                index = .Some(i)
+                indices.push(i)
+                break
+            }
+        }
+        if chosen is .Some(m) {
+            rows.push(Row { id: id.clone(), name: m.name.clone(), device: m.device.clone(), index })
+        }
+    }
+    Roster { rows: move rows, indices: move indices }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Roster>(roster)?
+}
+
+test "saved members remain visible without a live bot" {
+    let room = pilots.room_hold.Room { members: ["a", "b"], roster: [pilots.room_hold.Member { id: "b", name: "B" }] }
+    let result = roster(Input { room, bots: [] })
+    assert result.indices.len() == 0 && result.rows.len() == 1 && result.rows[0].name == "B"
+}
+
+test "first visible bot wins" {
+    let room = pilots.room_hold.Room { members: ["a"] }
+    let result = roster(Input { room, bots: [pilots.room_hold.Member { id: "a" }, pilots.room_hold.Member { id: "a" }] })
+    assert result.indices == [0]
+}
