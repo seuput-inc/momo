@@ -892,3 +892,4 @@ Local targets omit the device field, including when given an empty device ID.
 | --- | --- | ---: | ---: | --- |
 | Blood | room_lookup · [roomKey, roomByKey and toRoom](../src/renderer/lib/rooms.ts) | 110 | 69.48 | invert key matching |
 | Blood | room_unread · [roomUnread](../src/renderer/lib/rooms.ts) | 132 | 44.00 | exclude equality from early return |
+| Blood | room_hold · [holdsBot](../src/renderer/lib/rooms.ts) | 585 | 46.46 | invert device match |

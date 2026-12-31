@@ -1,0 +1,39 @@
+namespace pilots.room_hold
+
+@derive(std.Json)
+pub struct Member { id: str, device: Option<str> = .None, name: str = "" }
+
+@derive(std.Json)
+pub struct Room { members: Vec<str>, roster: Vec<Member> = [] }
+
+@derive(std.Json)
+struct Check { room: Room, bot: Member }
+
+pub fn listed(room: Room, id: str) -> Option<Member> {
+    for member in room.roster {
+        if member.id == id { return .Some(member.clone()) }
+    }
+    .None
+}
+
+pub fn matches(bot: Member, record: Option<Member>) -> bool {
+    if record is .Some(member) { return member.device == bot.device }
+    true
+}
+
+fn holds(q: Check) -> bool {
+    q.room.members.contains(q.bot.id) && matches(q.bot, listed(q.room, q.bot.id))
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Check, bool>(holds)?
+}
+
+test "legacy membership uses the ID alone" {
+    assert holds(Check { room: Room { members: ["a"] }, bot: Member { id: "a", device: .Some("d") } })
+}
+
+test "a local roster entry excludes a remote namesake" {
+    let room = Room { members: ["a"], roster: [Member { id: "a" }] }
+    assert !holds(Check { room, bot: Member { id: "a", device: .Some("d") } })
+}
