@@ -10,6 +10,7 @@ import { cpuTimeMs } from "../../scripts/session-footprint";
 import { deal } from "../../scripts/shard-deal";
 import { workerBudget } from "../../scripts/worker-budget";
 import { changelogSummary } from "../../src/shared/release-summary";
+import { compareVersions, isNewer, majorOf } from "../../src/shared/version";
 import { sequenceCases } from "./sequence";
 
 const local = join(import.meta.dir, ".local");
@@ -187,6 +188,45 @@ for (const newline of ["\n", "\r\n"]) {
 	}
 }
 compare("changelog", notes, changelogSummary);
+
+const versions = [
+	"1",
+	"v1.0",
+	"1.0.0+build.5",
+	"1.0-rc",
+	"1-rc.01",
+	"1-rc.2",
+	"1-rc.10",
+	"1-rc.2.a",
+	"1-rc.a",
+	"1-0",
+	"1-00",
+	"1-0.a",
+	"1-beta-1+test",
+	"1-.",
+	"1--",
+	"1.2.3.4",
+	"1.10",
+	"1.9",
+	"2024.02",
+	"\uFEFFv1.0　",
+	"",
+	"1.0rc1",
+	"main",
+	" main ",
+	"1+",
+	"1..2",
+	"1-rc+",
+	"1.0+2+3",
+	"v",
+	"한글",
+];
+const pairs = versions.flatMap(latest => [...versions, null].map(installed => ({ latest, installed })));
+compare("versions", pairs, ({ latest, installed }) => ({
+	order: installed === null ? null : compareVersions(latest, installed),
+	newer: isNewer(latest, installed),
+	major: majorOf(latest),
+}));
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);

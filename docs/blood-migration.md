@@ -159,3 +159,4 @@ start workers, sample a process, publish notes, query a registry or load a UI.
 | suite_workers | 256 | 32.80 | raise minimum allocation to two |
 | cpu_time | 181 | 30.54 | change half-millisecond tie rule |
 | changelog | 186 | 24.04 | change heading marker from # to ## |
+| versions | 930 | 27.78 | include equal versions in the newer flag |
