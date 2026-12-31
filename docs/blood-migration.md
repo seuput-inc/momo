@@ -765,3 +765,4 @@ nonnegative integer retry counts. No timers or network requests are started.
 | --- | --- | ---: | ---: | --- |
 | Blood | poll_delay · [backoff](../src/renderer/lib/github-freshness.ts), [usagePollDelay](../src/renderer/lib/usage-reports.ts) | 16 | 27.73 | triple the delay |
 | Blood | read_due · [shouldReread](../src/renderer/lib/github-freshness.ts) | 261 | 28.97 | exclude exactly one minute |
+| Blood | read_result · [afterSuccess and afterFailure](../src/renderer/lib/github-freshness.ts) | 1,044 | 39.84 | count two failures |

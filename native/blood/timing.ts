@@ -1,4 +1,10 @@
-import { backoff, type Freshness, shouldReread } from "../../src/renderer/lib/github-freshness";
+import {
+	afterFailure,
+	afterSuccess,
+	backoff,
+	type Freshness,
+	shouldReread,
+} from "../../src/renderer/lib/github-freshness";
 import { usagePollDelay } from "../../src/renderer/lib/usage-reports";
 import type { Compare } from "./verify";
 
@@ -19,4 +25,16 @@ export function verifyTiming(compare: Compare) {
 				for (const failures of [0, 1, 5]) reads.push({ now, prior: { readAt, holdUntil, failures } });
 	}
 	compare("read_due", reads, r => shouldReread(r.prior, r.now));
+
+	const results = reads.flatMap(r => [null, 0, r.now + 1, r.now + 1234567].map(paused => ({ ...r, paused })));
+	compare("read_result", results, r => ({
+		success: afterSuccess(r.now),
+		failure: afterFailure(
+			r.prior,
+			r.now,
+			r.paused === null
+				? { message: "offline" }
+				: { code: "gh_paused", message: "paused until " + new Date(r.paused).toISOString() },
+		),
+	}));
 }
