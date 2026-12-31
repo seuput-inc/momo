@@ -1001,11 +1001,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # In 52402111304 a cold Tauri cache held native test lint until +417 s.
-  # Start that lint immediately and give its slot to Tauri lint, the shortest later Mac job.
+  # Run 52933154054 waited 468 s for native test lint before starting 131 s of
+  # Tauri checks. Memory finished at 239 s while the update waited for the DMG.
   tauri-mac-clippy:
     name: tauri (${{ matrix.name }})
-    needs: [prepare, native-mac-clippy]
+    needs: [prepare, memory]
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 25
@@ -1530,11 +1530,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # Even on verified CI or a memory failure, join this run's verified, signed DMG.
-  # Memory's slot frees early enough to prepare while the DMG is packaged. In 52637438942
-  # waiting for the test lint left 30 s of preparation after the DMG.
+  # Reuse the Tauri lint slot even on failure. Publication still requires both
+  # checks and the update action independently joins this run's signed DMG.
   release-update-mac:
-    needs: [prepare, memory]
+    needs: [prepare, tauri-mac-clippy]
     if: >-
       !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' &&
       github.ref == 'refs/heads/main' && needs.prepare.outputs.has_prior_release == 'true'

@@ -103,12 +103,13 @@ test("a phone opening a session after its turn ended shows the suggestion it had
 		if (!viewed?.tabId) throw new Error(`the phone could not view the session: ${JSON.stringify(viewed)}`);
 		await phone.goto(`${proxy.url}/#/open?tab=${viewed.tabId}`);
 		await expect(phone.locator("[data-composer-input]").first()).toBeEditable({ timeout: 60_000 });
-		const field = phone.locator("[data-composer-input]").first();
-		await expect(field).toHaveAttribute("placeholder", "Run the tests", { timeout: 15_000 });
+		// On touch the best candidate leads the chips.
+		const chips = phone.getByRole("group", { name: "Suggested messages" }).locator("button[data-next-chip]");
+		await expect(chips.first()).toContainText("Run the tests", { timeout: 15_000 });
 
 		await phone.reload();
 		await expect(phone.locator("[data-composer-input]").first()).toBeEditable({ timeout: 60_000 });
-		await expect(field).toHaveAttribute("placeholder", "Run the tests", { timeout: 15_000 });
+		await expect(chips.first()).toContainText("Run the tests", { timeout: 15_000 });
 	} finally {
 		await browser.close().catch(() => undefined);
 		await proxy?.close().catch(() => undefined);

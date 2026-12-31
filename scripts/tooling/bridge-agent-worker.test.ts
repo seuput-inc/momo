@@ -354,6 +354,27 @@ it("keeps diff reading and code review out of coordinator chats", () => {
 	expect(guide("coordinator")).toContain("The implementer reads its own full diff once");
 });
 
+it("defaults to momo_ui for bot reports without waiting for an owner request", () => {
+	const bot = botSection({ id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false, paused: false }, null);
+	for (const source of [bot, guide("bots")]) {
+		const rule = source
+			.replaceAll("`", "")
+			.split("\n")
+			.find(line => line.includes("Default to momo_ui unprompted"));
+		for (const pair of [
+			"Stat for status",
+			"Progress for progress",
+			"Table for comparisons",
+			"Chart for deltas",
+			"Steps for step summaries",
+			"one ImageCompare for before/after screenshots",
+		]) {
+			expect(rule).toContain(pair);
+		}
+		expect(source).not.toMatch(/a2ui/i);
+	}
+});
+
 it("maps explicit board stages and treats an owner pause as a stop across restarts", () => {
 	const common = cases.withSoul.split("\n\nYou are the bot ")[0];
 	expect(Buffer.byteLength(common)).toBeLessThanOrEqual(9_940);
@@ -380,6 +401,15 @@ it("maps explicit board stages and treats an owner pause as a stop across restar
 	expect(common).toContain("Mid-task pause? waiting 대기/Waiting + reason");
 	expect(common).toContain('Set waiting wait="일시정지"');
 	expect(common).toContain("Never resume until owner says so, even on item checks/restart/new chat");
+});
+
+it("keeps related work together unless parallel workers or separate deployments need their own items", () => {
+	const bot = botSection({ id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false, paused: false }, null);
+	for (const source of [bot, guide("bots")]) {
+		expect(source).toContain("Reuse one related item for similar work, small checks, follow-up notes and plan steps");
+		expect(source).toContain("Split only for independent parallel workers or separate deployments");
+		expect(source).not.toContain("Log each task/plan step");
+	}
 });
 
 it("requires advance registration, immediate reconciliation and recovery from the board across bot guides", () => {

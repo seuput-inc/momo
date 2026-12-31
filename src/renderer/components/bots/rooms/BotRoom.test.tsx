@@ -979,6 +979,26 @@ describe("a room's live answers", () => {
 		expect(applyRoomLive(more ?? {}, { room: "r1", reset: true, live: [] })).toEqual({});
 	});
 
+	it("keeps every touch suggestion above the room field, even when there is only one", async () => {
+		const shell = await import("../../../hooks/use-shell-mode");
+		const input = vi.spyOn(shell, "useShellInput").mockReturnValue("touch");
+		try {
+			await draw(<BotRoom room={room({ lastSeq: 2 })} />);
+			const placeholder = box()?.getAttribute("placeholder");
+			for (const candidates of [["Check edge cases"], ["Check edge cases", "Show the diff", "Add tests"]]) {
+				await live({ room: "r1", reset: true, suggestion: { seq: 2, candidates } });
+				expect(box()?.getAttribute("placeholder")).toBe(placeholder);
+				expect($("[data-next-accept], .omp-prompt-hint")).toBeNull();
+				expect($$("[data-next-chip]").map(chip => chip.textContent)).toEqual(candidates);
+			}
+			await click($("[data-next-chip]"));
+			expect((box() as HTMLTextAreaElement).value).toBe("Check edge cases");
+		} finally {
+			await type("");
+			input.mockRestore();
+		}
+	});
+
 	it("shows only the completed room reply’s suggestions and fills the draft without posting", async () => {
 		const messages = [post(1, "owner", "Plan?", [turn("ada", "replied")]), post(2, "ada", "Ready.")];
 		const completed = room({ messages, lastSeq: 2 });

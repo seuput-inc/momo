@@ -2520,6 +2520,27 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		tests: [],
 	},
 	{
+		id: "F10",
+		area: "files",
+		contract: "internal",
+		summary:
+			"Carry a Google AI Ultra consent request once across isolated OMP profiles. Stock writes compact JSON and uses email as login_hint, so Momo seeds an empty object with a trailing newline to recognize an unused request.",
+		files: [
+			"native/momo/crates/agent/src/accounts/store/reconsent.rs",
+			"src/renderer/components/settings/providers/ProviderLogin.tsx",
+		],
+		stock: [
+			"<agentDir>/google-ai-ultra-reconsent.json",
+			"agent.db auth_credentials",
+			"Google did not return a refresh token",
+		],
+		tests: [
+			"native/momo/crates/agent/src/accounts/tests.rs",
+			"src/renderer/components/settings/accounts/AddAccountModal.test.tsx",
+			"src/renderer/components/settings/providers/ProviderLogin.test.tsx",
+		],
+	},
+	{
 		id: "C01",
 		area: "copy",
 		contract: "internal",

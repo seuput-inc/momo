@@ -211,7 +211,7 @@ export function useComposerKeys({
 			return;
 		}
 		if (!MODIFIER_KEYS.includes(e.key)) inline.drop();
-		if (chips.shown && takePromptKey(e, chips.candidates, chips.pick, chips.ref.current)) return;
+		if (chips.shown && takePromptKey(e, chips.candidates, chips.pick, chips.ref.current, touchInput)) return;
 		if (menu && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
 			// An arrow that stays inside the token keeps the menu (it is derived again for the new caret);
 			// one that steps out of it, or extends a selection, closes it.

@@ -5,7 +5,7 @@ import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import {
-	canSplitAgentctl,
+	canSplitUnitBinary,
 	discoverTestBinaries,
 	executionPlans,
 	HEAVY_FIRST_CRATES,
@@ -155,9 +155,9 @@ describe("release.yml macOS critical path guards (#202)", () => {
 			).toBeLessThanOrEqual(macRunners(jobs[donor]));
 		expect(Object.fromEntries(takers)).toEqual({
 			"bins-mac": ["tauri-mac-test"],
-			memory: ["release-update-mac"],
+			memory: ["tauri-mac-clippy"],
 			"native-mac-targets": ["mac-smoke"],
-			"native-mac-clippy": ["tauri-mac-clippy"],
+			"tauri-mac-clippy": ["release-update-mac"],
 		});
 	});
 
@@ -171,9 +171,9 @@ describe("release.yml macOS critical path guards (#202)", () => {
 		expect(jobs.publish.if).toContain("needs.mac-smoke.result == 'success'");
 	});
 
-	it("requires the signed Mac update independently of the memory result and verified CI", () => {
+	it("requires the signed Mac update independently of the Tauri lint result and verified CI", () => {
 		const { jobs } = releaseWorkflow;
-		expect(jobs["release-update-mac"].needs).toEqual(["prepare", "memory"]);
+		expect(jobs["release-update-mac"].needs).toEqual(["prepare", "tauri-mac-clippy"]);
 		expect(jobs["release-update-mac"].if).toBe(
 			"!cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' && " +
 				"github.ref == 'refs/heads/main' && needs.prepare.outputs.has_prior_release == 'true'",
@@ -195,7 +195,7 @@ describe("release.yml macOS critical path guards (#202)", () => {
 		expect(test["runs-on"]).toBe("macos-latest");
 		expect(test.strategy?.matrix?.include).toEqual([{ name: "macos arm64 test", mode: "test" }]);
 		expect(test.steps).toEqual(jobs.tauri.steps);
-		expect(first.needs).toEqual(["prepare", "native-mac-clippy"]);
+		expect(first.needs).toEqual(["prepare", "memory"]);
 		expect(first.if).toBe(test.if);
 		expect(jobs.publish.needs).toContain("tauri-mac-clippy");
 		expect(jobs.publish.if).toContain("needs.tauri-mac-clippy.result == 'success'");
@@ -339,15 +339,20 @@ describe("native-check parallel unit binary execution (#202)", () => {
 		expect(results).toEqual([false, true, false]);
 	});
 
-	it("only splits dedicated, unsharded Mac and Windows agentctl jobs (#1124)", () => {
+	it("splits unsharded agentctl legs and the Mac integration core binary (#1406)", () => {
 		for (const platform of ["win32", "darwin"] as const) {
-			expect(canSplitAgentctl(platform, "momo_agentctl", false, 1)).toBe(true);
-			expect(canSplitAgentctl(platform, "momo_agentctl", true, 1)).toBe(false);
-			expect(canSplitAgentctl(platform, "momo_agentctl", false, 2)).toBe(false);
+			expect(canSplitUnitBinary(platform, "momo_agentctl", false, 1)).toBe(true);
+			expect(canSplitUnitBinary(platform, "momo_agentctl", true, 1)).toBe(false);
+			expect(canSplitUnitBinary(platform, "momo_agentctl", false, 2)).toBe(false);
 			for (const crates of [undefined, "", "momo_agent", "momo_agentctl,momo_core", "!momo_agentctl"])
-				expect(canSplitAgentctl(platform, crates, false, 1)).toBe(false);
+				expect(canSplitUnitBinary(platform, crates, false, 1)).toBe(false);
 		}
-		expect(canSplitAgentctl("linux", "momo_agentctl", false, 1)).toBe(false);
+		expect(canSplitUnitBinary("linux", "momo_agentctl", false, 1)).toBe(false);
+		expect(canSplitUnitBinary("darwin", "momo_core", true, 1)).toBe(true);
+		expect(canSplitUnitBinary("darwin", "momo_core", false, 1)).toBe(false);
+		expect(canSplitUnitBinary("darwin", "momo_core", true, 2)).toBe(false);
+		expect(canSplitUnitBinary("win32", "momo_core", true, 1)).toBe(false);
+		expect(canSplitUnitBinary("linux", "momo_core", true, 1)).toBe(false);
 	});
 
 	it("shares the Windows agentctl binary without overlapping sidecar process fixtures (#1124)", () => {

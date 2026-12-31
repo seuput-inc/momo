@@ -94,22 +94,7 @@ pub(super) fn remove_profile(root: &Path, dir: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts::{AddOmpRequest, OmpAddMode, tests::isolated_registry};
-    use std::path::PathBuf;
-
-    fn isolated_account(reg: &AccountRegistry) -> (String, PathBuf) {
-        let id = reg
-            .add_omp(AddOmpRequest {
-                label: "fixture".into(),
-                mode: OmpAddMode::Isolated,
-            })
-            .account
-            .unwrap()
-            .id;
-        let dir = reg.user_data().join("accounts/omp").join(&id);
-        assert!(dir.is_dir());
-        (id, dir)
-    }
+    use crate::accounts::tests::{isolated_account, isolated_registry};
 
     #[test]
     fn waits_for_profile_users_then_retries_transient_windows_locks() {

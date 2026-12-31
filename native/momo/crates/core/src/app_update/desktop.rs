@@ -223,7 +223,7 @@ impl App {
             "inspectLocal" => self.inspect(p).await,
             "stageLocal" => {
                 let info=json!({"version":p["candidate"]["version"],"mode":self.opts.mode,"local":true});
-                self.verified(&info,&self.local_path()).await
+                self.verified(&info,&self.local_path(), &Value::Null).await
             }
             "dropLocal" => {
                 let _=tokio::fs::remove_file(self.local_path()).await;
@@ -350,11 +350,11 @@ impl App {
         };
         params["file"] = json!(file);
         self.network("updateFeed.download", params).await?;
-        self.verified(info, &file).await
+        self.verified(info, &file, &asset["file"]["sha512"]).await
     }
 
-    async fn verified(&self, info: &Value, file: &Path) -> Result<Value, Fault> {
-        let params = json!({"version":info["version"],"mode":self.opts.mode,"info":info,"file":file,"local":info["local"]==true,
+    async fn verified(&self, info: &Value, file: &Path, sha512: &Value) -> Result<Value, Fault> {
+        let params = json!({"sha512":sha512,"version":info["version"],"mode":self.opts.mode,"info":info,"file":file,"local":info["local"]==true,
             "held":self.held.borrow().as_deref().is_some_and(|v|info["version"]==v)});
         shell_request::<Value>("update.verified", &params).await?;
         if self.opts.mode == "relaunch" {
