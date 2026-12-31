@@ -2739,6 +2739,24 @@ pub(super) fn follows_up(one: &OpenOne) -> bool {
         || one.model.as_deref().and_then(orchestration_role) == Some("review")
 }
 
+/// Scheduling hint only. A shared code checkout also uses worktree:false.
+/// Resolve links before checking the folder, outside the queue lock.
+pub(super) fn system_task(one: &OpenOne) -> bool {
+    one.memory_relief == Some(true)
+        && one.device.is_none()
+        && one.reopen.is_none()
+        && one.restore != Some(true)
+        && one.item.is_some()
+        && (matches!(one.worktree, Some(WorktreeArg::Flag(false)))
+            || (one.worktree.is_none() && one.throwaway == Some(true)))
+        && one.folder.as_deref().map(Path::new).is_some_and(|folder| {
+            folder.is_absolute()
+                && folder
+                    .canonicalize()
+                    .is_ok_and(|path| path.is_dir() && dot_git(&path).is_none())
+        })
+}
+
 /// The `.git` of the checkout that holds `folder`: a folder in a main one, a file in a linked worktree.
 fn dot_git(folder: &Path) -> Option<PathBuf> {
     folder
