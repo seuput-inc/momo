@@ -2,6 +2,37 @@ import { expect, test } from "vitest";
 import type { RoomMessage } from "../../../../shared/bots";
 import { amongBots, askedBy, writingTo } from "./room-recipients";
 
+test("only a direct address can stand in for empty turns, and a recorded question takes precedence", () => {
+	const members = [
+		{ id: "lead", name: "Ada" },
+		{ id: "review", name: "보라" },
+		{ id: "test", name: "Rex" },
+	];
+	const at = "2026-12-26T01:00:00Z";
+	const post: RoomMessage = {
+		id: "post",
+		seq: 3,
+		root: 1,
+		hops: 1,
+		at,
+		author: "lead",
+		name: "Ada",
+		text: "  @보라님, 확인 후 @Rex에게 알려 주세요.",
+		turns: [],
+	};
+	const ids = (message: RoomMessage) => askedBy(message, members).bots.map(bot => bot.id);
+	expect(ids(post)).toEqual(["review"]);
+	expect(amongBots(post, members)).toBe(true);
+	expect(ids({ ...post, text: "@보라 @Rex: 확인 부탁해요." })).toEqual(["review", "test"]);
+	expect(ids({ ...post, text: "@전체 확인 부탁해요." })).toEqual(["review", "test"]);
+	expect(ids({ ...post, turns: [{ bot: "test", name: "Rex", state: "asked", at }] })).toEqual(["test"]);
+	for (const text of ["@Ada self", "@Unknown check", "@보라가 확인했습니다.", "Done @Rex", "`@Rex check`", "@Rex"]) {
+		expect(ids({ ...post, text }), text).toEqual([]);
+		expect(amongBots({ ...post, text }, members), text).toBe(false);
+	}
+	expect(ids({ ...post, author: "owner" })).toEqual([]);
+});
+
 test("an answer posted before a handoff stays whole while only the task folds", () => {
 	const lead = { id: "lead", name: "스풋게임즈" };
 	const other = { id: "other", name: "RNGAN" };

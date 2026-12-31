@@ -771,7 +771,7 @@ const RoomPost = memo(
 		const ended = message.turns.filter(turn => turn.state in TURN_KEY);
 		const owner = message.author === "owner";
 		const asked = askedBy(message, members);
-		const fold = amongBots(message, members);
+		const fold = amongBots(message, members, asked);
 		return (
 			<article
 				className="flex flex-col gap-1.5"
