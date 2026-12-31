@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { releaseSpecSeconds } from "../../scripts/e2e-shard-costs";
-import { percentile, summarize } from "../../scripts/lock-stats";
+import { parseSince, percentile, summarize } from "../../scripts/lock-stats";
 import { deal } from "../../scripts/shard-deal";
 import { workerBudget } from "../../scripts/worker-budget";
 import { sequenceCases } from "./sequence";
@@ -115,6 +115,23 @@ const releases = Array.from({ length: 128 }, (_, seed) =>
 compare("release_costs", releases, runs =>
 	Array.from(releaseSpecSeconds(runs), ([file, seconds]) => ({ file, seconds })),
 );
+
+const windows = ["all", "ALL", "", "0", ".5h", "1.m", "1.1.1s", "한글", "９h", "1s\n", "9".repeat(310) + "d"];
+for (const unit of ["s", "m", "h", "d"]) {
+	for (const n of ["0", "00", "0.001", "1", "02.75", "3.14", "7", "30", "999", "12345.625"]) {
+		const value = n + unit;
+		windows.push(value, ` ${value}`, `${value} `, `-${value}`, `${n}e2${unit}`, value.toUpperCase());
+	}
+}
+compare("since", windows, value => {
+	try {
+		const ms = parseSince(value);
+		return { ms: Number.isFinite(ms) ? ms : null, error: null };
+	} catch (error) {
+		if (!(error instanceof Error)) throw error;
+		return { ms: null, error: error.message };
+	}
+});
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);

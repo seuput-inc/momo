@@ -1,0 +1,53 @@
+namespace pilots.since
+
+// JSON cannot represent Infinity. Two nulls denote an unbounded window.
+@derive(std.Json)
+struct Window {
+    ms: Option<f64> = .None,
+    error: Option<str> = .None,
+}
+
+fn invalid(value: str) -> Window {
+    let message = "--since takes a duration like 30m, 2h or 7d, or \"all\"; got \"$value\""
+    Window { error: .Some(move message) }
+}
+
+fn parse(value: str) -> Window {
+    if value == "all" { return Window {} }
+    if value.len() < 2 { return invalid(value) }
+    let end = value.len() - 1
+    let unit: f64 = if value.ends_with("s") { 1000.0 }
+        else if value.ends_with("m") { 60000.0 }
+        else if value.ends_with("h") { 3600000.0 }
+        else if value.ends_with("d") { 86400000.0 }
+        else { return invalid(value) }
+
+    // parse_f64 also accepts signed and exponential notation. The CLI does not.
+    let decimal = false
+    for i in 0..end {
+        let byte = value.byte(i)
+        if std.text.is_ascii_digit(byte) { continue }
+        if byte != 46 || decimal || i == 0 || i + 1 == end { return invalid(value) }
+        decimal = true
+    }
+    let .Ok(number) = try std.num.parse_f64(value[0..end]) else { return invalid(value) }
+    let ms = number * unit
+    if !ms.is_finite() { return Window {} }
+    Window { ms: .Some(ms) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Window>(parse)?
+}
+
+test "fractional windows and unbounded history" {
+    assert parse("1.5h").ms == .Some(5400000.0)
+    assert parse("all").ms == .None
+    assert parse("all").error == .None
+}
+
+test "reject unsupported numeric spelling and units" {
+    for input in ["0.s", ".2h", "+2s", "1e2m", "1.1.1d", "1분", " 1h"] {
+        assert parse(input).error is .Some(_)
+    }
+}
