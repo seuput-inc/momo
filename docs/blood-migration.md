@@ -764,3 +764,4 @@ nonnegative integer retry counts. No timers or network requests are started.
 | Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | Blood | poll_delay · [backoff](../src/renderer/lib/github-freshness.ts), [usagePollDelay](../src/renderer/lib/usage-reports.ts) | 16 | 27.73 | triple the delay |
+| Blood | read_due · [shouldReread](../src/renderer/lib/github-freshness.ts) | 261 | 28.97 | exclude exactly one minute |
