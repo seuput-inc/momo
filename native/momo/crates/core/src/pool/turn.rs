@@ -508,7 +508,7 @@ impl TurnTicket {
                 .await?;
             self.quota(ctx).await?;
         }
-        let (lane, cwd, backend) = ctx
+        let (lane, cwd, backend, upload_session) = ctx
             .with(|pool| {
                 let entry = pool
                     .entry(&self.tab)
@@ -517,6 +517,7 @@ impl TurnTicket {
                     entry.local_lane.clone()?,
                     entry.cwd.clone().unwrap_or_default(),
                     entry.backend.unwrap_or(crate::agent::BackendId::Omp),
+                    entry.session_file.clone(),
                 ))
             })
             .ok_or_else(disconnected)?;
@@ -524,7 +525,8 @@ impl TurnTicket {
         let target = lane.turn_target().await?;
         let text = command["message"].as_str().unwrap_or_default();
         if let Some(dir) = user_data.as_deref() {
-            let gone = super::turn_uploads::missing(dir, &cwd, text).await;
+            let gone =
+                super::turn_uploads::for_turn(dir, &cwd, &command, backend, upload_session).await?;
             if !gone.is_empty() {
                 return Err(Fault::new("attachment_gone", gone.join(", ")));
             }

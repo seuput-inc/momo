@@ -245,6 +245,22 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
             return Err(reason.fault());
         }
     }
+    // A branched transcript or returned draft can still name the parent's
+    // uploads even when the child never submits those files as a new prompt.
+    if matches!(kind, "branch" | "fork" | "fork_from")
+        && let Some((profile, session, backend)) = ctx.with(|pool| {
+            let entry = pool.entry(tab)?;
+            Some((
+                pool.desktop.as_ref()?.profile.clone(),
+                entry.session_file.clone()?,
+                entry.backend.unwrap_or(crate::agent::BackendId::Omp),
+            ))
+        })
+    {
+        crate::web::uploads::open(&profile)
+            .keep_for_fork(backend.canonical_name(), session)
+            .await?;
+    }
     if matches!(
         kind,
         "new_session"
