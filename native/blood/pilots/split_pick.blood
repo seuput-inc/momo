@@ -1,0 +1,68 @@
+namespace pilots.split_pick
+
+@derive(std.Json)
+struct View {
+    split: Option<pilots.split_inventory.Node> = .None,
+    remembered: Vec<pilots.split_inventory.Node> = [],
+}
+
+@derive(std.Json)
+struct Pick { view: View, tab: str }
+
+fn includes(node: pilots.split_inventory.Node, tab: str) -> bool {
+    if node.pane is .Some(leaf) { return leaf.tab == tab }
+    includes(node.children[0], tab) || includes(node.children[1], tab)
+}
+
+fn unclaimed(node: pilots.split_inventory.Node, visible: pilots.split_inventory.Node)
+        -> Option<pilots.split_inventory.Node> {
+    if node.pane is .Some(leaf) {
+        if includes(visible, leaf.tab) { return .None }
+        return .Some(node.clone())
+    }
+    pilots.split_tabs.collapse(node, unclaimed(node.children[0], visible), unclaimed(node.children[1], visible))
+}
+
+fn pick(input: Pick) -> View {
+    if input.view.split is .Some(current) && includes(current, input.tab) {
+        return input.view.clone()
+    }
+    let result = View {}
+    for hidden in input.view.remembered {
+        if result.split is .None && includes(hidden, input.tab) {
+            result.split = .Some(hidden.clone())
+        } else if input.view.split is .Some(visible) {
+            // A single pane cannot remain a remembered split.
+            if unclaimed(hidden, visible) is .Some(rest) && rest.pane is .None {
+                result.remembered.push(move rest)
+            }
+        } else {
+            result.remembered.push(hidden.clone())
+        }
+    }
+    if input.view.split is .Some(previous) { result.remembered.push(previous.clone()) }
+    result
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Pick, View>(pick)?
+}
+
+test "recall by a view without a chat pane" {
+    let hidden = pilots.split_inventory.Node { axis: "rows", ratio: 0.4, children: [
+        pilots.split_inventory.Node { pane: .Some(pilots.split_placement.Leaf { tab: "a" }) },
+        pilots.split_inventory.Node { pane: .Some(pilots.split_placement.Leaf { tab: "b", view: .Some("files") }) },
+    ] }
+    let result = pick(Pick { view: View { remembered: [move hidden] }, tab: "b" })
+    assert result.split is .Some(_) && result.remembered.is_empty()
+}
+
+test "picking an unrelated tab remembers the old split" {
+    let visible = pilots.split_inventory.Node { axis: "columns", ratio: 0.4, children: [
+        pilots.split_inventory.Node { pane: .Some(pilots.split_placement.Leaf { tab: "a" }) },
+        pilots.split_inventory.Node { pane: .Some(pilots.split_placement.Leaf { tab: "a", view: .Some("terminal") }) },
+    ] }
+    let result = pick(Pick { view: View { split: .Some(move visible) }, tab: "c" })
+    assert result.split is .None && result.remembered.len() == 1
+    assert result.remembered[0].ratio == 0.4
+}

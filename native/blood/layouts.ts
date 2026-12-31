@@ -9,9 +9,11 @@ import {
 	type SplitNode,
 	type SplitPath,
 	type SplitPlacement,
+	type SplitView,
 	splitLeaves,
 	splitTabIds,
 	updateSplitRatio,
+	viewAfterPick,
 } from "../../src/shared/split-layout";
 import type { Compare } from "./verify";
 
@@ -147,5 +149,26 @@ export function verifyLayouts(compare: Compare) {
 			}));
 		}),
 		({ target, leaf, side }, i) => pack(placeSplitLeaf(trees[Math.floor(i / 2)], target, leaf, side)),
+	);
+
+	const views: SplitView[] = trees.map((tree, i) => {
+		const split = i % 5 === 0 ? null : tree;
+		const remembered = Array.from({ length: Math.floor(i / 5) % 4 }, (_, j) => layout(i + 300 * (j + 1)));
+		// Exercise removing shared tabs before remembering the previous split.
+		if (split && i % 3 === 1) remembered.push({ ...layout(i + 1200), first: { tabId: splitLeaves(split)[0].tabId } });
+		return { split, remembered };
+	});
+	const packView = ({ split, remembered }: SplitView) => ({
+		split: split && pack(split),
+		remembered: remembered.map(pack),
+	});
+	compare(
+		"split_pick",
+		views.map((view, i) => {
+			const owner = [view.split, view.remembered.at(0), view.remembered.at(-1), null][i % 4];
+			const ids = owner ? splitTabIds(owner) : [];
+			return { view: packView(view), tab: ids.length ? ids[i % ids.length] : "other" };
+		}),
+		({ tab }, i) => packView(viewAfterPick(views[i], tab)),
 	);
 }
