@@ -54,4 +54,18 @@ export function verifySidebar(compare: Compare) {
 			sidebarPatch(readSidebarPrefs({ railPins: q.current }), { op: "set-rail-pin", pin: q.pin, pinned: q.pinned })
 				.railPins ?? null,
 	);
+
+	const changes = [];
+	for (const size of [0, 1, 3, 299, 300]) {
+		const current = Array.from({ length: size }, (_, i) => ({ list: "group-" + i, order: ["old-" + i] }));
+		for (const list of ["group-0", "group-2", "new", ""])
+			for (const order of [[], [""], ["x", "x", "", "y"], ["한", "🚀"]]) changes.push({ current, list, order });
+	}
+	for (const n of [499, 500, 501])
+		changes.push({ current: [], list: "new", order: ["", "s0", ...Array.from({ length: n }, (_, i) => "s" + i)] });
+	compare("side_sessions", changes, q => {
+		const state = readSidebarPrefs({ sessionOrder: Object.fromEntries(q.current.map(row => [row.list, row.order])) });
+		const next = sidebarPatch(state, { op: "set-session-order", list: q.list, order: q.order }).sessionOrder;
+		return Object.entries(next ?? {}).map(([list, order]) => ({ list, order }));
+	});
 }

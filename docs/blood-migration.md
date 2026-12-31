@@ -945,3 +945,17 @@ preferences in memory. Each membership case checks all three list fields.
 | Blood | side_order · [sidebarPatch · set-group-order](../src/shared/sidebar-prefs.ts) | 1,085 | 39.51 | combine exclusions with AND |
 | Blood | side_archive · [sidebarPatch · set-sessions-archived](../src/shared/sidebar-prefs.ts) | 2,170 | 35.08 | swap archive and restore |
 | Blood | side_rail · [sidebarPatch · set-rail-pin](../src/shared/sidebar-prefs.ts) | 9,216 | 42.37 | require an existing matching pin |
+| Blood | side_sessions · [sidebarPatch · set-session-order](../src/shared/sidebar-prefs.ts) | 83 | 34.86 | retain 499 sessions |
+
+Rail cases exercise every subset of the nine pins, each target and both
+requested states. Session order uses validated preferences with nonnumeric
+list keys in insertion order. The 300-list cap applies before removing an
+empty replacement, and each changed list keeps up to 500 distinct paths.
+
+At the start, 14 jobs were waiting for heavy checks and the internal SSD had
+8,560,020 KiB available. Rust work moves to milestone 33.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 12,864 | 157 | 125,259 |
