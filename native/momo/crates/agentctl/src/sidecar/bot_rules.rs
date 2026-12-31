@@ -1254,6 +1254,14 @@ mod tests {
     }
 
     #[test]
+    fn bot_reports_default_to_inline_visuals() {
+        let rules = common_rules();
+        assert!(rules.contains("Default to momo_ui unprompted"));
+        assert!(rules.contains("one ImageCompare for before/after screenshots"));
+        assert!(!rules.to_ascii_lowercase().contains("a2ui"));
+    }
+
+    #[test]
     fn fixed_instructions_stay_compact_without_counting_the_bots_identity() {
         // Compare the rendered UTF-8, including discovery and cleanup guidance.
         // The bot's SOUL.md, first run and per-turn data have separate budgets.

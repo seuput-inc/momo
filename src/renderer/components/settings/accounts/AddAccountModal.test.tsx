@@ -5,9 +5,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RegisteredAccount } from "../../../../shared/accounts";
 import type { RpcCommand } from "../../../../shared/rpc-types";
-import { I18nProvider, loadLocale, setLanguageOverride } from "../../../lib/i18n";
+import { I18nProvider, loadLocale, setLanguageOverride, translate } from "../../../lib/i18n";
 import { createAccountsStore } from "../../../stores/accounts";
-import { setFocusedSessionRuntime } from "../../../stores/session-runtime-context";
+import type { ExtensionUiStore } from "../../../stores/extension-ui";
+import { sessionRuntimeStore, setFocusedSessionRuntime } from "../../../stores/session-runtime-context";
 import { type SessionTab, useTabsStore } from "../../../stores/tabs";
 import type * as ClaudeConnection from "../providers/ClaudeConnection";
 import { useProviderConnection } from "../providers/ClaudeConnection";
@@ -99,6 +100,7 @@ const loginProviders = [
 /** An id the page made itself, in the shape the core takes as the tab's. */
 const pageTabId = expect.stringMatching(/^[0-9a-f]{16}$/);
 const signInTab = { tabId: "tab-sign-in", cwd: "/", kind: "chat", status: "ready" } as const;
+const ultra = { id: "google-ai-ultra", name: "Google AI Ultra", available: true };
 
 function fakeHost(installed = loginProviders, available = installed) {
 	const accounts = {
@@ -141,7 +143,8 @@ async function mount(host: ReturnType<typeof fakeHost>, props: { deviceName?: st
 			</I18nProvider>,
 		);
 	});
-	await act(async () => {});
+	// Standalone dialog tests load the host probe and account actions on first use.
+	await act(() => vi.dynamicImportSettled());
 	return { onAdded, onClose };
 }
 
@@ -167,6 +170,7 @@ afterEach(async () => {
 	document.body.innerHTML = "";
 	Reflect.deleteProperty(window, "omp");
 	setLanguageOverride(null);
+	setFocusedSessionRuntime(null);
 	useTabsStore.getState().reset();
 	useTabsStore.setState(initialTabs);
 });
@@ -301,7 +305,6 @@ describe("AddAccountModal › OMP", () => {
 	it.each([undefined, "mini"])(
 		"checks the sign-in session's Google methods on %s before dispatching login",
 		async device => {
-			const ultra = { id: "google-ai-ultra", name: "Google AI Ultra", available: true };
 			const host = fakeHost([...loginProviders, ultra], loginProviders);
 			await mount(host, { device, deviceName: device });
 			await click('[data-wizard-category="omp"]');
@@ -376,13 +379,109 @@ describe("AddAccountModal › OMP", () => {
 	});
 
 	it("starts AI Ultra when the installed and running omp both advertise it", async () => {
-		const ultra = { id: "google-ai-ultra", name: "Google AI Ultra", available: true };
 		const host = fakeHost([ultra]);
 		await mount(host);
 		await click('[data-wizard-category="omp"]');
 		await click('[data-provider-connect="google-ai-ultra"]');
 		expect(signIn.start).toHaveBeenCalledWith("google-ai-ultra");
 	});
+
+	it.each([
+		["ko", "다시 동의", "다시 시도"],
+		["en", "grant access again", "Try again"],
+	] as const)(
+		"explains Google's missing refresh token in %s and retries in the same session",
+		async (lang, hint, retry) => {
+			await restoreProviderConnection();
+			await loadLocale(lang);
+			setLanguageOverride(lang);
+			const host = fakeHost([ultra]);
+			const answer = host.commandForTab.getMockImplementation()!;
+			let first = true;
+			host.commandForTab.mockImplementation(async (id, command) => {
+				const reply = await answer(id, command);
+				if (command.type !== "login" || !first) return reply;
+				first = false;
+				return {
+					...reply,
+					success: false,
+					error: "Google did not return a refresh token; run /login google-ai-ultra to sign in again",
+				};
+			});
+			const { onAdded } = await mount(host);
+			await click('[data-wizard-category="omp"]');
+			await click('[data-provider-connect="google-ai-ultra"]');
+			expect(dialogText()).toContain(hint);
+			expect(dialogText()).not.toContain("/login");
+			expect(host.tabs.close).not.toHaveBeenCalled();
+			const button = [...document.querySelectorAll<HTMLButtonElement>("[data-wizard-omp-login] button")].find(
+				row => row.textContent === retry,
+			);
+			await act(async () => button!.click());
+			expect(host.accounts.addOmp).toHaveBeenCalledOnce();
+			expect(host.tabs.spawn).toHaveBeenCalledOnce();
+			const attempt = [signInTab.tabId, { type: "login", providerId: ultra.id }];
+			expect(
+				host.commandForTab.mock.calls
+					.filter(([, command]) => command.type === "login")
+					.map(([id, command]) => [id, command]),
+			).toEqual([attempt, attempt]);
+			expect(onAdded).toHaveBeenCalledWith(ompAccount.id);
+			expect(host.accounts.remove).not.toHaveBeenCalled();
+		},
+	);
+
+	it.each([undefined, "mini"])(
+		"uses the dialog's browser target on %s even when the focused tab is on the other computer",
+		async device => {
+			await restoreProviderConnection();
+			const host = fakeHost([ultra]);
+			const openExternal = vi.fn();
+			Reflect.set(window.omp, "system", { openExternal });
+			Reflect.set(window.omp, "ui", { respondExtensionUi: vi.fn() });
+			const focused: SessionTab = {
+				id: "focused",
+				cwd: "/",
+				status: "ready",
+				kind: "chat",
+				unreadDone: false,
+				device: device ? undefined : "mini",
+			};
+			useTabsStore.setState({ tabs: [focused], activeTabId: focused.id });
+			setFocusedSessionRuntime(focused.id);
+			const pending = Promise.withResolvers<void>();
+			const answer = host.commandForTab.getMockImplementation()!;
+			host.commandForTab.mockImplementation(async (id, command) => {
+				if (command.type === "login") await pending.promise;
+				return answer(id, command);
+			});
+			await mount(host, { device });
+			await click('[data-wizard-category="omp"]');
+			await click('[data-provider-connect="google-ai-ultra"]');
+			// The off-strip login session still owns its requests even when absent from the visible tab list.
+			await act(async () => useTabsStore.setState({ tabs: [focused] }));
+			const ui = sessionRuntimeStore<ExtensionUiStore>(signInTab.tabId, "extensionUi")!.getState();
+			const url = "https://example.test/authorize";
+			const launchUrl = "http://localhost:54545/launch";
+			await act(async () => {
+				ui.setSignInRelay({ listening: true });
+				ui.pushRequest({ type: "extension_ui_request", id: "browser", method: "open_url", url, launchUrl });
+			});
+			const hint = document.querySelector("[data-remote-login-hint]");
+			if (device) {
+				expect(openExternal).not.toHaveBeenCalled();
+				expect(hint?.textContent).toBe(
+					translate("providerList.login.relayHint", { name: translate("remote.tab.unknownDevice") }),
+				);
+				await click("[data-wizard-omp-login] button");
+				expect(openExternal).toHaveBeenCalledExactlyOnceWith(url);
+			} else {
+				expect(openExternal).toHaveBeenCalledExactlyOnceWith(launchUrl);
+				expect(hint).toBeNull();
+			}
+			await act(async () => pending.resolve());
+		},
+	);
 
 	it("waits for a paired sign-in tab when spawn answers before its first status", async () => {
 		await restoreProviderConnection();

@@ -81,7 +81,7 @@ To reach its current worker from the assigning board, send `momo_session_send {"
 
 While every linked session waits for a usage limit the item says until when. Activity shows each linked session's done or blocked report. An edit from an older paired Momo arrives as a quiet note.
 
-Use `momo_ui` to show a chart, form or comparison in chat. Describe the result to the owner. If you name the tool, say `momo_ui`. Never mention internal protocol names. Compare two pictures in one `ImageCompare` slider, never two `Image`s in a row.
+Default to `momo_ui` unprompted. Use `Stat` for status, `Progress` for progress, `Table` for comparisons, `Chart` for deltas, `Steps` for step summaries and one `ImageCompare` for before/after screenshots. Use `momo_ui` for forms too. Tell the owner the key finding without repeating the card in Markdown. If you name the tool, say `momo_ui`. Never mention internal protocol names. Compare two pictures in one `ImageCompare` slider, never two `Image`s in a row.
 
 ## `momo_room` (a bot's chat only)
 

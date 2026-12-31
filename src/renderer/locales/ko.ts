@@ -8078,6 +8078,8 @@ export const ko: Record<string, string> = {
 	"providerList.login.retry": "다시 시도",
 	"providerList.login.cancelFailed": "로그인을 취소하지 못했어요",
 	"providerList.login.failed": "{provider}에 연결하지 못했어요",
+	"providerList.login.googleReconsent":
+		"로그인을 유지하려면 Google 권한에 다시 동의해야 해요. ‘다시 시도’를 누른 뒤 브라우저에서 권한을 허용해 주세요.",
 	"providerList.login.keyPage": "{provider} 대시보드에서 API 키를 만들거나 복사하세요.",
 	"providerList.login.browser": "브라우저에서 {provider} 로그인을 마치면 자동으로 연결돼요.",
 	"providerList.login.openKeyPage": "키 발급 페이지 열기",
