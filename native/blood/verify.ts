@@ -50,6 +50,7 @@ import { verifyGraph } from "./graph";
 import { verifyInput } from "./input";
 import { verifyLayouts } from "./layouts";
 import { verifyPictures } from "./pictures";
+import { verifyReading } from "./reading";
 import { sequenceCases } from "./sequence";
 
 const local = join(import.meta.dir, ".local");
@@ -799,6 +800,7 @@ verifyLayouts(compare);
 verifyGraph(compare);
 verifyInput(compare);
 verifyPictures(compare);
+verifyReading(compare);
 verifyColors(compare);
 await verifyFormats(compare);
 const sequence = await sequenceCases(output);

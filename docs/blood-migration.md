@@ -512,3 +512,12 @@ The separate full crate test includes the TypeScript comparison.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 1 | 144 | 1 | 144 |
 | Blood | 4 | 4,067 | 72 | 43,922 |
+
+## Milestone 16
+
+Run Blood first, then check the host queue before adding another Rust module.
+Timings below measure a single edit in a warmed scratch copy on macOS arm64.
+
+| Track | Module and original functions | Matches | Incremental check (ms) | Scratch edit |
+| --- | --- | ---: | ---: | --- |
+| Blood | chrome_layout · [chromeViewer and chromeLayout](../src/renderer/lib/chrome-layout.ts) | 32 | 48.88 | Windows caption width 138 to 140 |

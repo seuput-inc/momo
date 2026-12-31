@@ -1,0 +1,45 @@
+namespace pilots.chrome_layout
+
+@derive(std.Json)
+struct Window { platform: str, mode: Option<str>, fullscreen: bool }
+
+@derive(std.Json)
+struct Layout {
+    viewer: str, bar: str, identity: str = "none",
+    leftInset: u64 = 0, captionWidth: u64 = 0, trafficLights: u64 = 0,
+}
+
+fn layout(window: Window) -> Layout {
+    if window.mode == .Some("phone") { return Layout { viewer: "phone", bar: "phone" } }
+    if window.mode is .None {
+        if window.platform == "win32" {
+            return Layout {
+                viewer: "windows", bar: "desktop", identity: "app-menu",
+                captionWidth: if window.fullscreen { 0 } else { 138 },
+            }
+        }
+        if window.platform == "darwin" {
+            return Layout {
+                viewer: "mac", bar: "desktop", identity: "app-name",
+                leftInset: if window.fullscreen { 8 } else { 80 },
+                trafficLights: if window.fullscreen { 0 } else { 80 },
+            }
+        }
+    }
+    Layout { viewer: "browser", bar: "browser" }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Window, Layout>(layout)?
+}
+
+test "native fullscreen keeps only the narrow Mac inset" {
+    let mac = layout(Window { platform: "darwin", mode: .None, fullscreen: true })
+    assert mac.leftInset == 8 && mac.trafficLights == 0
+    assert layout(Window { platform: "win32", mode: .None, fullscreen: true }).captionWidth == 0
+}
+
+test "viewer mode takes priority over platform" {
+    assert layout(Window { platform: "darwin", mode: .Some("phone"), fullscreen: false }).bar == "phone"
+    assert layout(Window { platform: "win32", mode: .Some("tablet-portrait"), fullscreen: false }).captionWidth == 0
+}
