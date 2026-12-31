@@ -144,7 +144,7 @@ function malformedRun(run) {
  *
  * @param {unknown} runsPayload
  * @param {{ sha: string; repository: string; maxCandidates?: number; workflowPath?: string; allowedEvents?: readonly string[] }} options
- * @returns {{ ok: true; runs: Array<{ id: number; created_at: string; event: string; head_branch?: string; run_attempt?: number }> } | { ok: false; reason: string }}
+ * @returns {{ ok: true; pending: number[]; runs: Array<{ id: number; created_at: string; event: string; head_branch?: string; run_attempt?: number }> } | { ok: false; reason: string }}
  */
 export function selectCandidateRuns(
 	runsPayload,
@@ -177,16 +177,22 @@ export function selectCandidateRuns(
 	}
 
 	const expectedRepo = repository.toLowerCase();
-	const qualifying = runs.filter(
+	const matching = runs.filter(
 		run =>
 			run.path === workflowPath &&
 			run.head_sha === sha &&
-			run.status === "completed" &&
-			run.conclusion === "success" &&
 			allowedEvents.includes(run.event) &&
 			run.repository.full_name.toLowerCase() === expectedRepo &&
 			run.head_repository?.full_name.toLowerCase() === expectedRepo,
 	);
+	const pending = matching
+		.filter(
+			run =>
+				run.conclusion === null &&
+				["queued", "in_progress", "waiting", "requested", "pending"].includes(run.status),
+		)
+		.map(run => run.id);
+	const qualifying = matching.filter(run => run.status === "completed" && run.conclusion === "success");
 
 	qualifying.sort((a, b) => {
 		const aTime = Date.parse(a.created_at);
@@ -197,7 +203,7 @@ export function selectCandidateRuns(
 		return b.id - a.id;
 	});
 
-	return { ok: true, runs: qualifying.slice(0, maxCandidates) };
+	return { ok: true, runs: qualifying.slice(0, maxCandidates), pending };
 }
 
 /**
@@ -416,8 +422,10 @@ function noBuildSource(reason) {
  *   fetchImpl?: typeof fetch;
  *   apiBase?: string;
  *   maxCandidates?: number;
+ *   includePending?: boolean;
+ *   recheckIds?: number[];
  * }} options
- * @returns {Promise<{ verified: true; runId: number; macRunId?: number; reason: string } & BuildSources | { verified: false; reason: string; noQualifyingRun?: true }>}
+ * @returns {Promise<{ verified: true; runId: number; macRunId?: number; reason: string } & BuildSources | { verified: false; reason: string; noQualifyingRun?: true; pending?: number[] }>}
  */
 export async function verifyCiForSha({
 	repository,
@@ -426,6 +434,8 @@ export async function verifyCiForSha({
 	fetchImpl = fetch,
 	apiBase = "https://api.github.com",
 	maxCandidates = DEFAULT_MAX_CANDIDATES,
+	includePending = false,
+	recheckIds,
 }) {
 	try {
 		if (!REPO_RE.test(repository ?? "")) {
@@ -445,19 +455,17 @@ export async function verifyCiForSha({
 			"User-Agent": "momo-release-ci-verify",
 		};
 
-		const runsUrl = `${apiBase}/repos/${repository}/actions/workflows/ci.yml/runs?head_sha=${encodeURIComponent(sha)}&status=completed&per_page=20`;
+		const status = includePending ? "" : "&status=completed";
+		const runsUrl = `${apiBase}/repos/${repository}/actions/workflows/ci.yml/runs?head_sha=${encodeURIComponent(sha)}${status}&per_page=20`;
 		const runsRes = await fetchImpl(runsUrl, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
 		if (runsRes.status !== 200) {
 			return { verified: false, reason: `workflow runs API returned HTTP ${runsRes.status}` };
 		}
 		const selected = selectCandidateRuns(await runsRes.json(), { sha, repository, maxCandidates });
 		if (!selected.ok) return { verified: false, reason: `workflow runs API: ${selected.reason}` };
-		const candidates = selected.runs;
-		if (candidates.length === 0) {
-			return { verified: false, noQualifyingRun: true, reason: "no qualifying green ci.yml runs for this SHA" };
-		}
+		const candidates = recheckIds ? selected.runs.filter(run => recheckIds.includes(run.id)) : selected.runs;
 
-		let lastReason = "no candidate run satisfied all required jobs";
+		let lastReason = "no qualifying green ci.yml runs for this SHA";
 		/** @type {number | null} */
 		let coreOnlyRunId = null;
 		for (const [index, run] of candidates.entries()) {
@@ -487,7 +495,9 @@ export async function verifyCiForSha({
 				return {
 					verified: true,
 					runId: run.id,
-					...(await buildSources(candidates.slice(index), { sha, readRun })),
+					...(recheckIds
+						? noBuildSource("the recheck verifies jobs only")
+						: await buildSources(candidates.slice(index), { sha, readRun })),
 					reason: `verified all ${REQUIRED_CI_JOBS.length} required jobs in ci.yml run ${run.id}`,
 				};
 			}
@@ -515,7 +525,7 @@ export async function verifyCiForSha({
 			lastReason = `${lastReason}; ${mac.reason}`;
 		}
 
-		return { verified: false, noQualifyingRun: true, reason: lastReason };
+		return { verified: false, noQualifyingRun: true, reason: lastReason, pending: selected.pending };
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		return { verified: false, reason: `API verification error (${message})` };
@@ -548,13 +558,16 @@ function parseObject(text) {
  * conditions resolve in order). Never throws: any git or parse failure is a refusal.
  *
  * @param {{ sha: string; git?: (args: string[]) => string }} options
- * @returns {{ ok: true; parent: string; files: string[] } | { ok: false; reason: string }}
+ * @returns {{ ok: true; parent: string; files: string[] } | { ok: false; reason: string; error?: true }}
  */
 export function releaseOnlyParent({ sha, git = runGit }) {
 	try {
 		if (!SHA_RE.test(sha ?? "")) return { ok: false, reason: "invalid or missing GITHUB_SHA" };
 		const line = git(["rev-list", "--parents", "-n", "1", sha]).trim().split(/\s+/);
-		if (line.length !== 2 || line[0]?.toLowerCase() !== sha.toLowerCase() || !SHA_RE.test(line[1] ?? "")) {
+		if (line[0]?.toLowerCase() !== sha.toLowerCase() || !line.every(id => SHA_RE.test(id))) {
+			return { ok: false, error: true, reason: "invalid git parent list" };
+		}
+		if (line.length !== 2) {
 			return { ok: false, reason: `${sha} is not a commit with exactly one parent (${line.length - 1} listed)` };
 		}
 		const parent = /** @type {string} */ (line[1]);
@@ -571,7 +584,8 @@ export function releaseOnlyParent({ sha, git = runGit }) {
 		if (files.includes("package.json")) {
 			const before = parseObject(git(["cat-file", "blob", `${parent}:package.json`]));
 			const after = parseObject(git(["cat-file", "blob", `${sha}:package.json`]));
-			if (!before || !after) return { ok: false, reason: "package.json is not a JSON object on both sides" };
+			if (!before || !after)
+				return { ok: false, error: true, reason: "package.json is not a JSON object on both sides" };
 			if (typeof before.version !== "string" || typeof after.version !== "string") {
 				return { ok: false, reason: "package.json has no string version on both sides" };
 			}
@@ -584,7 +598,7 @@ export function releaseOnlyParent({ sha, git = runGit }) {
 		return { ok: true, parent, files };
 	} catch (error) {
 		const message = error instanceof Error ? error.message.split("\n")[0] : String(error);
-		return { ok: false, reason: `git check failed (${message})` };
+		return { ok: false, error: true, reason: `git check failed (${message})` };
 	}
 }
 
@@ -594,18 +608,29 @@ export function releaseOnlyParent({ sha, git = runGit }) {
  * (`noQualifyingRun`); an API or payload error fails closed there. Strictly fail-closed: never throws.
  *
  * @param {Parameters<typeof verifyCiForSha>[0] & { git?: (args: string[]) => string }} options
- * @returns {Promise<{ verified: true; runId: number; sha: string; via: "exact" | "parent"; reason: string } & BuildSources | { verified: false; reason: string }>}
+ * @returns {Promise<{ verified: true; runId: number; sha: string; via: "exact" | "parent"; reason: string } & BuildSources | { verified: false; reason: string; pending?: number[] }>}
  */
-export async function verifyReleaseCi({ git = runGit, ...options }) {
+export async function verifyReleaseCi({ git = runGit, includePending = false, ...options }) {
 	try {
-		const exact = await verifyCiForSha(options);
+		// Only prepare needs the unfinished IDs. Never collect them from the parent or pass them on after an error.
+		const exact = await verifyCiForSha({ ...options, includePending });
 		if (exact.verified) return { ...exact, sha: options.sha, via: "exact" };
 		if (!exact.noQualifyingRun) return { verified: false, reason: exact.reason };
 		const release = releaseOnlyParent({ sha: options.sha, git });
-		if (!release.ok) return { verified: false, reason: `${exact.reason}; parent not eligible: ${release.reason}` };
+		if (!release.ok) {
+			return {
+				verified: false,
+				reason: `${exact.reason}; parent not eligible: ${release.reason}`,
+				pending: release.error ? undefined : exact.pending,
+			};
+		}
 		const parent = await verifyCiForSha({ ...options, sha: release.parent });
 		if (!parent.verified) {
-			return { verified: false, reason: `${exact.reason}; parent ${release.parent}: ${parent.reason}` };
+			return {
+				verified: false,
+				reason: `${exact.reason}; parent ${release.parent}: ${parent.reason}`,
+				pending: parent.noQualifyingRun ? exact.pending : undefined,
+			};
 		}
 		return {
 			verified: true,
@@ -669,7 +694,17 @@ async function main() {
 	const sha = process.env.GITHUB_SHA ?? "";
 	const token = process.env.GH_TOKEN ?? "";
 
-	const result = await verifyReleaseCi({ repository, sha, token });
+	if (process.argv.includes("--recheck")) {
+		const pending = process.env.PENDING_CI ?? "";
+		if (!/^[1-9]\d*(,[1-9]\d*)*$/.test(pending)) return;
+		const recheckIds = pending.split(",").map(Number);
+		const result = await verifyCiForSha({ repository, sha, token, recheckIds });
+		if (result.verified && process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, "verified=true\n");
+		console.log(`::notice::CI recheck for ${sha}: ${result.reason}.`);
+		return;
+	}
+
+	const result = await verifyReleaseCi({ repository, sha, token, includePending: true });
 	const value = result.verified ? "true" : "false";
 	if (resultFile) {
 		fs.writeFileSync(resultFile, `${value}\n`, "utf8");
@@ -685,6 +720,11 @@ async function main() {
 				fs.appendFileSync(process.env.GITHUB_OUTPUT, `${build.output}=${run}\n`);
 			}
 		}
+	}
+	if (!result.verified && result.pending?.length && process.env.GITHUB_OUTPUT) {
+		fs.appendFileSync(process.env.GITHUB_OUTPUT, `pending_ci=${result.pending.join(",")}\n`);
+		console.log(`::notice::Will recheck pending CI for ${sha} once after mac-main cleanup.`);
+		return;
 	}
 	for (const line of reusePlan(sha || "<unknown>", result)) console.log(`::notice::${line}`);
 }
