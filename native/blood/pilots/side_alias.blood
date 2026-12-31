@@ -1,0 +1,48 @@
+namespace pilots.side_alias
+
+@derive(std.Json)
+pub struct Entry { key: str, value: str }
+
+@derive(std.Json)
+struct Edit { current: Vec<Entry>, key: str, value: Option<str> }
+
+pub fn clean(raw: Option<str>) -> Option<str> {
+    let value = pilots.js_text.trim(raw ?? "")
+    if value.is_empty() { return .None }
+    .Some(value)
+}
+
+pub fn lookup(entries: Vec<Entry>, key: str) -> Option<str> {
+    for row in entries {
+        if row.key == key { return .Some(row.value.clone()) }
+    }
+    .None
+}
+
+fn alias(q: Edit) -> Option<Vec<Entry>> {
+    let value = clean(q.value)
+    let prior = lookup(q.current, q.key)
+    if prior == value { return .None }
+    let next = Vec.new<Entry>()
+    for row in q.current {
+        if row.key != q.key { next.push(row.clone()) }
+        else if value is .Some(name) { next.push(Entry { key: q.key.clone(), value: name.clone() }) }
+    }
+    if prior is .None && value is .Some(name) {
+        next.push(Entry { key: q.key.clone(), value: name.clone() })
+    }
+    .Some(next)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Edit, Option<Vec<Entry>>>(alias)?
+}
+
+test "an unchanged trimmed alias emits no patch" {
+    assert alias(Edit { current: [Entry { key: "a", value: "A" }], key: "a", value: .Some(" A ") }) is .None
+}
+
+test "whitespace clears an existing alias" {
+    let result = alias(Edit { current: [Entry { key: "a", value: "A" }], key: "a", value: .Some(" ") })
+    assert result is .Some(_)
+}

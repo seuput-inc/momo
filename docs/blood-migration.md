@@ -959,3 +959,12 @@ At the start, 14 jobs were waiting for heavy checks and the internal SSD had
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 12,864 | 157 | 125,259 |
+
+## Milestone 33
+
+[Preference fixtures](../native/blood/preferences.ts) compare ordered entries
+for synthetic nonnumeric keys. A null result denotes an omitted patch field.
+
+| Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| Blood | side_alias · [set-group-alias](../src/shared/sidebar-prefs.ts) | 128 | 40.38 | invert key match |
