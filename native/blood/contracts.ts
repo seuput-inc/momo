@@ -1,5 +1,5 @@
 import { githubConclusionPassed } from "../../src/shared/github-checks";
-import { shellKindOf } from "../../src/shared/shell-quote";
+import { shellKindOf, shellQuote } from "../../src/shared/shell-quote";
 import type { Compare } from "./verify";
 
 export function verifyContracts(compare: Compare) {
@@ -44,4 +44,14 @@ export function verifyContracts(compare: Compare) {
 		}
 	}
 	compare("shell_kind", shells, ({ shell, windows }) => shellKindOf(shell, windows));
+
+	const values = new Set(["", "C:\\Tools\\demo.exe", "./bin/demo-1@x:y", "한 글", "😀"]);
+	for (let code = 1; code < 128; code++) {
+		const c = String.fromCharCode(code);
+		for (const value of [c, "a" + c + "b", c + c, "'" + c + '"']) values.add(value);
+	}
+	const argumentsToQuote = [...values].flatMap(value =>
+		(["posix", "windows"] as const).map(kind => ({ value, kind })),
+	);
+	compare("shell_quote", argumentsToQuote, ({ value, kind }) => shellQuote(value, kind));
 }
