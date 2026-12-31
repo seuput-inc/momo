@@ -422,3 +422,22 @@ It also checks fractional and negative line limits and counts LF characters afte
 | path_parts | 361 | 31.49 | drop the root marker for a single leading separator |
 | head_lines | 293 | 56.12 | lower the preview cap to 19,999 UTF-16 units |
 | todo_markdown | 242 | 32.68 | capitalize the completed checkbox marker |
+
+## Fourteenth milestone
+
+[Picture fixtures](../native/blood/pictures.ts) compare the pure geometry in
+[pinch-view.ts](../src/renderer/lib/pinch-view.ts) using synthetic CSS pixel coordinates.
+The comparison uses exact numeric outputs. It needs no images, touch events or running viewer.
+The pilots share one implementation of scale limits and contained picture bounds.
+
+| Order | Reference | What to compare |
+| --- | --- | --- |
+| 1 | `clampView` | Clamp scale to 1–8 and center a letterboxed axis until it can move. |
+| 2 | `panView`, `panWithin` | Compare the new position and the remaining scroll delta at each edge. |
+| 3 | `zoomView` | Anchor the picture under the pointer using the bounded zoom ratio. |
+| 4 | `tapView` | Zoom a fitted picture around a tap and reset an enlarged picture. |
+| 5 | `pinchView` | Follow the moving midpoint and ignore a starting spread under one pixel. |
+
+| Entry | Matches | Single-line check (ms) | Edit in disposable copy |
+| --- | ---: | ---: | --- |
+| view_bounds | 1,120 | 36.76 | lower the maximum scale to 7 |

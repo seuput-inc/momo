@@ -48,6 +48,7 @@ import { verifyColors } from "./colors";
 import { verifyFormats } from "./formats";
 import { verifyGraph } from "./graph";
 import { verifyLayouts } from "./layouts";
+import { verifyPictures } from "./pictures";
 import { sequenceCases } from "./sequence";
 
 const local = join(import.meta.dir, ".local");
@@ -795,6 +796,7 @@ compare("browser_notice", browserNotices, ({ specs, imports, missing }) =>
 
 verifyLayouts(compare);
 verifyGraph(compare);
+verifyPictures(compare);
 verifyColors(compare);
 await verifyFormats(compare);
 const sequence = await sequenceCases(output);
