@@ -996,3 +996,16 @@ No filesystem lookup or ownership check is involved.
 | Blood | legacy_roots · [managedBotRoots and chatWorkspaces](../src/shared/momo-paths.ts) | 288 | 40.29 | extend separator |
 | Blood | bot_folder · [isDefaultBotFolder](../src/shared/momo-paths.ts) | 240 | 26.52 | raise minimum depth |
 | Blood | session_path · [normalizeSessionPathKey](../src/shared/session-path-match.ts) | 298 | 37.14 | keep share in tail |
+| Blood | chat_workspace · [isChatWorkspace](../src/shared/momo-paths.ts) | 290 | 26.89 | invert key match |
+
+The session key pilot checks both host modes. The chat comparison uses the
+running host's default. Windows case folding covers ASCII letters only.
+Unicode case mappings and native Windows execution remain unverified.
+
+At the start, 11 jobs were waiting for heavy checks and the internal SSD had
+5,901,928 KiB available. Rust work moves to milestone 35.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 1,196 | 167 | 127,691 |

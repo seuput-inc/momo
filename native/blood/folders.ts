@@ -1,4 +1,4 @@
-import { chatWorkspaces, isDefaultBotFolder, managedBotRoots } from "../../src/shared/momo-paths";
+import { chatWorkspaces, isChatWorkspace, isDefaultBotFolder, managedBotRoots } from "../../src/shared/momo-paths";
 import { isWindowsDrivePath, normalizeSessionPathKey } from "../../src/shared/session-path-match";
 import type { Compare } from "./verify";
 export function verifyFolders(compare: Compare) {
@@ -51,4 +51,31 @@ export function verifyFolders(compare: Compare) {
 		[...paths].flatMap(path => [true, false].map(windows => ({ path, windows }))),
 		q => normalizeSessionPathKey(q.path, { windows: q.windows }),
 	);
+
+	const checks = [];
+	for (const home of ["/private/tmp", "/한", "C:\\User", "\\\\Host\\Share", "//Host/Share", "rel"])
+		for (const workspace of [
+			null,
+			"",
+			home + "/momo/chats",
+			home + "/custom",
+			home + "\\MOMO\\Chats\\",
+			home + "/.omp/work",
+		])
+			for (const part of [
+				"",
+				"/momo/chats",
+				"/momo/./chats/",
+				"/.omp/work",
+				"/.OMP/WORK",
+				"/custom",
+				"/custom/sub",
+				"/momo/chats/../chats",
+			])
+				checks.push({ workspace, cwd: home + part, windows: process.platform === "win32" });
+	checks.push(
+		{ workspace: "/private/tmp/momo/chats", cwd: "/tmp/.omp/work", windows: process.platform === "win32" },
+		{ workspace: "/momo/chats", cwd: "", windows: process.platform === "win32" },
+	);
+	compare("chat_workspace", checks, q => isChatWorkspace(q.cwd, q.workspace));
 }
