@@ -866,3 +866,4 @@ classification of each UTF-16 unit and lowercase search strings.
 | Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | Blood | mention_query · [mentionAt](../src/renderer/components/bots/rooms/room-mentions.ts) | 520 | 46.05 | stop at CR instead of LF |
+| Blood | mention_options · [mentionOptions](../src/renderer/components/bots/rooms/room-mentions.ts) | 208 | 30.48 | require three members |

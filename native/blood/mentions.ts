@@ -1,5 +1,5 @@
 import { WORD_CHAR } from "../../resources/gui-bridge/word-char";
-import { mentionAt } from "../../src/renderer/components/bots/rooms/room-mentions";
+import { mentionAt, mentionOptions } from "../../src/renderer/components/bots/rooms/room-mentions";
 import type { Compare } from "./verify";
 
 export function verifyMentions(compare: Compare) {
@@ -16,4 +16,20 @@ export function verifyMentions(compare: Compare) {
 			queries.push({ text, wordUnits, caret });
 		}
 	compare("mention_query", queries, q => mentionAt(q.text, q.caret));
+
+	const names = ["Blue Ada", "Ada", "ALL", "한 글", "전체", "İpek", "🚀 Ada"];
+	const searches = [];
+	for (let n = 0; n <= names.length; n++)
+		for (const korean of [false, true])
+			for (const query of ["", "A", "aL", "all", "Ad", "Blue", "글", "전", "전체", "İ", "🚀", "da", " "]) {
+				const members = names
+					.slice(0, n)
+					.map((name, i) => ({ name, id: i === 2 ? "all" : String(i), lower: name.toLowerCase() }));
+				searches.push({ members, korean, query, wanted: query.toLowerCase() });
+			}
+	compare("mention_options", searches, q =>
+		mentionOptions(q.query, q.members, q.korean).map(o =>
+			o.kind === "bot" ? "bot:" + o.bot.id : "everyone:" + o.name,
+		),
+	);
 }
