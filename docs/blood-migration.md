@@ -1,0 +1,76 @@
+# Blood pilots for Momo tooling (#1409)
+
+These experiments run only on `feat/blood-migration`. Keep the TypeScript functions
+as the source of truth and compare their outputs on synthetic inputs. Nothing here
+runs in the app, packaging, Rust workspace, default checks or CI. Exclude authentication,
+security, cryptography, TLS, and core data storage. Never use live session or lock data.
+
+## Toolchain decision
+
+Use the [Anomaly Blood 0.0.28 release](https://github.com/anomalyco/blood/releases/tag/v0.0.28).
+The [MIT license](https://github.com/anomalyco/blood/blob/v0.0.28/LICENSE) requires
+retaining the copyright and permission notices in copies or substantial portions.
+No compiler, runtime or library is vendored. Review third-party notices before distribution.
+[Upstream](https://github.com/anomalyco/blood/blob/v0.0.28/README.md) describes early
+pre-alpha, no compatibility guarantee before 1.0, known ownership-checker gaps and
+unaudited cryptography and TLS. Pin the toolchain and repeat comparisons before upgrades.
+
+| [Target](https://github.com/anomalyco/blood/blob/v0.0.28/docs/targets.md) | Feasibility |
+| --- | --- |
+| macOS arm64 | Native release and upstream CI. Requires macOS 15+ and Xcode Command Line Tools. Momo supports macOS 14, so this cannot become a required app dependency. |
+| Windows x64 | [Experimental native ZIP and upstream CI](https://github.com/anomalyco/blood/blob/v0.0.28/docs/windows-bootstrap.md). Windows 10/11, Clang 16+, lld-link, Visual Studio C++ tools and Windows SDK. Use BLOOD_CPU=x86-64 without AVX2. Unmeasured here. |
+| Cross-compilation | The documented bootstrap can emit LLVM IR for x86_64-pc-windows-msvc on macOS. Finish linking and run tests on Windows. No cross-target build or Windows execution was attempted. |
+
+Future optional GitHub Actions jobs could verify the pinned archive on Apple Silicon
+macOS 15+ and a Windows x64 runner with those tools, then run the same native comparisons.
+No workflow change or dispatch. At baseline `6a27b19f9` only ci.yml, mac-main.yml and
+release.yml accept pushes, all on main, and release also requires package.json.
+
+## Reproduce the Mac measurement
+
+From the repository root, extract the release archive into the ignored local directory
+after matching its GitHub asset SHA-256. Use a fresh private working directory and cache
+for a first build. Keep environment changes inside the subshell.
+
+```sh
+(
+  set -eu
+  local_dir="$PWD/native/blood/.local"
+  archive="$MOMO_SCRATCH_DIR/blood.tar.gz"
+  echo "67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1  $archive" | shasum -a 256 -c -
+  mkdir -p "$local_dir/0.0.28" "$local_dir/home"
+  tar -xzf "$archive" -C "$local_dir/0.0.28"
+  export HOME="$local_dir/home" TMPDIR="$MOMO_SCRATCH_DIR"
+  blood="$local_dir/0.0.28/blood"
+  cd "$(mktemp -d "$TMPDIR/probe.XXXXXX")"
+  "$blood" new hello
+  cd hello
+  time "$blood" build -o hello
+  ./hello
+  "$blood" check
+  # Edit only the return string of greet() before each timed check.
+  time "$blood" check
+  # Restore the original string before running the generated test.
+  "$blood" test
+)
+```
+
+Apple M4, macOS 27.3 arm64, existing Apple Clang 21, Blood 0.0.28 (#43475fb3).
+The first native build took **911.73 ms** excluding download and scaffolding. The
+arm64 executable printed `hello from hello` and the restored test passed (1/1).
+A baseline check took 51.49 ms. Appending a different digit to the same return
+string each time took 29.88, 18.88, 19.89, 20.04 and 20.43 ms per check
+(**median 20.04 ms**). Wall time surrounds each synchronous CLI call using Node
+performance.now(), including process startup and excluding the edit. The release
+includes a standard library store. This small example does not predict app build time.
+
+## Pilot order
+
+| Order and source | Benefit and comparison | Maintenance and CI risk |
+| --- | --- | --- |
+| 1. [workerBudget](../scripts/worker-budget.ts) | Compute a worker count from explicit cores, available bytes and total bytes. Compare floors and memory clamps. | Keep the TS arithmetic order. Leave OS probes and actual worker scheduling untouched. |
+| 2. [lock-stats percentile](../scripts/lock-stats.ts) | Reproduce nearest-rank latency on sorted samples, including empty and out-of-range ranks. | Preserve rounding at rank boundaries. Leave log access and lock management untouched. |
+| 3. [shard deal](../scripts/shard-deal.ts) | Compare full shard lists for synthetic file costs, including ties and empty shards. | Preserve JS UTF-16 order and first-shard ties. An ordering change could skew CI duration, so keep CI using TS. |
+
+Each pilot needs a native build, Blood tests, direct comparison with its original
+function, and a timed check after a single-line edit in a disposable copy.
