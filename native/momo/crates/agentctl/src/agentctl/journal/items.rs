@@ -785,7 +785,8 @@ impl Items {
                 && item.question.is_none()
                 && work.authorized()
                 && release_working(work);
-            if !(same || provisional)
+            if self.other_worker_user(item, &[])
+                || !(same || provisional)
                 || !(reported
                     || item.status == "done"
                     || (item.status == "canceled" && work.released))
@@ -850,6 +851,7 @@ impl Items {
         let mut verdict: HashMap<(Option<String>, String), (String, bool)> = HashMap::new();
         for (device, session, finished, _) in self.worker_bindings(None) {
             let key = worker_session_key(device.as_deref(), &session);
+            let finished = finished && !self.session_in_use(device.as_deref(), &session);
             verdict.entry((device, key)).or_insert((session, true)).1 &= finished;
         }
         for session in spawned {
@@ -922,7 +924,7 @@ impl Items {
                 bound = true;
             }
         }
-        bound.then_some(true)
+        bound.then(|| !self.session_in_use(device, session))
     }
 
     /// The items a local session worked for, each with whether it is over for that session. An item and `session` may

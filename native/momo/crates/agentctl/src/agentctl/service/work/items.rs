@@ -710,7 +710,7 @@ fn wait_for_worker(item: &mut ItemRecord, now: f64) {
         until: None,
         at: Some(at.clone()),
     });
-    settle_status(item, "working", &at, now, "bot", Some(WORKER_CLOSED));
+    settle_status(item, "working", &at, now, "bot", Some(WORKER_CLOSED), false);
 }
 
 fn blocked_worker_mail(
@@ -1962,6 +1962,10 @@ impl AgentControl {
             {
                 return fail(QUESTION_CHANGED);
             }
+            let shared = action == "cancel"
+                && store
+                    .get(&found.id)
+                    .is_some_and(|row| store.other_worker_user(row, &[]));
             let changed = store.change(&found.id, |item| {
                 let before = item.bot_status().to_owned();
                 let mut note: Option<String> = None;
@@ -2128,7 +2132,7 @@ impl AgentControl {
                 for (tab, tokens) in &totals {
                     keep_tokens(item, tab, *tokens);
                 }
-                settle_status(item, &before, &at, now, "bot", note.as_deref());
+                settle_status(item, &before, &at, now, "bot", note.as_deref(), shared);
                 item.version += 1;
                 item.updated_at = at.clone();
                 item.touched = now;
@@ -3108,7 +3112,8 @@ impl AgentControl {
                 for (tab, tokens) in &totals {
                     keep_tokens(&mut item, tab, *tokens);
                 }
-                settle_status(&mut item, before, &at, now, "owner", why);
+                let shared = item.status == "canceled" && store.other_worker_user(&item, &finished);
+                settle_status(&mut item, before, &at, now, "owner", why, shared);
                 item.version += 1;
                 item.updated_at = at.clone();
                 item.touched = now;
@@ -3313,7 +3318,7 @@ impl AgentControl {
             {
                 item.status = "working".to_owned();
             }
-            settle_status(item, &before, &at, now, "bot", None);
+            settle_status(item, &before, &at, now, "bot", None, false);
             item.version += 1;
             item.updated_at = at.clone();
             item.touched = now;
@@ -3335,13 +3340,17 @@ fn settle_status(
     now: f64,
     actor: &str,
     note: Option<&str>,
+    shared: bool,
 ) {
     if item.status == "canceled"
         && let Some(work) = item.work.as_mut()
+        && work.authorized()
     {
-        work.revoked = true;
+        // Revocation stops the entire worker. Release just this receipt if
+        // another open item still needs the session.
+        work.revoked = !shared;
         // An unaccepted reservation has never run a process. accept_item_open rechecks this row.
-        if work.accepted_tab.is_none() {
+        if shared || work.accepted_tab.is_none() {
             work.released = true;
         }
     }

@@ -476,6 +476,26 @@ impl Items {
         })
     }
 
+    /// A legacy link can be the last live user of a worker. In a batch, rows
+    /// already closed by the same transaction no longer count as live.
+    pub(crate) fn other_worker_user(&self, item: &ItemRecord, closing: &[String]) -> bool {
+        item.work.as_ref().is_some_and(|work| {
+            [&work.session, &work.accepted_tab]
+                .into_iter()
+                .flatten()
+                .any(|name| {
+                    self.session_rows(work.device.as_deref(), name)
+                        .any(|other| {
+                            other.id != item.id && other.is_open() && !closing.contains(&other.id)
+                        })
+                })
+        })
+    }
+
+    pub(super) fn session_in_use(&self, device: Option<&str>, name: &str) -> bool {
+        self.session_rows(device, name).any(ItemRecord::is_open)
+    }
+
     pub(crate) fn session_shared(&self, device: Option<&str>, name: &str) -> bool {
         self.session_rows(device, name).nth(1).is_some()
     }

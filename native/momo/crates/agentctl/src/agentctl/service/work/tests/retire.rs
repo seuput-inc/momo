@@ -1255,6 +1255,132 @@ async fn a_saved_worker_written_to_while_it_is_judged_is_not_deleted() {
     }
 }
 
+/// Legacy stores could bind the same worker twice. Closing either item must
+/// leave the other one's run, tab, saved session and checkout alone, even
+/// across an idle edge. The last close must still permit ordinary retirement.
+async fn shared_close(action: &str, remaining: &str, link_only: bool) {
+    use crate::agentctl::journal::items::ItemLink;
+    let root = Scratch::new();
+    let (ctl, asked, bot) = ada(&root, Mails::default(), |_, _| None).await;
+    let path = "/s/work.jsonl";
+    let mut world = bot_world(&ctl.bot_named("Ada").unwrap().folder);
+    world["parents"] = json!({"work1":{"callerTabId":"bot1"}});
+    world["tabs"][3]["autoClosable"] = json!(true);
+    world["tabs"][3]["busy"] = json!(true);
+    let world = World::new(&ctl, world);
+    for (id, status) in [("closing", "working"), ("other", remaining)] {
+        ctl.items()
+            .add(ItemRecord {
+                id: id.into(),
+                bot: bot.clone(),
+                title: id.into(),
+                status: status.into(),
+                session: "/s/bot.jsonl".into(),
+                version: 1,
+                work: (id == "closing" || !link_only).then(|| work(path, "work1")),
+                links: vec![ItemLink {
+                    kind: "session".into(),
+                    target: path.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    let close = |id: &str, action: &str| {
+        ctl.run(
+            "bot1",
+            "momo_item",
+            json!({"action":action,"item":id,"note":"Finished"}),
+            None,
+        )
+    };
+    let result = close("closing", action).await;
+    assert!(!result.is_error, "{}", result.text);
+    let tab = ctl.host.state().tabs[3].clone();
+    assert!(tab.busy);
+    let protected = || {
+        let items = ctl.items();
+        assert_eq!(items.get("other").unwrap().status, remaining);
+        assert_eq!(items.get("other").unwrap().links[0].target, path);
+        assert!(
+            !items.revoked_worker(None, "work1", Some(path)),
+            "{action}/{remaining}: shared session revoked"
+        );
+        assert!(
+            !items.worker_session_finished(None, path),
+            "{action}/{remaining}: saved session released"
+        );
+        assert!(items.finished_worker_sessions().is_empty());
+        drop(items);
+        assert_eq!(ctl.worker_item_finished(&tab), Some(false));
+        for users in [ctl.checkout_users().unwrap(), ctl.build_users().unwrap()] {
+            assert!(users.uses_session(path));
+            assert!(
+                ctl.working_folders(&users, &[row(path, &root.0)])
+                    .contains(root.0.to_str().unwrap())
+            );
+        }
+        assert!(closes_of(&asked).is_empty());
+        assert!(!asked.lock().unwrap().iter().any(|(method, _)| matches!(
+            method.as_str(),
+            "endWorkerProcesses" | "release" | "deleteStored" | "removeSafeWorktree"
+        )));
+    };
+    protected();
+    world.change(|world| {
+        world["tabs"][3]["busy"] = json!(false);
+        world["tabs"][3]["lastRun"] = json!({"id":1,"stopReason":"stop","reply":"Result: ok"});
+        world["tabs"][3]["closeTurn"] = json!({"pool":1,"entry":2,"turn":1});
+    });
+    ctl.auto_close("bot1").await.unwrap();
+    ctl.retire_stored_workers().await;
+    protected();
+    let finish = async {
+        let result = close("other", "done").await;
+        assert!(!result.is_error, "{}", result.text);
+        ctl.auto_close("bot1").await.unwrap();
+    };
+    let (_, closed) = tokio::join!(finish, world.close_on_view(&asked));
+    assert_eq!(closed.as_deref(), Some("work1"));
+    assert!(ctl.items().worker_session_finished(None, path));
+    assert_eq!(ctl.worker_item_finished(&tab), Some(true));
+    assert!(!ctl.checkout_users().unwrap().uses_session(path));
+}
+
+#[tokio::test]
+async fn legacy_shared_done_working() {
+    shared_close("done", "working", false).await;
+}
+#[tokio::test]
+async fn legacy_shared_done_waiting() {
+    shared_close("done", "waiting", false).await;
+}
+#[tokio::test]
+async fn legacy_shared_cancel_working() {
+    shared_close("cancel", "working", false).await;
+}
+#[tokio::test]
+async fn legacy_shared_cancel_waiting() {
+    shared_close("cancel", "waiting", false).await;
+}
+#[tokio::test]
+async fn legacy_shared_link_done_working() {
+    shared_close("done", "working", true).await;
+}
+#[tokio::test]
+async fn legacy_shared_link_done_waiting() {
+    shared_close("done", "waiting", true).await;
+}
+#[tokio::test]
+async fn legacy_shared_link_cancel_working() {
+    shared_close("cancel", "working", true).await;
+}
+#[tokio::test]
+async fn legacy_shared_link_cancel_waiting() {
+    shared_close("cancel", "waiting", true).await;
+}
+
 /// Workers bound to an item that is still open, or canceled before its worker was released, are never retired.
 #[tokio::test]
 async fn only_every_binding_finished_frees_a_worker_session() {
