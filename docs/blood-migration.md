@@ -933,3 +933,12 @@ At the start, 16 jobs were waiting for heavy checks and the internal SSD had
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 5,044 | 152 | 112,395 |
+
+## Milestone 32
+
+[Sidebar fixtures](../native/blood/sidebar.ts) apply changes to synthetic
+preferences in memory. Each membership case checks all three list fields.
+
+| Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| Blood | side_membership · [sidebarPatch · pins and hidden agents](../src/shared/sidebar-prefs.ts) | 310 | 32.21 | invert membership check |
