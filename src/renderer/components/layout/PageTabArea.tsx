@@ -70,8 +70,8 @@ function RoomBar({ name, room }: { name: string; room: Room | undefined }) {
 	const t = useT();
 	const panelVisible = useUiStore(s => s.panelVisible);
 	const host = useHostView(room?.device);
-	const { members, answering, work } = useGroupWork(room);
-	const status = useRoomStatus(room, members, answering.size > 0 || work.live);
+	const { members, working, work } = useGroupWork(room);
+	const status = useRoomStatus(room, members, working.size > 0 || work.live);
 	const away = useRoomAway(room);
 	const [deleting, setDeleting] = useState(false);
 	const commands = room && groupCommands(room, away, t, () => setDeleting(true));
@@ -84,7 +84,7 @@ function RoomBar({ name, room }: { name: string; room: Room | undefined }) {
 					</span>
 				)}
 				<span className="flex min-w-0 items-center gap-1.5 px-2">
-					{room && <GroupFaces bots={members} size={20} working={answering} />}
+					{room && <GroupFaces bots={members} size={20} working={working} />}
 					<span aria-hidden className="min-w-0 truncate text-sc-md font-semibold">
 						{name}
 					</span>

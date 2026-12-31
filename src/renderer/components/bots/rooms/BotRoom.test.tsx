@@ -1673,6 +1673,31 @@ describe("a room's work rail (#1049)", () => {
 
 	beforeEach(() => useUiStore.setState({ panelVisible: false }));
 
+	it("opens the phone sheet for a member working outside the room with no item", async () => {
+		const width = vi
+			.spyOn(HTMLElement.prototype as unknown as Element, "getBoundingClientRect")
+			.mockReturnValue({ width: 366, height: 36, top: 0, left: 0, right: 366, bottom: 36 } as DOMRect);
+		try {
+			await show([]);
+			expect(rail()).toBeNull();
+			await act(async () =>
+				useHostedSessionsStore.setState({
+					summaries: { "": { version: "1", sessions: [{ ...summary("/s/ada-home.jsonl"), settling: true }] } },
+				}),
+			);
+			expect(facts()).toEqual([["running", "1"]]);
+			await import("./RoomRailSheet");
+			await click($("[data-rail-open-sheet]"));
+			await flush();
+			const sheet = $('[data-sheet-kind="work-rail"]');
+			expect(sheet?.textContent).toContain("Ada");
+			expect(sheet?.textContent).toContain("Working");
+			expect(sheet?.textContent).not.toContain("No items yet");
+		} finally {
+			width.mockRestore();
+		}
+	});
+
 	it("leaves questions to their own bar and counts only the other requests for a reply", async () => {
 		const question = { ...item(1, "ada", "needs_you"), question: { id: 1, text: "When?", options: [] } };
 		await show([question]);
@@ -2722,6 +2747,26 @@ describe("a room's members", () => {
 	it("show the first one left as leader once the leader is on no computer any more", async () => {
 		await showMembers(room({ members: ["gone", "rex", "mina"], replyMode: "bot:gone" }));
 		expect(Reflect.get(handlers($("[data-room-mode]")), "value")).toBe("bot:rex");
+	});
+
+	it("shows working for Home and settling room threads without claiming a reply", async () => {
+		const group = room();
+		await showMembers(group);
+		const doing = (id: string) => $(`[data-room-member="${id}"] [data-room-member-doing]`)?.textContent;
+		await act(async () =>
+			useHostedSessionsStore.setState({
+				summaries: {
+					"": {
+						version: "1",
+						sessions: [summary("/s/ada-home.jsonl"), { ...summary(group.threads.rex), settling: true }],
+					},
+				},
+			}),
+		);
+		expect([doing("ada"), doing("rex"), doing("mina")]).toEqual(["Working", "Working", undefined]);
+		await act(async () => useHostedSessionsStore.setState({ summaries: {} }));
+		expect(doing("ada")).toBeUndefined();
+		expect(doing("rex")).toBeUndefined();
 	});
 
 	it("say what they do while they answer, beside who answers and Edit group", async () => {

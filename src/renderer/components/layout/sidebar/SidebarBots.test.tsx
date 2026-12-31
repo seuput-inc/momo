@@ -305,6 +305,36 @@ describe("bot groups", () => {
 	const under = (section: string) =>
 		[...container.querySelectorAll(`${section} [data-bot-row]`)].map(row => row.getAttribute("data-bot-row"));
 
+	it("turns one group arc for a local or paired member, even without an item, and keeps the preview", async () => {
+		const far = bot("rex", "Far", { device: "mini" });
+		const bots = [ada, rex, far];
+		const rooms = [{ ...crew(["ada", "rex"]), roster: [ada, far] }];
+		useBotsStore.setState({ state: { bots, rooms, items: [] } });
+		const draw = (busy: Bot) => render(bots.map(value => entry(value, botFacts(value, [], 0, value === busy))));
+		const row = () => container.querySelector('[data-bot-group="crew"]');
+		const line = () => row()?.querySelector("[data-list-row-secondary]");
+		const arcs = () => line()?.querySelectorAll('[data-working-arc="turn"]');
+		await draw(rex); // The same id on another computer is not a member.
+		expect(arcs()).toHaveLength(0);
+		const preview = line()?.textContent;
+		for (const member of [ada, far]) {
+			await draw(member);
+			expect(arcs()).toHaveLength(1);
+			expect(row()?.querySelector("[data-bot-group-row]")?.textContent).toContain("Working");
+			expect(line()?.textContent).toBe(preview);
+			expect(row()?.querySelector('[data-face-mood="thinking"]')?.getAttribute("data-bot-face")).toBe(member.id);
+		}
+		for (const status of ["planned", "working"] as const) {
+			const items = [item(1, status, { bot: "ada" })];
+			await act(async () => useBotsStore.setState({ state: { bots, rooms, items } }));
+			expect(line()?.querySelector(`[data-bot-count="${status}"]`)?.textContent).toBe("1");
+			expect(arcs()).toHaveLength(1);
+		}
+		await draw(rex);
+		expect(arcs()).toHaveLength(0);
+		expect(line()?.querySelector('[data-bot-count="working"]')?.textContent).toBe("1");
+	});
+
 	it("keeps just member rows across groups and search even with old expanded chats saved", async () => {
 		useBotsView.setState({ open: ["ada", "crew", "ops", "crew/ada", "ops/ada"] });
 		await show([crew(["ada", "rex"]), { ...crew(["ada"]), id: "ops", name: "Ops" }]);
