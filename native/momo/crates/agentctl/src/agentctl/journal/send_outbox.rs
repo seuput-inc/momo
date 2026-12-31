@@ -147,6 +147,7 @@ impl OutboxSend {
 pub struct SentAnswer {
     pub instance: String,
     pub journaled: Vec<String>,
+    pub withdrawn: Vec<String>,
 }
 
 /// A receiver session: its file on the computer it is saved on.
@@ -663,12 +664,18 @@ pub async fn deliver_owed<D: OwedDeps>(
     if !received.is_empty() {
         outbox.settle_matching(session_path, device, true, |mark| received.contains(mark));
     }
+    // A Stop before the next sweep must survive a new process. These
+    // requests are terminal but never count as delivered worker inputs.
+    if !answer.withdrawn.is_empty() {
+        outbox.settle_matching(session_path, device, false, |mark| {
+            answer.withdrawn.iter().any(|m| m == mark)
+        });
+    }
     let same_tab = format!("tab:{tab_id}");
     let mut drained: Option<bool> = None;
-    for entry in owed
-        .iter()
-        .filter(|entry| !received.contains(entry.mark.as_str()))
-    {
+    for entry in owed.iter().filter(|entry| {
+        !received.contains(entry.mark.as_str()) && !answer.withdrawn.contains(&entry.mark)
+    }) {
         if entry.instance.as_deref() == Some(answer.instance.as_str())
             || entry.instance.as_deref() == Some(same_tab.as_str())
         {

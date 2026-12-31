@@ -952,6 +952,107 @@ impl AgentBackend {
         settled
     }
 
+    /// Stop is different from losing a lane on upgrade. Save only request
+    /// fingerprints, never the withdrawn instructions as user messages.
+    pub(super) fn withdraw_asides(&mut self, now_ms: u64) {
+        let saved = (|| {
+            let mut marks = self.asides.request_marks().peekable();
+            if marks.peek().is_none() {
+                return Ok(());
+            }
+            let (store, journal) = self.mail_store()?;
+            for mark in marks {
+                store
+                    .append_entry(
+                        &journal,
+                        &JournalEntry::Metadata {
+                            seq: 0,
+                            timestamp_ms: now_ms,
+                            key: withdrawn_key(&mark),
+                            value: "1".into(),
+                        },
+                    )
+                    .map_err(fault)?;
+            }
+            Ok::<_, Fault>(())
+        })();
+        self.asides.clear();
+        if let Err(error) = saved {
+            self.outbox
+                .push(json!({"type":"notice","level":"error","code":error.code,
+                "message":format!("Could not save message cancellation: {}",error.message)}));
+        }
+    }
+
+    pub(super) fn send_receipt(&self, session: &str, marks: &Value) -> Result<Value, Fault> {
+        let marks: Vec<_> = marks
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let (store, journal) = self.mail_store()?;
+        let exists = store.exists(&journal).map_err(fault)?;
+        // Same single-marker contract as the stock bridge. The durable
+        // display row alone does not prove a turn accepted this mail.
+        if let [mark] = marks.as_slice()
+            && let Some((id, target)) = mark.rsplit_once(':')
+            && let Some(key) = id.strip_prefix("item-mail:")
+            && [key, target]
+                .iter()
+                .all(|s| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        {
+            let matches = crate::sha256_hex(session.as_bytes()) == target;
+            let key = format!("momo-mail:{}", crate::sha256_hex(id.as_bytes()));
+            let delivered = matches
+                && exists
+                && store
+                    .prior_mail(&journal, &key)
+                    .map_err(fault)?
+                    .is_some_and(|m| {
+                        m.details["id"] == id
+                            && m.details["itemSession"] == session
+                            && m.journaled()
+                    });
+            let running = self.turn_state.relock();
+            let queued = matches
+                && !delivered
+                && ((running.active_turn_in_flight
+                    && running.active_turn_id.as_ref() == Some(&key))
+                    || self
+                        .judge
+                        .queue
+                        .iter()
+                        .any(|item| item.request["turnId"] == key));
+            return Ok(json!({"itemMail":mark,"matches":matches,"queued":queued,
+                "journaled":if delivered { vec![mark] } else { vec![] }}));
+        }
+        if !exists {
+            return Ok(json!({"journaled":[]}));
+        }
+        // A failed journal read cannot establish that a replay is safe.
+        let saved = store.load_by_ref(&journal).map_err(fault)?;
+        if saved.backend.is_some_and(|b| b != self.backend) {
+            return Err(fault("The receiving journal belongs to another backend."));
+        }
+        let history =
+            crate::agent::journal::conversation_messages_to_omp_transcript_with_timestamps(
+                saved.messages,
+                &saved.message_timestamps,
+            );
+        let mut journaled = Vec::new();
+        let mut withdrawn = Vec::new();
+        for mark in marks {
+            if has_marker(&history, mark) {
+                journaled.push(mark);
+            } else if saved.metadata.contains_key(&withdrawn_key(mark)) {
+                withdrawn.push(mark);
+            }
+        }
+        Ok(json!({"journaled":journaled,"withdrawn":withdrawn}))
+    }
+
     /// The report ids this session's journal answers for (`get_journaled_mail`): what a switch to another account or
     /// runtime may take as held. A waking report only shown, whose turn was never accepted, is not one of them.
     pub(super) fn journaled_mail(&self) -> Result<Vec<String>, Fault> {
@@ -1263,7 +1364,11 @@ impl AgentBackend {
     }
 }
 
-pub(super) fn has_marker(history: &[Value], marker: &str) -> bool {
+fn withdrawn_key(mark: &str) -> String {
+    format!("momo-withdrawn:{}", crate::sha256_hex(mark.as_bytes()))
+}
+
+fn has_marker(history: &[Value], marker: &str) -> bool {
     history
         .iter()
         .filter(|entry| entry["role"] == "user")

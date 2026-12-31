@@ -238,30 +238,44 @@ impl AgentControl {
                 return finish(mail, ItemMailState::HolderChanged);
             }
             if self.now() >= mail.at + SEND_OUTBOX_TTL_MS { return finish(mail, ItemMailState::Expired); }
-            let Some(tab) = at_address(&state, &mail.session, mail.device.as_deref()) else { return Ok(receipt(&mail)); };
-            if at_address(&state, &mail.sender, None).is_none() { return Ok(receipt(&mail)); }
+            let pending = |reason: &str| Ok(format!("{} {}", receipt(&mail), one_line(reason, 300)));
+            let Some(tab) = at_address(&state, &mail.session, mail.device.as_deref()) else {
+                return pending("Waiting for the assigned worker to reconnect with a unique session.");
+            };
+            if at_address(&state, &mail.sender, None).is_none() {
+                return pending("Waiting for the sending session to reopen.");
+            }
             if !self.may_send_item_mail(&self.bots(), &board, &mail, &state) { return finish(mail, ItemMailState::AccessRevoked); }
             if mail.device.as_deref().is_some_and(|id| state.device(id).is_none_or(|d| d.state.as_str() != "online")) {
-                return Ok(receipt(&mail));
+                return pending("The worker's computer is offline.");
             }
             if tab.status == super::super::types::TabStatus::Asleep { self.host.start(&tab.tab_id); }
-            if tab.setup_pending || tab.drafting || !tab.status.is_up() { return Ok(receipt(&mail)); }
+            if tab.setup_pending || tab.drafting || !tab.status.is_up() {
+                return pending("Waiting for the worker to be ready and its draft to be sent.");
+            }
             // Query a paired queue before spending a model command: the previous delivery's reply may have been lost.
             if mail.device.is_some() {
                 let mark = format!("item-mail:{key}:{}", sha256_hex(mail.session.as_bytes()));
                 let probe = json!({"type":"agent_control_sent","marks":[mark]});
-                let Ok(response) = self.host.command(&tab.tab_id, &probe, Deadline::Ms(self.tuning.state_timeout_ms)).await else {
-                    return Ok(receipt(&mail));
+                let response = match self.host.command(&tab.tab_id, &probe, Deadline::Ms(self.tuning.state_timeout_ms)).await {
+                    Ok(response) => response,
+                    Err(error) => return pending(&format!("Could not check the receiver: {}", error.message())),
                 };
-                let Some(data) = response.data.filter(|_| response.success) else { return Ok(receipt(&mail)); };
+                let Some(data) = response.data.filter(|_| response.success) else {
+                    if unknown_command(response.error.as_deref()) {
+                        return finish(mail, ItemMailState::UnsupportedReceiver);
+                    }
+                    return pending(response.error.as_deref().unwrap_or("The receiver did not return a receipt."));
+                };
                 if data["itemMail"].as_str() != Some(mark.as_str()) { return finish(mail, ItemMailState::UnsupportedReceiver); }
-                if data["matches"] != true { return Ok(receipt(&mail)); }
+                if data["matches"] != true { return pending("The receiver could not verify the assigned session."); }
                 if data["journaled"].as_array().is_some_and(|list| list.iter().any(|m| m.as_str() == Some(mark.as_str()))) {
                     return finish(mail, ItemMailState::Delivered);
                 }
-                if data["queued"] != false || !self.permits_item_mail(id, mail.generation, &mail.session,
+                if data["queued"] != false { return pending("Waiting for the receiver's queue to drain."); }
+                if !self.permits_item_mail(id, mail.generation, &mail.session,
                     mail.device.as_deref(), key, &sha256_hex(message.as_bytes())) {
-                    return Ok(receipt(&mail));
+                    return pending("The current assignment could not be revalidated.");
                 }
             }
             let command = json!({"type":"agent_control_item_mail", "item":id, "generation":mail.generation,
@@ -276,9 +290,10 @@ impl AgentControl {
                     self.arrive(&tab.tab_id);
                     if data["journaled"] == true { finish(mail, ItemMailState::Delivered) } else { Ok(receipt(&mail)) }
                 }
-                Ok(answer) if answer.error.as_deref().is_some_and(|e| e.contains("Unknown command") || e.contains("Unknown bridge method")) =>
+                Ok(answer) if unknown_command(answer.error.as_deref()) =>
                     finish(mail, ItemMailState::UnsupportedReceiver),
-                _ => Ok(receipt(&mail)),
+                Ok(answer) => pending(answer.error.as_deref().unwrap_or("The worker did not confirm delivery.")),
+                Err(error) => pending(&format!("Delivery not confirmed: {}", error.message())),
             }
         }).await
     }

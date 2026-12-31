@@ -267,6 +267,7 @@ impl OwedDeps for SendEnv {
             .collect();
         Some(SentAnswer {
             instance: str_of(&sent["instance"]),
+            withdrawn: Vec::new(),
             journaled: marks
                 .iter()
                 .filter(|mark| held.contains(mark))
@@ -986,6 +987,7 @@ impl OwedDeps for Omp {
         let journal = self.journal.lock().unwrap();
         Some(SentAnswer {
             instance: self.instance.into(),
+            withdrawn: Vec::new(),
             journaled: marks
                 .iter()
                 .filter(|mark| journal.contains(mark))

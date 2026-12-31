@@ -2534,29 +2534,32 @@ impl AgentControl {
             .1
             .is_some();
         let home = self.host.bot_home(&device.id, name, from_bot).await?;
-        let target = match tabs.iter().find(|tab| holds_home(tab, &home)) {
-            Some(tab) => tab.clone(),
-            None => {
-                // tab.open on the authenticated host joins a live holder or
-                // resumes this exact Home, even before its first index row.
-                let joined = self
-                    .join_resolved(caller, &home, home.native_handle.clone())
-                    .await?;
-                if joined.viewing {
-                    self.remember_joined(caller, &joined);
+        let target =
+            match ControlTab::delivery_holder(tabs.iter().filter(|tab| holds_home(tab, &home)))
+                .map_err(|why| Fail::Tool(why.into()))?
+            {
+                Some(tab) => tab.clone(),
+                None => {
+                    // tab.open on the authenticated host joins a live holder or
+                    // resumes this exact Home, even before its first index row.
+                    let joined = self
+                        .join_resolved(caller, &home, home.native_handle.clone())
+                        .await?;
+                    if joined.viewing {
+                        self.remember_joined(caller, &joined);
+                    }
+                    if joined.device != home.device
+                        || (joined
+                            .session_path
+                            .as_deref()
+                            .is_some_and(|p| !p.is_empty())
+                            && !holds_home(&joined, &home))
+                    {
+                        return fail("The paired tab no longer holds this bot's home chat.");
+                    }
+                    joined
                 }
-                if joined.device != home.device
-                    || (joined
-                        .session_path
-                        .as_deref()
-                        .is_some_and(|p| !p.is_empty())
-                        && !holds_home(&joined, &home))
-                {
-                    return fail("The paired tab no longer holds this bot's home chat.");
-                }
-                joined
-            }
-        };
+            };
         if target.tab_id == caller.tab_id {
             return fail("You cannot send to your own session with this tool.");
         }

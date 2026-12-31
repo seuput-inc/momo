@@ -1848,6 +1848,9 @@ fn bots_main(
             }
             "command" => match args["command"]["type"].as_str() {
                 Some("prompt") | Some("agent_control_bot") => Ok(json!({ "success": true })),
+                Some("agent_control_aside") => {
+                    Ok(json!({"success":false, "error":"Unknown command: agent_control_aside"}))
+                }
                 Some("get_state") => {
                     Ok(json!({ "success": true, "data": { "isStreaming": false } }))
                 }
