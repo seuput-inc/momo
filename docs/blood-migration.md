@@ -373,3 +373,22 @@ references the one occupied box a query may ignore, even if another box has iden
 | graph_cluster | 306 | 36.61 | lower the padding scale cap to 1.1 |
 | graph_label | 384 | 32.63 | increase the label gap to five pixels |
 | graph_space | 384 | 27.55 | halve the spatial cell size to 32 pixels |
+
+## Twelfth milestone
+
+[Colour fixtures](../native/blood/colors.ts) exercise the pure functions in
+[theme-color.ts](../src/renderer/lib/theme-color.ts) with synthetic strings and finite numbers.
+No theme preferences, files or browser state enter the comparison. RGB tuples travel as named
+channels. The parser returns the original exception message alongside a null result on failure.
+
+| Order and source | Comparison | Boundary to preserve |
+| --- | --- | --- |
+| 1. hexToRgb | RGB channels or error message | Trim JS whitespace, expand three digits and reject invalid digits and lengths. |
+| 2. rgbToHex | Lowercase hex text | Clamp and round each channel and retain both digits. |
+| 3. mix | Blended hex text | Interpolate before rounding, including extrapolation beyond the endpoints. |
+| 4. hue | Degrees | Preserve channel precedence on ties, neutral greys and wraparound at red. |
+| 5. flatten | Composited hex text or error | Pass through hash-prefixed strings and preserve the exact rgba delimiter rules. |
+
+| Entry | Matches | Single-line check (ms) | Edit in disposable copy |
+| --- | ---: | ---: | --- |
+| color_parse | 777 | 32.50 | stop the uppercase hex range at E |

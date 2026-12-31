@@ -44,6 +44,7 @@ import {
 import { hasMeasuredWindows, primaryWindow, type UsageEntry } from "../../src/shared/usage-overview";
 import { compareVersions, isNewer, majorOf } from "../../src/shared/version";
 import { worktreeBranchPrefix } from "../../src/shared/worktree-branch";
+import { verifyColors } from "./colors";
 import { verifyGraph } from "./graph";
 import { verifyLayouts } from "./layouts";
 import { sequenceCases } from "./sequence";
@@ -793,5 +794,6 @@ compare("browser_notice", browserNotices, ({ specs, imports, missing }) =>
 
 verifyLayouts(compare);
 verifyGraph(compare);
+verifyColors(compare);
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);
