@@ -282,6 +282,75 @@ async fn links_that_cannot_be_read_let_no_checkout_go() {
     }
 }
 
+/// #1355: a planned item names a tab, and only the session's record knows its folder. The next close rewrites that file:
+/// the hold must outlive the save and a relaunch, whatever part of the record cannot be read.
+#[tokio::test]
+async fn a_damaged_session_record_keeps_checkouts_through_a_save_and_a_restart() {
+    use crate::agentctl::journal::{
+        items::ItemLink,
+        session_fates::{FatedSession, SessionFates},
+    };
+    let good = r#"{"ids":["tab"],"title":"","cwd":"/worker","state":"closed","at":1,"by":""}"#;
+    for (name, text) in [
+        ("intact", format!("[{good}]")),
+        ("state", format!("[{}]", good.replace("closed", "?"))),
+        ("ids", format!("[{}]", good.replace("[\"tab\"]", "[7]"))),
+        ("cwd", format!("[{}]", good.replace("\"/worker\"", "7"))),
+        (
+            "path",
+            format!("[{}]", good.replace("\"title\"", "\"path\":7,\"title\"")),
+        ),
+        ("row", format!("[7,{}]", good.replace("tab", "other"))),
+        ("file", format!("[{good}")),
+    ] {
+        let root = Scratch::new();
+        let file = root.0.join("fates.json");
+        std::fs::write(&file, &text).unwrap();
+        let mut files = retire_files(&root);
+        files.fates = Some(file.clone());
+        let state = json!({"enabled":true,"tabs":[]});
+        let (control, _) = rig_files(state, Caps::default(), &files, main_of(|_, _| None));
+        control
+            .items()
+            .add(ItemRecord {
+                id: "item".into(),
+                bot: "bot-ada".into(),
+                title: "item".into(),
+                status: "planned".into(),
+                links: vec![ItemLink {
+                    kind: "session".into(),
+                    target: "tab".into(),
+                    ..Default::default()
+                }],
+                ..ItemRecord::default()
+            })
+            .unwrap();
+        for stage in ["read", "saved", "restarted"] {
+            match stage {
+                "saved" => {
+                    let next = FatedSession {
+                        ids: vec!["next".into()],
+                        ..Default::default()
+                    };
+                    control.fates().closed(next, "person");
+                }
+                "restarted" => *control.fates() = SessionFates::new(Some(file.clone())),
+                _ => {}
+            }
+            let users = control.checkout_users();
+            assert_eq!(users.is_some(), name == "intact", "{name}: {stage}");
+            if let Some(users) = users {
+                let folders = control.working_folders(&users, &[]);
+                assert!(folders.contains("/worker"), "{name}: {stage}");
+            }
+        }
+        assert!(control.fates().find("next").is_some(), "{name}");
+        let kept = std::fs::read_to_string(root.0.join("fates.unread.json")).ok();
+        assert_eq!(kept, (name != "intact").then_some(text), "{name}");
+        control.items().retire().unwrap();
+    }
+}
+
 #[tokio::test]
 async fn a_file_link_alone_keeps_the_checkout_until_the_item_closes() {
     use crate::agentctl::journal::items::ItemLink;
