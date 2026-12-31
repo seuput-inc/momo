@@ -51,6 +51,14 @@ fn window(ctx: &Ctx, tab: &str) -> R<i64> {
     ctx.window_of_tab(tab).as_i64().ok_or_else(gone)
 }
 
+fn app_windows(ctx: &Ctx, tab: &str, event: &Value) -> R<Vec<i64>> {
+    // Browser completion updates a shared chat card. Other actions control only the owner's window.
+    if event["kind"] == "mcp-sign-in" && event["tabId"] == tab {
+        return ctx.with(|p| p.entry(tab).map(pool::Pool::windows_of).ok_or_else(gone));
+    }
+    Ok(vec![window(ctx, tab)?])
+}
+
 fn unsupported(method: &str) -> Fault {
     Fault::new(
         "unsupported",
@@ -543,7 +551,8 @@ pub(super) async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> 
             crate::pages::send(&wins, "agent-control:review", &review);
         }
         "appPorts.send" => {
-            crate::pages::send(&[window(ctx, tab)?], "agent-control:app", &args["event"])
+            let event = &args["event"];
+            crate::pages::send(&app_windows(ctx, tab, event)?, "agent-control:app", event)
         }
         "appPorts.note" | "markAnswered" => {
             let text = if method == "markAnswered" {
@@ -2776,6 +2785,18 @@ async fn a_delete_of_a_session_with_no_saved_file_says_closing_is_enough() {
     );
 }
 
+#[tokio::test]
+async fn install_card_completion_reaches_the_tabs_viewers_without_redirecting_app_actions() {
+    let (_dir, ctx) = pool::desktop_resume::test_desktop();
+    ctx.with(|p| p.entry_mut("held").unwrap().viewers.push(3));
+    let completion = json!({"kind":"mcp-sign-in","tabId":"held"});
+    assert_eq!(app_windows(&ctx, "held", &completion).unwrap(), [6, 3]);
+    assert_eq!(
+        app_windows(&ctx, "held", &json!({"kind":"settings"})).unwrap(),
+        [6]
+    );
+}
+
 /// The card an agent's request raises carries Momo's mark, which is what keeps agents from answering it
 /// (`is_agent_card`) and routes from handing it to a bot (`routable_origin`).
 #[tokio::test]
@@ -2785,10 +2806,13 @@ async fn a_confirmation_card_carries_the_mark_no_agent_may_answer() {
     let (task, mut seen) = crate::sidecar::register_test_bridge_lane(lane);
     ctx.name_lane("held", Some(lane.into()));
     crate::sidecar::unregister_test_lane(lane);
-    let args = json!({"callerTabId":"held","title":"Stop it?","message":"m"});
+    let details = json!({"message":"Install docs?","momoInstall":{"kind":"mcp","name":"docs","transport":"http","scope":"project"}}).to_string();
+    let args = json!({"callerTabId":"held","title":"Install?","message":details});
     let _ = dispatch(&ctx, "confirm", &args).await;
     let (method, card) = seen.try_recv().unwrap();
-    assert_eq!(card["title"], "[Momo] Stop it?", "{method} {card}");
+    assert_eq!(method, "agent_control.confirm");
+    assert_eq!(card["title"], "[Momo] Install?", "{method} {card}");
+    assert_eq!(card["message"], details);
     ctx.name_lane("held", None);
     task.await.unwrap();
 }

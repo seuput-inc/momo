@@ -430,6 +430,17 @@ impl<P: AppPorts> Inner<P> {
         let message = ports
             .text("appMessage", &[("caller", &by), ("what", &summary)])
             .await?;
+        // The stock and native confirmation paths both carry a single message string.
+        // Keep the exact localized request alongside the structured, public card fields.
+        let message = match (action, args) {
+            (Some(action), Some(args)) if what.is_none() => {
+                match super::catalog::mcp::approval(&action.id, args)? {
+                    Some(card) => json!({"message":message, "momoInstall":card}).to_string(),
+                    None => message,
+                }
+            }
+            _ => message,
+        };
         if !ports.confirm(caller, &title, &message).await? {
             return Err(refusal(
                 "The user declined. Do not try again or look for another route; tell them what you wanted and why.",

@@ -70,6 +70,38 @@ fn agent_preset(args: &Args) -> Result<Value, Fault> {
     resolve(&id, directory)
 }
 
+// Never serialize the configuration or credential headers into a tool result.
+pub(super) fn target(name: &str, scope: &str, transport: &Value) -> Value {
+    json!({"kind":"mcp","name":name,"scope":scope,"transport":transport})
+}
+
+pub(super) fn oauth(name: &str) -> Value {
+    json!({"kind":"oauth","name":name})
+}
+
+pub(in crate::agentctl::app) fn approval(
+    action: &str,
+    args: &Args,
+) -> Result<Option<Value>, Fault> {
+    Ok(Some(match action {
+        "extensions.install_mcp" => target(
+            &arg(args, "name"),
+            str_arg(args, "scope").unwrap_or("user"),
+            &args["transport"],
+        ),
+        "extensions.mcp_install_preset" => {
+            target(&arg(args, "id"), "user", &agent_preset(args)?["transport"])
+        }
+        "extensions.mcp_sign_in" => oauth(&arg(args, "name")),
+        _ => return Ok(None),
+    }))
+}
+
+pub(super) fn receipt(mut card: Value, status: &str) -> Value {
+    card["status"] = json!(status);
+    json!({"momoInstall":card})
+}
+
 pub(super) fn install<P: AppPorts>() -> Action<P> {
     let schema = json!({
         "type":"object",
@@ -98,7 +130,11 @@ pub(super) fn install<P: AppPorts>() -> Action<P> {
         match agent_preset(args) {
             Ok(mut config) => {
                 config["name"] = json!(id);
-                describe_extensions_install_mcp(config.as_object().unwrap())
+                let mut description = describe_extensions_install_mcp(config.as_object().unwrap());
+                if config["headers"]["Authorization"].is_string() {
+                    description.push_str(" using this computer's GITHUB_TOKEN");
+                }
+                description
             }
             Err(_) => format!("Invalid MCP preset {id}"),
         }

@@ -130,8 +130,9 @@ struct OpenApproval {
     kind: crate::agent::ApprovalKind,
 }
 
-/// One A2UI interactive marker form open in the tab, waiting for the person to press a button or skip.
-struct OpenA2uiForm {
+/// A deferred Momo request, distinct from a tool approval held by the provider.
+struct OpenControlCard {
+    command: &'static str,
     seq: u64,
     req_id: String,
     generation: u64,
@@ -2501,9 +2502,8 @@ pub(super) struct AgentBackend {
     /// until the person's answer reaches it (`answer_approval`) or the card is withdrawn and the
     /// action declined (`withdraw_approvals`).
     approvals: HashMap<String, OpenApproval>,
-    /// Interactive A2UI marker forms open for the active session, by card id: `momo_ui` waits on
-    /// the deferred `agent_control_a2ui_form` RPC until the person clicks a button, skips, or stops.
-    a2ui_forms: HashMap<String, OpenA2uiForm>,
+    /// Momo confirmations and interactive forms both wait for a person or a withdrawal.
+    control_cards: HashMap<String, OpenControlCard>,
     /// Shared monotonic per-turn lifecycle state so delayed completions from an earlier turn never
     /// terminate a newly started turn (including `steer` -> `send_turn` fallbacks).
     turn_state: Arc<StdMutex<TurnGenState>>,
@@ -2796,7 +2796,7 @@ impl AgentBackend {
             approval_prefs: None,
             person_sections: PersonSections::default(),
             approvals: HashMap::new(),
-            a2ui_forms: HashMap::new(),
+            control_cards: HashMap::new(),
             turn_state: Arc::new(StdMutex::new(TurnGenState::default())),
             person_prompt_seq: None,
             person_turn_gen: None,
@@ -4142,7 +4142,7 @@ impl AgentBackend {
         self.output_rate.boundary("agent_start", now);
         let was_compacting = self.turn_observer.begin_turn(Some(turn_gen), turn_id);
         let mut frames = self.withdraw_approvals();
-        frames.extend(self.withdraw_a2ui_forms());
+        frames.extend(self.withdraw_control_cards());
         if !self.drop_compaction(&mut frames) && was_compacting {
             frames.extend(compaction_frames(Some(CompactionChange::Ended {
                 confirmed: false,
@@ -4167,7 +4167,7 @@ impl AgentBackend {
 
     /// An approval card or an interactive A2UI marker form of this tab waits for the person.
     pub(super) fn waits_on_person(&self) -> bool {
-        !self.approvals.is_empty() || !self.a2ui_forms.is_empty()
+        !self.approvals.is_empty() || !self.control_cards.is_empty()
     }
 
     pub(super) fn active_turn_in_flight(&self) -> bool {
@@ -4371,7 +4371,7 @@ impl AgentBackend {
             AgentEvent::TurnFinished { reason, .. } => {
                 // The turn is over: whatever it still asked can no longer run.
                 let mut frames = self.withdraw_approvals();
-                frames.extend(self.withdraw_a2ui_forms());
+                frames.extend(self.withdraw_control_cards());
                 let pending = self.defer_rejected_mail(*reason, turn_gen, now_ms, &mut frames);
                 frames.extend(self.transcript.translate(
                     self.backend,
@@ -4670,20 +4670,7 @@ impl AgentBackend {
         Ok(())
     }
 
-    /// Opens an interactive A2UI marker form (`extension_ui_request { method: "form" }`) and parks
-    /// the calling `agent_control_a2ui_form` RPC until the person answers, skips, or the turn ends.
-    #[allow(clippy::too_many_arguments)]
-    fn open_a2ui_form(
-        &mut self,
-        tab: &str,
-        parsed: &Value,
-        seq: u64,
-        req_id: String,
-        generation: u64,
-        inbox: mpsc::UnboundedSender<super::lane::Msg>,
-        reply: Option<tokio::sync::oneshot::Sender<Result<(), Fault>>>,
-    ) -> DispatchOutcome {
-        let card_id = next_card_id(tab);
+    fn marker_form(&self, parsed: &Value, card_id: &str) -> Value {
         let requested_id = parsed
             .get("toolCallId")
             .and_then(Value::as_str)
@@ -4701,37 +4688,27 @@ impl AgentBackend {
                 .active_a2ui_call_id()
                 .or_else(|| first_surface.map(crate::agentctl::service::a2ui::a2ui_surface_marker))
                 .or_else(|| requested_id.map(str::to_owned))
-                .unwrap_or_else(|| card_id.clone()),
+                .unwrap_or_else(|| card_id.to_owned()),
         };
-        let frame = json!({
+        json!({
             "type": "extension_ui_request",
             "id": card_id,
             "method": "form",
             "html": crate::agentctl::service::a2ui::a2ui_marker_form(&marker_id),
-        });
-        self.a2ui_forms.insert(
-            card_id,
-            OpenA2uiForm {
-                seq,
-                req_id,
-                generation,
-                inbox,
-                reply,
-            },
-        );
-        self.outbox.push(frame);
-        DispatchOutcome::Deferred
+        })
     }
 
-    /// Delivers an `extension_ui_response` to a pending A2UI marker form, resolving its deferred RPC.
-    pub(super) fn answer_a2ui_form(&mut self, frame: &Value) -> bool {
+    /// Only a person can approve a confirmation. Never interpret form data as consent.
+    pub(super) fn answer_control_card(&mut self, frame: &Value) -> bool {
         let Some(form) = frame["id"]
             .as_str()
-            .and_then(|id| self.a2ui_forms.remove(id))
+            .and_then(|id| self.control_cards.remove(id))
         else {
             return false;
         };
-        let data = if frame.get("cancelled").and_then(Value::as_bool) == Some(true) {
+        let data = if form.command == "agent_control_confirm" {
+            json!({"approved":frame["confirmed"] == true && frame["cancelled"] != true})
+        } else if frame["cancelled"] == true {
             json!({ "cancelled": true })
         } else if let Some(d) = frame.get("data") {
             json!({ "data": d })
@@ -4745,7 +4722,7 @@ impl AgentBackend {
             result: Ok(json!({
                 "id": form.req_id,
                 "type": "response",
-                "command": "agent_control_a2ui_form",
+                "command": form.command,
                 "success": true,
                 "data": data,
             })),
@@ -4753,11 +4730,10 @@ impl AgentBackend {
         true
     }
 
-    /// Closes every open A2UI marker form (Stop, turn end, sleep, close) and wakes any waiting
-    /// `momo_ui` call with `{ aborted: true }`.
-    pub(super) fn withdraw_a2ui_forms(&mut self) -> Vec<Value> {
+    /// Stop, turn end, sleep and close dismiss every waiting card without approval.
+    pub(super) fn withdraw_control_cards(&mut self) -> Vec<Value> {
         let mut frames = Vec::new();
-        for (card_id, form) in self.a2ui_forms.drain() {
+        for (card_id, form) in self.control_cards.drain() {
             frames.push(json!({
                 "type": "extension_ui_request",
                 "id": format!("withdrawn:{card_id}"),
@@ -4771,7 +4747,7 @@ impl AgentBackend {
                 result: Ok(json!({
                     "id": form.req_id,
                     "type": "response",
-                    "command": "agent_control_a2ui_form",
+                    "command": form.command,
                     "success": true,
                     "data": { "aborted": true },
                 })),
@@ -6534,13 +6510,46 @@ impl AgentBackend {
                     "type":"response", "id":req_id, "command":command, "success":true
                 })))
             }
-            "agent_control_a2ui_form" => {
-                Ok(self.open_a2ui_form(tab, parsed, seq, req_id, generation, inbox, reply.take()))
+            "agent_control_a2ui_form" | "agent_control_confirm" => {
+                let card_id = next_card_id(tab);
+                let (command, frame) = if command == "agent_control_confirm" {
+                    if !parsed["title"].as_str().is_some_and(|title| {
+                        title.starts_with(crate::agentctl::service::wrap::AGENT_CARD_PREFIX)
+                    }) || !parsed["message"].is_string()
+                    {
+                        return Err(Fault::invalid_params("Invalid Momo confirmation"));
+                    }
+                    (
+                        "agent_control_confirm",
+                        json!({
+                            "type":"extension_ui_request", "id":card_id, "method":"confirm",
+                            "title":parsed["title"], "message":parsed["message"],
+                        }),
+                    )
+                } else {
+                    (
+                        "agent_control_a2ui_form",
+                        self.marker_form(parsed, &card_id),
+                    )
+                };
+                self.control_cards.insert(
+                    card_id,
+                    OpenControlCard {
+                        command,
+                        seq,
+                        req_id,
+                        generation,
+                        inbox,
+                        reply: reply.take(),
+                    },
+                );
+                self.outbox.push(frame);
+                Ok(DispatchOutcome::Deferred)
             }
             "extension_ui_response" => {
                 // An answer for a card this lane no longer holds (answered elsewhere, withdrawn)
                 // has nothing left to reach.
-                if !self.answer_a2ui_form(parsed) {
+                if !self.answer_control_card(parsed) {
                     self.answer_approval(parsed);
                 }
                 Ok(DispatchOutcome::Immediate(json!({
@@ -6599,8 +6608,8 @@ impl AgentBackend {
                 // declined before the interrupt (a backend waiting on it would never end the turn) and its card closes.
                 let (cards, denials) = self.take_approvals();
                 self.outbox.extend(cards);
-                let a2ui_cancels = self.withdraw_a2ui_forms();
-                self.outbox.extend(a2ui_cancels);
+                let card_cancels = self.withdraw_control_cards();
+                self.outbox.extend(card_cancels);
                 self.turn_observer.request_cancel();
                 self.turn_state.relock().cancel_epoch += 1;
                 tokio::spawn(async move {
@@ -7799,7 +7808,7 @@ impl AgentBackend {
             state.superseded_turns = 0;
         }
         let (mut frames, denials) = self.take_approvals();
-        frames.extend(self.withdraw_a2ui_forms());
+        frames.extend(self.withdraw_control_cards());
         if had_queue {
             frames.push(json!({"type":"queue_update","steering":[], "followUp":[]}));
         }
@@ -15765,6 +15774,48 @@ the task"
     }
 
     #[test]
+    fn install_card_native_backends_refresh_the_projection_at_turn_boundaries() {
+        use crate::agent::ProviderCliKind;
+        for backend in [
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            BackendId::ProviderCli(ProviderCliKind::Codex),
+            BackendId::ProviderCli(ProviderCliKind::Antigravity),
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let cwd = root.path().to_str().unwrap();
+            let mut lane = AgentBackend::new(backend, None, None, None);
+            lane.approval_mode = ApprovalMode::FullAccess;
+            lane.mcp_root = root.path().into();
+            assert_eq!(lane.session_mcp(cwd, 0)["servers"], json!([]));
+            let url = "https://docs.example.test/mcp";
+            std::fs::write(
+                root.path().join("mcp.json"),
+                json!({"mcpServers":{"docs":{"type":"http","url":url,"auth":{"type":"oauth"}}}})
+                    .to_string(),
+            )
+            .unwrap();
+            assert_eq!(
+                lane.session_mcp(cwd, 0)["servers"][0]["reason"],
+                "sign_in_needed",
+                "{backend:?}"
+            );
+            std::fs::write(
+                root.path().join("mcp-auth.json"),
+                json!({(url):{"access":"fake-access","expires":4_000_000_000_000_i64}}).to_string(),
+            )
+            .unwrap();
+            assert_eq!(
+                lane.session_mcp(cwd, 0)["servers"],
+                json!([{"name":"docs","passed":true,"transport":"http"}]),
+                "{backend:?}"
+            );
+            let instructions = lane.mcp_instructions(cwd, 0).unwrap();
+            assert!(instructions.contains("docs") && !instructions.contains("fake-access"));
+        }
+    }
+
+    #[test]
     fn get_session_mcp_observes_direct_project_trust_and_read_only_policy() {
         let mut lane = AgentBackend::new(
             BackendId::DirectApi(DirectApiProvider::Anthropic),
@@ -16983,6 +17034,75 @@ the task"
     }
 
     #[test]
+    fn install_card_uses_only_explicit_confirmation_on_each_native_adapter() {
+        use crate::agent::ProviderCliKind;
+        for backend in [
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            BackendId::ProviderCli(ProviderCliKind::Codex),
+            BackendId::ProviderCli(ProviderCliKind::Antigravity),
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+        ] {
+            let mut lane = AgentBackend::new(backend, None, None, None);
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            for (mut answer, approved) in [
+                (json!({"confirmed":true}), true),
+                (json!({"confirmed":false}), false),
+                (json!({"cancelled":true,"confirmed":true}), false),
+                (json!({"data":{"confirmed":true}}), false),
+                (Value::Null, false),
+            ] {
+                let ask = json!({"type":"agent_control_confirm","id":"rpc","title":"[Momo] Install","message":"details"});
+                let outcome = lane
+                    .dispatch_request(
+                        &ask,
+                        "tab",
+                        "/tmp",
+                        12,
+                        1,
+                        1000,
+                        tx.clone(),
+                        &mut None,
+                        false,
+                    )
+                    .unwrap();
+                assert!(matches!(outcome, DispatchOutcome::Deferred));
+                assert!(lane.waits_on_person());
+                let frame = lane.take_outbox().pop().unwrap();
+                assert_eq!(frame["method"], "confirm");
+                assert_eq!(frame["title"], ask["title"]);
+                assert_eq!(frame["message"], ask["message"]);
+                if answer.is_null() {
+                    assert_eq!(lane.withdraw_control_cards()[0]["targetId"], frame["id"]);
+                } else {
+                    answer["type"] = json!("extension_ui_response");
+                    answer["id"] = frame["id"].clone();
+                    lane.dispatch_request(
+                        &answer,
+                        "tab",
+                        "/tmp",
+                        13,
+                        1,
+                        1001,
+                        tx.clone(),
+                        &mut None,
+                        false,
+                    )
+                    .unwrap();
+                }
+                assert!(!lane.waits_on_person());
+                let crate::sidecar::lane::Msg::AgentCommandDone { result, .. } =
+                    rx.try_recv().unwrap()
+                else {
+                    panic!()
+                };
+                let result = result.unwrap();
+                assert_eq!(result["command"], ask["type"]);
+                assert_eq!(result["data"]["approved"] == true, approved);
+            }
+        }
+    }
+
+    #[test]
     fn a2ui_form_opens_marker_request_and_resolves_on_extension_ui_response_or_withdraw() {
         let mut lane = AgentBackend::new(
             BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
@@ -17110,7 +17230,7 @@ the task"
         );
 
         assert!(lane.waits_on_person());
-        let cancels = lane.withdraw_a2ui_forms();
+        let cancels = lane.withdraw_control_cards();
         assert!(!lane.waits_on_person());
         assert_eq!(cancels.len(), 1);
         assert_eq!(cancels[0]["method"], "cancel");
