@@ -638,6 +638,31 @@ fn worker_scratch_deleted_session_needs_an_idle_unchanged_lease_and_current_proo
     assert!(candidates().is_empty(), "pending");
     fs::rename(&pending, &receipt).unwrap();
     assert!(scan(profile, profile, later(), true).is_empty(), "no proof");
+    for location in ["KEEP.txt", "work/KEEP.txt"] {
+        let keep = slot.join(location);
+        let selected = candidates().pop().unwrap();
+        let report = selected.retire_report(
+            &|| {
+                fs::write(&keep, "retain").unwrap();
+                true
+            },
+            #[cfg(target_os = "macos")]
+            test_digest,
+        );
+        assert_eq!(report.kept.get("worker_keep"), Some(&1));
+        assert!(candidates().is_empty());
+        assert_eq!(fs::read_to_string(&progress).unwrap(), "keep");
+        fs::rename(keep, profile.join(location.replace('/', "-"))).unwrap();
+    }
+    for legacy in ["closed", "unknown"] {
+        let old = slot.join(legacy);
+        fs::rename(&receipt, &old).unwrap();
+        assert!(candidates().is_empty());
+        fs::rename(&old, &receipt).unwrap();
+    }
+    fs::rename(slot.join("work"), profile.join("partial")).unwrap();
+    assert!(candidates().is_empty());
+    fs::rename(profile.join("partial"), slot.join("work")).unwrap();
     let candidate = candidates().pop().unwrap();
     idle.store(false, Ordering::SeqCst);
     assert!(!candidate.retire());
