@@ -16,7 +16,7 @@ import { reasoningHeadline } from "../../src/shared/chat/reasoning-headline";
 import { fillText } from "../../src/shared/fill-text";
 import { isConflictStatus, stagedState } from "../../src/shared/git-status";
 import { changelogSummary } from "../../src/shared/release-summary";
-import { holdPlaces, orderByManual } from "../../src/shared/sidebar-rows";
+import { holdPlaces, orderByManual, workspaceProjectOf } from "../../src/shared/sidebar-rows";
 import { closeScopeKeys, PANE_VIEWS, type SplitLeaf, splitForPlacement } from "../../src/shared/split-layout";
 import { compareVersions, isNewer, majorOf } from "../../src/shared/version";
 import { worktreeBranchPrefix } from "../../src/shared/worktree-branch";
@@ -414,6 +414,41 @@ for (const stem of [
 	}
 }
 compare("branch_prefix", [...prefixes], worktreeBranchPrefix);
+
+const lookups = [];
+for (const root of [
+	"/momo/workspaces",
+	"/u/Momo/Workspaces",
+	"C:/MOMO/workspaces",
+	"\\\\host\\Momo\\Workspaces",
+	"momo/workspaces",
+]) {
+	for (const repo of [
+		"app",
+		"app-123abcd",
+		"app-fffffff",
+		"app-ggggggg",
+		"App-123abcd",
+		"app-123ABCd",
+		"app-123abc",
+		"app-01234567",
+		"모모-123abcd",
+		"",
+	]) {
+		for (const tail of ["tab", "tab/", "tab//", "tab/child", ""]) {
+			const cwd = `${root}/${repo}/${tail}`;
+			for (const projects of [
+				["a/app/", "b/모모"],
+				["a/app", "b/app"],
+				["app", "x\\app-123abcd"],
+				["a/app", "a/app-123abcd", "b/app-123abcd"],
+			]) {
+				lookups.push({ cwd, projects });
+			}
+		}
+	}
+}
+compare("workspace_project", lookups, ({ cwd, projects }) => workspaceProjectOf(cwd, projects) ?? null);
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);
