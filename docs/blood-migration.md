@@ -392,3 +392,4 @@ channels. The parser returns the original exception message alongside a null res
 | Entry | Matches | Single-line check (ms) | Edit in disposable copy |
 | --- | ---: | ---: | --- |
 | color_parse | 777 | 32.50 | stop the uppercase hex range at E |
+| color_hex | 310 | 39.83 | reduce the channel ceiling to 254 |

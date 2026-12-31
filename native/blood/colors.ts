@@ -1,4 +1,4 @@
-import { hexToRgb } from "../../src/renderer/lib/theme-color";
+import { hexToRgb, rgbToHex } from "../../src/renderer/lib/theme-color";
 import type { Compare } from "./verify";
 
 function outcome<T>(compute: () => T) {
@@ -34,4 +34,10 @@ export function verifyColors(compare: Compare) {
 			return { r, g, b };
 		}),
 	);
+
+	const channels = Array.from({ length: 256 }, (_, i) => ({ r: i, g: 255 - i, b: (i * 97) % 256 }));
+	for (const r of [-10, 0, 0.49999999999999994, 0.5, 15.5, 127.5, 254.5, 255, 400]) {
+		for (const g of [0.49, 0.5, 1, 16.5, 99.9, 255.5]) channels.push({ r, g, b: 255 - r - g });
+	}
+	compare("color_hex", channels, ({ r, g, b }) => rgbToHex([r, g, b]));
 }
