@@ -1,5 +1,12 @@
 import { isCommentEvent, isReopen } from "../../src/renderer/components/bots/items/item-model";
-import { ITEM_EVENT_ACTORS, ITEM_EVENT_KINDS, ITEM_STATUSES } from "../../src/shared/bots";
+import {
+	ITEM_EVENT_ACTORS,
+	ITEM_EVENT_KINDS,
+	ITEM_EVIDENCE_SOURCES,
+	ITEM_EVIDENCE_STATUSES,
+	ITEM_STATUSES,
+	reviewPassed,
+} from "../../src/shared/bots";
 import { othersLast } from "../../src/shared/item-activity";
 import type { Compare } from "./verify";
 
@@ -23,4 +30,23 @@ export function verifyHistory(compare: Compare) {
 		}
 	}
 	compare("others_last", tails, tail => othersLast(tail.map(e => ({ ...e, at: "", kind: "commented" }))));
+
+	const records = ITEM_EVIDENCE_SOURCES.flatMap(source => ITEM_EVIDENCE_STATUSES.map(status => ({ source, status })));
+	const histories: (typeof records | undefined)[] = [undefined, []];
+	for (const a of records) {
+		histories.push([a]);
+		for (const b of records) {
+			histories.push([a, b]);
+			if (a.source === "review") for (const c of records) histories.push([a, b, c]);
+		}
+	}
+	const reviews = histories.flatMap(evidence =>
+		([true, undefined] as const).map(reviewPassed => ({ reviewPassed, evidence })),
+	);
+	compare("review_result", reviews, r =>
+		reviewPassed({
+			reviewPassed: r.reviewPassed,
+			evidence: r.evidence?.map((e, generation) => ({ ...e, report: "", command: "", generation })),
+		}),
+	);
 }
