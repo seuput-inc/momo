@@ -44,6 +44,7 @@ import {
 import { hasMeasuredWindows, primaryWindow, type UsageEntry } from "../../src/shared/usage-overview";
 import { compareVersions, isNewer, majorOf } from "../../src/shared/version";
 import { worktreeBranchPrefix } from "../../src/shared/worktree-branch";
+import { verifyAnswers } from "./answers";
 import { verifyColors } from "./colors";
 import { verifyContracts } from "./contracts";
 import { verifyFormats } from "./formats";
@@ -816,6 +817,7 @@ verifyPreview(compare);
 verifyReading(compare);
 verifyTerminal(compare);
 verifyTiming(compare);
+verifyAnswers(compare);
 verifyColors(compare);
 verifyContracts(compare);
 await verifyFormats(compare);

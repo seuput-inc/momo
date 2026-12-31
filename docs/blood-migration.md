@@ -780,3 +780,12 @@ At the start, 15 jobs were waiting for heavy checks and the internal SSD had
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 2,281 | 122 | 91,961 |
+
+## Milestone 26
+
+[Answer fixtures](../native/blood/answers.ts) represent the TypeScript answer
+union as picks and written text. They use synthetic questions only.
+
+| Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| Blood | answer_words · [answerWords](../src/renderer/components/bots/items/item-model.ts) | 56 | 35.61 | invert empty label check |

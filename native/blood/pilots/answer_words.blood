@@ -1,0 +1,26 @@
+namespace pilots.answer_words
+
+@derive(std.Json)
+pub struct Answer { picks: Vec<str>, text: str }
+
+pub fn words(a: Answer) -> str {
+    let parts = Vec.new<str>()
+    for pick in a.picks {
+        if !pick.is_empty() { parts.push(pick.clone()) }
+    }
+    let text = pilots.js_text.trim(a.text)
+    if !text.is_empty() { parts.push(text) }
+    std.text.join(parts, ", ")
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Answer, str>(words)?
+}
+
+test "only written text is trimmed" {
+    assert words(Answer { picks: [" A ", "B, C"], text: "  D " }) == " A , B, C, D"
+}
+
+test "empty parts add no separators" {
+    assert words(Answer { picks: [""], text: " " }) == ""
+}
