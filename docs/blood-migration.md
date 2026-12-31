@@ -574,3 +574,4 @@ Terminal examples never start a shell or run a command.
 | Blood | command_input · [commandInput](../src/shared/terminal-commands.ts) | 320 | 30.45 | strip LF instead of CR |
 | Blood | command_order · [commandsFor](../src/shared/terminal-commands.ts) | 325 | 33.38 | invert folder match |
 | Blood | command_rows · [parseTerminalCommands](../src/shared/terminal-commands.ts) | 104 | 58.45 | raise row limit to 201 |
+| Blood | reply_pref · [parseReplyLanguagePref and isReplyLanguagePref](../src/shared/reply-language.ts) | 170 | 29.01 | invert choice match |

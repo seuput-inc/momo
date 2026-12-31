@@ -1,0 +1,26 @@
+namespace pilots.reply_pref
+
+@derive(std.Json)
+struct Preference { valid: bool, parsed: str }
+
+fn parse(value: str) -> Preference {
+    for choice in ["auto", "off", "Korean", "English", "Japanese", "Chinese (Simplified)",
+        "Chinese (Traditional)", "Spanish", "French", "German", "Portuguese", "Vietnamese"] {
+        if value == choice { return Preference { valid: true, parsed: choice.clone() } }
+    }
+    Preference { valid: false, parsed: "auto" }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Preference>(parse)?
+}
+
+test "off survives parsing" {
+    let result = parse("off")
+    assert result.valid && result.parsed == "off"
+}
+
+test "invalid input falls back without being marked valid" {
+    let result = parse(" Korean")
+    assert !result.valid && result.parsed == "auto"
+}

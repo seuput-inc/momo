@@ -1,6 +1,7 @@
 import { githubConclusionPassed } from "../../src/shared/github-checks";
 import { machineCpuShare } from "../../src/shared/machine-resources";
 import { previewMemorySaverHours } from "../../src/shared/preview-memory-saver";
+import { isReplyLanguagePref, parseReplyLanguagePref, REPLY_LANGUAGE_CHOICES } from "../../src/shared/reply-language";
 import { shellKindOf, shellQuote } from "../../src/shared/shell-quote";
 import { commandInput, commandsFor, parseTerminalCommands } from "../../src/shared/terminal-commands";
 import type { Compare } from "./verify";
@@ -121,4 +122,15 @@ export function verifyContracts(compare: Compare) {
 			folder: folder ?? "",
 		})),
 	);
+
+	const prefs = new Set(["", "ko", "한국어", "English (US)", "auto\n"]);
+	for (const choice of ["auto", "off", ...REPLY_LANGUAGE_CHOICES]) {
+		for (const variant of [choice, choice.toUpperCase(), choice.toLowerCase(), " " + choice, choice + " "])
+			prefs.add(variant);
+		for (let i = 0; i < choice.length; i++) prefs.add(choice.slice(0, i) + choice.slice(i + 1));
+	}
+	compare("reply_pref", [...prefs], value => ({
+		valid: isReplyLanguagePref(value),
+		parsed: parseReplyLanguagePref(value),
+	}));
 }
