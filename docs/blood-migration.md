@@ -441,3 +441,4 @@ The pilots share one implementation of scale limits and contained picture bounds
 | Entry | Matches | Single-line check (ms) | Edit in disposable copy |
 | --- | ---: | ---: | --- |
 | view_bounds | 1,120 | 36.76 | lower the maximum scale to 7 |
+| view_pan | 1,620 | 42.04 | pass all motion to scrolling up to scale 1.25 |
