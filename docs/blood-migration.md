@@ -572,3 +572,4 @@ Terminal examples never start a shell or run a command.
 | Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | Blood | command_input · [commandInput](../src/shared/terminal-commands.ts) | 320 | 30.45 | strip LF instead of CR |
+| Blood | command_order · [commandsFor](../src/shared/terminal-commands.ts) | 325 | 33.38 | invert folder match |

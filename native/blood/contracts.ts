@@ -2,7 +2,7 @@ import { githubConclusionPassed } from "../../src/shared/github-checks";
 import { machineCpuShare } from "../../src/shared/machine-resources";
 import { previewMemorySaverHours } from "../../src/shared/preview-memory-saver";
 import { shellKindOf, shellQuote } from "../../src/shared/shell-quote";
-import { commandInput } from "../../src/shared/terminal-commands";
+import { commandInput, commandsFor } from "../../src/shared/terminal-commands";
 import type { Compare } from "./verify";
 
 export function verifyContracts(compare: Compare) {
@@ -81,4 +81,26 @@ export function verifyContracts(compare: Compare) {
 		}
 	}
 	compare("command_input", [...lines], commandInput);
+
+	const selections = [];
+	const folders = ["", "a", "A", "팀"];
+	for (const folder of [...folders, "missing"]) {
+		for (const first of folders)
+			for (const second of folders)
+				for (const third of folders) {
+					selections.push({ folder, scopes: [first, second, third] });
+				}
+		selections.push({ folder, scopes: [] });
+	}
+	compare("command_order", selections, ({ folder, scopes }) =>
+		commandsFor(
+			scopes.map((scope, index) => ({
+				id: String(index),
+				label: "item",
+				command: "text",
+				folder: scope || undefined,
+			})),
+			folder || undefined,
+		).map(item => Number(item.id)),
+	);
 }
