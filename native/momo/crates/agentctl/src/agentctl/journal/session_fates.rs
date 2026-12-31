@@ -8,7 +8,7 @@
 //! Seams: the clock. See `journal/mod.rs` for the deferred write that is a plain write here.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
@@ -143,12 +143,32 @@ pub fn parse_fate(value: &Value) -> Option<SessionFate> {
     })
 }
 
+/// Whether nothing that finds a session or its folder was lost in reading `row`. One with no ids was never found.
+fn whole(row: &Value) -> bool {
+    let Some(ids) = row["ids"].as_array() else {
+        return false;
+    };
+    let named = |id: &Value| id.as_str().is_some_and(|id| !id.is_empty());
+    ids.is_empty()
+        || ids.iter().all(named)
+            && row["cwd"].is_string()
+            && (row["path"].is_null() || row["path"].is_string())
+            && parse_fate(row).is_some()
+}
+
+/// Where a damaged `file` is kept as it was before the first save replaces it. While it is there no checkout is deleted,
+/// also after a relaunch (#1355).
+fn unread_file(file: &Path) -> PathBuf {
+    file.with_extension("unread.json")
+}
+
 pub struct SessionFates {
     file: Option<PathBuf>,
     now: Clock,
     /// Oldest first.
     fates: Vec<SessionFate>,
-    /// The file was there and could not be read: a session it named has no folder here.
+    /// The file or a row of it could not be read, now or before a save replaced it (`unread_file`): a session it named
+    /// may have no folder here.
     pub damaged: bool,
     pub changed: Option<Box<dyn Fn() + Send + Sync>>,
 }
@@ -163,12 +183,14 @@ impl SessionFates {
             .as_deref()
             .map(|file| read_array(file).iter().filter_map(parse_fate).collect())
             .unwrap_or_default();
-        let damaged = file
-            .as_deref()
-            .is_some_and(|file| match std::fs::read(file) {
-                Ok(bytes) => serde_json::from_slice::<Vec<Value>>(&bytes).is_err(),
-                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
-            });
+        let damaged = file.as_deref().is_some_and(|file| {
+            !matches!(unread_file(file).try_exists(), Ok(false))
+                || match std::fs::read(file) {
+                    Ok(bytes) => !serde_json::from_slice::<Vec<Value>>(&bytes)
+                        .is_ok_and(|rows| rows.iter().all(whole)),
+                    Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+                }
+        });
         SessionFates {
             damaged,
             file,
@@ -365,11 +387,32 @@ impl SessionFates {
             changed();
         }
         let Some(file) = &self.file else { return };
+        if self.damaged
+            && let Err(error) = keep_unread(file)
+        {
+            eprintln!("[session-fates] damaged file not kept, so nothing is saved: {error}");
+            return;
+        }
         let text = stringify(self.fates.iter().map(SessionFate::to_json).collect());
         if let Err(error) = write_text(file, &text, Some(0o600)) {
             eprintln!("[session-fates] not saved: {error}");
         }
     }
+}
+
+/// Copies a damaged `file` to `unread_file`, once. The copy must be on disk before the file is replaced.
+fn keep_unread(file: &Path) -> Result<(), String> {
+    let beside = unread_file(file);
+    if beside.try_exists().map_err(|error| error.to_string())? {
+        return Ok(());
+    }
+    let bytes = match std::fs::read(file) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        read => read.map_err(|error| error.to_string())?,
+    };
+    crate::disk::saves::SAVES
+        .commit(&beside, &bytes, 0o600)
+        .map_err(|error| error.message)
 }
 
 /// "on 2026-11-10 04:12 UTC by <who>", each part only when known.

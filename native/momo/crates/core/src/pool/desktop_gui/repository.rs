@@ -1468,6 +1468,9 @@ pub(super) async fn stored(ctx: &super::Ctx, events: &Events, cwd: &str, c: &Val
 mod tests {
     use super::*;
     use crate::pool::removing;
+    // These tests are not about who has a file open, and the real listing depends on every process of the Mac (#1355).
+    #[cfg(target_os = "macos")]
+    use momo_base::disk::open_files;
 
     // The desktop pool and the checkout request ledger live for the life of the process.
     pub(super) fn isolated(test: &str) -> bool {
@@ -2015,6 +2018,8 @@ mod tests {
                 sweep_in(ctx.clone(), Scope::detached(), cutoff),
             )
         };
+        #[cfg(target_os = "macos")]
+        let _files = open_files::show(&tree, &[open_files::Files::Unused]);
         let status = sh(&tree, &["status", "--porcelain"]);
         build();
         let recent = sweep(0).await.unwrap();
@@ -2649,6 +2654,8 @@ mod tests {
         let worker = retired();
         let path = disk::real(&*worker.tree).await.unwrap();
         let claim = Claim::take(&worker.ctx, &path, true).unwrap();
+        #[cfg(target_os = "macos")]
+        let _files = open_files::show(&path, &[open_files::Files::Unused]);
         let go = last_word(&claim, vec![worker.file.clone()], || false);
         assert!(go(), "before the hook");
         assert_eq!(worker.reopen().await, Err("worktree_removing"));
