@@ -1,4 +1,3 @@
-use crate::relock::Relock;
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -130,7 +129,7 @@ async fn keeps_in_root_aliases_but_never_follows_an_escaping_alias_even_after_re
 }
 
 #[tokio::test]
-async fn matches_only_the_first_eight_mib_and_replaces_a_character_cut_at_that_boundary() {
+async fn matches_whole_scalars_and_text_across_the_old_eight_mib_boundary() {
     let dir = Dir::new();
     let path = dir.0.join("large.jsonl");
     let mut file = File::create(&path).unwrap();
@@ -139,34 +138,36 @@ async fn matches_only_the_first_eight_mib_and_replaces_a_character_cut_at_that_b
     drop(file);
     let cache = Arc::new(ContentCache::default());
     assert_eq!(
-        hits(&cache, &dir.0, vec![name(&path)], "A�").await,
+        hits(&cache, &dir.0, vec![name(&path)], "A\u{20000}").await,
         json!([{ "path": path }])
     );
     assert_eq!(
         hits(&cache, &dir.0, vec![name(&path)], "tail").await,
-        json!([])
+        json!([{ "path": path }])
     );
-    assert_eq!(Text::read(&mut &b"ab"[..], 4).unwrap().raw, "ab\0\0");
 }
 
-#[test]
-fn sixty_four_mi_utf16_units_keep_recent_hits_not_just_recent_inserts() {
-    let raw = "\u{20000}".repeat(256 * 1024);
-    let text = Arc::new(Text::read(&mut raw.as_bytes(), raw.len() as u64).unwrap());
-    let stamp = Stamp {
-        mtime_ms: 0.0,
-        size: raw.len() as u64,
-    };
-    let mut entries = Entries::default();
-    for i in 0..64 {
-        entries.store(Path::new(&i.to_string()), stamp, &text, 0);
-    }
-    assert!(entries.get(Path::new("0"), stamp).is_some());
-    entries.store(Path::new("64"), stamp, &text, 0);
-    assert!(entries.get(Path::new("1"), stamp).is_none());
-    for i in [0, 2, 63, 64] {
-        assert!(entries.get(Path::new(&i.to_string()), stamp).is_some());
-    }
+#[tokio::test]
+async fn tokens_can_appear_in_different_fts_blocks() {
+    let dir = Dir::new();
+    let path = dir.0.join("blocks.jsonl");
+    fs::write(
+        &path,
+        format!(
+            "{{\"message\":\"처음 수정\"}}\n{}\n{{\"message\":\"verified-after-append\"}}\n",
+            " ".repeat(256 * 1024)
+        ),
+    )
+    .unwrap();
+    let cache = Arc::new(ContentCache::default());
+    let found = hits(
+        &cache,
+        &dir.0,
+        vec![name(&path)],
+        "처음 verified-after-append",
+    )
+    .await;
+    assert_eq!(found[0]["snippet"], "처음 수정");
 }
 
 fn rewrite_at_same_time(path: &Path, data: &str) {
@@ -211,29 +212,49 @@ async fn rereads_changed_stamps_and_forgets_only_the_invalidated_path() {
 }
 
 #[tokio::test]
-async fn invalidation_fences_a_read_that_finishes_after_a_same_stamp_rewrite() {
+async fn invalidation_survives_an_intervening_search_of_another_folder() {
     let dir = Dir::new();
-    let root = dir.0.canonicalize().unwrap();
-    let path = root.join("rewritten.jsonl");
     let cache = Arc::new(ContentCache::default());
-    for clear_all in [false, true] {
-        fs::write(&path, "old").unwrap();
-        let metadata = fs::metadata(&path).unwrap();
-        let stamp = Stamp::from(&metadata);
-        let generation = cache.entries.relock().generation;
-        let old = Arc::new(Text::read(&mut File::open(&path).unwrap(), stamp.size).unwrap());
-        rewrite_at_same_time(&path, "new");
-        assert!(stamp == Stamp::from(&fs::metadata(&path).unwrap()));
-        if clear_all {
-            cache.clear();
-        } else {
-            cache.invalidate(&path);
-        }
-        cache.entries.relock().store(&path, stamp, &old, generation);
-        assert_eq!(
-            hits(&cache, &root, vec![name(&path)], "new").await,
-            json!([{ "path": path }])
-        );
-        cache.clear();
+    let a = dir.0.join("a.jsonl");
+    let b = dir.0.join("b.jsonl");
+    fs::write(&a, "old").unwrap();
+    fs::write(&b, "old").unwrap();
+    assert_eq!(
+        hits(&cache, &dir.0, vec![name(&a)], "old").await[0]["path"],
+        name(&a)
+    );
+    rewrite_at_same_time(&a, "new");
+    cache.invalidate(&a);
+    assert_eq!(
+        hits(&cache, &dir.0, vec![name(&b)], "old").await[0]["path"],
+        name(&b)
+    );
+    assert_eq!(
+        hits(&cache, &dir.0, vec![name(&a)], "new").await[0]["path"],
+        name(&a)
+    );
+}
+
+#[tokio::test]
+async fn indexed_search_finds_cjk_after_eight_mib() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.jsonl");
+    let mut file = File::create(&path).unwrap();
+    file.write_all(&vec![b' '; 8 * 1024 * 1024]).unwrap();
+    writeln!(
+        file,
+        "\n{{\"message\":\"동기화 오류를 수정했습니다 修正済み\"}}"
+    )
+    .unwrap();
+    drop(file);
+    let query = Query::Text("기화 오류 修正".into());
+    for _ in 0..2 {
+        let cache = Arc::new(ContentCache::default());
+        cache.bind(Some(dir.path().to_owned()));
+        let hits = cache
+            .search(dir.path(), vec![path.to_str().unwrap().into()], &query)
+            .await;
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].snippet.as_ref().unwrap().get().contains("修正"));
     }
 }
