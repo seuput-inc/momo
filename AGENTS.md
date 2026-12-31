@@ -165,6 +165,8 @@ Keep `origin/dev` for integration and `main` for releases only. Neither is dispo
 
 ## Release
 
+Before preparing a release, the release owner checks all open PRs, including Dependabot, with `gh pr list --repo seuput-inc/momo --state open --limit 1000` and reviews GitHub security alerts with `gh api --paginate 'repos/seuput-inc/momo/dependabot/alerts?state=open'`. Record which PRs are included or deferred and why. Check each alert against the shipping targets and flag urgent fixes before merging. Report any access failure so it cannot be mistaken for a clean result.
+
 Cut the release from the selected integrated `dev` SHA. Fast-forward `main` to the resulting release commit. Its `package.json` change triggers `.github/workflows/release.yml`, the sole remote release gate. Target at most 10 minutes from push to publication. Run all three OS checks there by default. If qualifying green CI already exists, `prepare` may reuse it for that SHA or its single parent for a version/changelog-only change. Parent reuse also requires `readers` on the release SHA. Uncertain evidence runs all checks.
 
 Always build, check Tauri, package both apps, verify signing where required and run packaged smoke, Windows app tests and prior-release updates before publishing. The full Playwright suite runs separately. No AI attribution trailers in commits.

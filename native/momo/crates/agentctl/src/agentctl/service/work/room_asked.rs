@@ -70,15 +70,13 @@ impl AgentControl {
     ) -> R<Value> {
         let text = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or("");
         let bot = self.bot_named(text("id"))?;
-        Self::takes_messages(&bot, Some(device), Some(device_name))?;
+        Self::takes_messages(&bot)?;
         let (room, name) = (text("room"), text("roomName"));
         if room.is_empty() || text("mailId").is_empty() {
             return fail("roomAsk needs room and mailId.");
         }
         // Even an already acknowledged mail must present its own receipts.
-        let folders = self
-            .question_folder_lines(request, device, device_name)
-            .await?;
+        let folders = self.question_folder_lines(request, device).await?;
         {
             let mut across = self.across();
             if across
@@ -114,7 +112,7 @@ impl AgentControl {
                 }
             }
         } else {
-            let home = Self::message_home(&bot, Some(device), Some(device_name))?;
+            let home = Self::message_home(&bot)?;
             (home.to_owned(), None)
         };
         if self.host.port().is_closed() {
@@ -398,10 +396,7 @@ impl AgentControl {
                         || (saved.one_way && !live_route.is_null() && live_route == &saved.route))
             };
             let valid = if same_route() {
-                match self
-                    .question_folder_lines(&request, &saved.device, "the group's computer")
-                    .await
-                {
+                match self.question_folder_lines(&request, &saved.device).await {
                     Err(error)
                         if error.has_code(super::room_files::WAIT_FOR_ROSTER) && same_route() =>
                     {
@@ -567,9 +562,6 @@ impl AgentControl {
         };
         if known.stopped {
             return Ok(json!({"over":true,"state":"stopped"}));
-        }
-        if !super::rooms_shared::takes_from(&bot, device) {
-            return fail("This bot no longer takes requests from that computer.");
         }
         let mut result = if let Some(end) = &known.result {
             end.clone()

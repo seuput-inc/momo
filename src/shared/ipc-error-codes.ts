@@ -223,9 +223,9 @@ export const IPC_ERROR_CODES = [
 	"room_full",
 	"room_bot_unknown",
 	"room_bot_grouped",
-	// A post of a paired computer's owner to a bot that takes no messages from there; a group whose computer is away or
-	// runs a Momo that does not share its groups (core `agentctl/service/work/rooms_shared.rs`).
+	// Older paired hosts may still refuse messages. Keep their error code for the update prompt.
 	"room_bot_reach",
+	// A group whose computer is away or runs a Momo that does not share its groups.
 	"room_host_offline",
 	"room_host_old",
 ] as const;

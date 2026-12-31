@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -8,7 +9,17 @@ import {
 	WORKSPACES,
 	type WorkspaceName,
 } from "./gen-crate-notices";
-import { CRATE_TEXTS_HEADING } from "./generate-third-party-notices";
+import { CRATE_TEXTS_HEADING, licenseText } from "./generate-third-party-notices";
+
+it("collects bundled third-party notices alongside the package license", () => {
+	const dir = mkdtempSync(path.join(tmpdir(), "package-notices-"));
+	writeFileSync(path.join(dir, "LICENSE"), "Package license");
+	writeFileSync(path.join(dir, "THIRD_PARTY_NOTICES"), "Bundled code");
+	writeFileSync(path.join(dir, "third-party-notice.txt"), "Additional attribution");
+	writeFileSync(path.join(dir, "THIRD_PARTY_NOTICES_GENERATOR.js"), "Unrelated script");
+
+	expect(licenseText(dir)).toBe("Package license\n\nBundled code\n\nAdditional attribution");
+});
 
 // THIRD_PARTY_NOTICES.txt holds the five Rust crate lists the app no longer carries beside it: every crate in its own
 // binary's section, each license text once in section 8.

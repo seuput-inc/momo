@@ -122,8 +122,6 @@ fn access(bot: &BotRecord) -> String {
         bot.moving.is_some(),
         bot.auto_approve,
         &bot.chat_approval,
-        &bot.reach,
-        bot.all_paired,
         &bot.host_mcp,
         &bot.skill_projects,
     ))
@@ -149,13 +147,7 @@ impl Member {
             device: Some(device.to_owned()),
             offline: false,
             role: text("specialty").filter(|role| !role.is_empty()),
-            access: version((
-                &bot["paused"],
-                &bot["autoApprove"],
-                &bot["chatApproval"],
-                &bot["reach"],
-                &bot["allPaired"],
-            )),
+            access: version((&bot["paused"], &bot["autoApprove"], &bot["chatApproval"])),
         })
     }
 }
@@ -550,11 +542,11 @@ impl AgentControl {
     }
 
     /// The owner's change to a group of this computer (`BotsRequest` `roomCreate`, `roomUpdate`, `roomDelete`,
-    /// `roomPost`, `roomStop`, `roomSeen`); a new group's id. `from`: the paired device it comes from, by id and name.
+    /// `roomPost`, `roomStop`, `roomSeen`); a new group's id. `from`: the paired device id for upload and folder receipts.
     pub(super) async fn owner_room(
         &self,
         request: &Value,
-        from: Option<(&str, &str)>,
+        from: Option<&str>,
     ) -> R<Option<String>> {
         let text = |key: &str| {
             request
@@ -670,7 +662,7 @@ impl AgentControl {
                 };
                 self.room_stop(&id, text("bot").as_deref(), saved).await?;
             }
-            "roomRetry" => self.retry_room_start(request, from)?,
+            "roomRetry" => self.retry_room_start(request)?,
             other => return fail(format!("bots: no action {other}")),
         }
         self.bots_changed();
@@ -703,7 +695,7 @@ impl AgentControl {
             .ok_or_else(|| Fail::Tool("That member left the group.".into()))
     }
 
-    fn retry_room_start(&self, request: &Value, from: Option<(&str, &str)>) -> R<()> {
+    fn retry_room_start(&self, request: &Value) -> R<()> {
         let id = request["id"].as_str().unwrap_or("");
         let Some(room) = self.rooms().find(id).cloned() else {
             return refuse(GONE, "That group is gone.");
@@ -711,9 +703,6 @@ impl AgentControl {
         let Some(member) = self.retry_member(&room, request)? else {
             return Ok(());
         };
-        if let Some((device, name)) = from {
-            self.takes_all(std::slice::from_ref(&member), device, name)?;
-        }
         let at = iso(self.now().max(0.0) as u64);
         let mut asked = false;
         self.rooms().change(&room.id, |room| {
@@ -763,7 +752,7 @@ impl AgentControl {
         id: &str,
         message_id: Option<String>,
         request: &Value,
-        from: Option<(&str, &str)>,
+        from: Option<&str>,
     ) -> R<bool> {
         let text = owner_post(request)?;
         let Some(room_id) = self.rooms().find(id).map(|room| room.id.clone()) else {
@@ -804,11 +793,8 @@ impl AgentControl {
             }
             room.clone()
         };
-        // Before its files leave the uploads: a refused post can be sent again.
+        // Only the owner posts here. The peer identifies uploads and folder receipts.
         let asked = self.asked_members(&room, text);
-        if let Some((device, name)) = from {
-            self.takes_all(&asked, device, name)?;
-        }
         let member_files = if folders {
             Some(self.owner_post_folders(request, from, &asked).await?)
         } else {
@@ -833,9 +819,6 @@ impl AgentControl {
             member_files,
             ..RoomMessage::default()
         };
-        if let Some((device, name)) = from {
-            self.takes_all(&asked, device, name)?;
-        }
         self.room_ask(&room, message, asked)
     }
 

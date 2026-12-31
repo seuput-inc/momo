@@ -296,7 +296,7 @@ async fn group_tools_check_the_paired_bots_current_reach_even_with_a_stale_feed(
     }
     let make = json!({"action":"create","name":"Crew","members":["Sol","Uma"]});
     let denied = mini.room_error(&rex, make).await;
-    assert!(denied.contains("does not take messages"), "{denied}");
+    assert!(denied.contains("does not allow this operation"), "{denied}");
     assert!(mini.control.rooms().all().is_empty());
     mini.tool(&rex, json!({"action":"create","name":"Crew"}))
         .await;
@@ -502,18 +502,10 @@ async fn concurrent_paired_posts_with_one_id_reach_the_host_once() {
     for id in ["same", " same "] {
         let mut replay = post.clone();
         replay["messageId"] = json!(id);
-        assert_eq!(
-            mini.control
-                .room_asks_here(&replay, "Desk", "Desk")
-                .unwrap(),
-            0
-        );
+        assert_eq!(mini.control.room_asks_here(&replay).unwrap(), 0);
     }
     let next = json!({"action":"roomPost","id":mini.room,"text":"read","messageId":"new"});
-    assert_eq!(
-        mini.control.room_asks_here(&next, "Desk", "Desk").unwrap(),
-        1
-    );
+    assert_eq!(mini.control.room_asks_here(&next).unwrap(), 1);
     desk.on("Mini", next).await;
     mini.working(&["Rex"], 2).await;
     assert_eq!(mini.record().last_seq, 2);
@@ -702,7 +694,7 @@ async fn an_offline_owner_and_an_older_one_say_so_at_once() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_post_from_a_paired_computer_asks_only_bots_that_take_its_messages() {
+async fn the_owner_can_post_through_a_paired_computer_missing_from_the_bots_reach() {
     let mut pair = Pair::new().await;
     pair.mini.group(&["Rex", "Sol"]).await;
     pair.follow().await;
@@ -717,37 +709,58 @@ async fn a_post_from_a_paired_computer_asks_only_bots_that_take_its_messages() {
         json!({ "action": "roomPost", "id": pair.mini.room, "text": text, "messageId": text,
         "attachments": [{ "path": file }] })
     };
-    let (_, message) = pair.desk.refused_on("Mini", post("@all go")).await;
-    assert!(
-        message.contains("Rex does not take messages from Desk"),
-        "{message}"
-    );
-    assert!(pair.mini.record().messages.is_empty());
-    assert!(
-        std::path::Path::new(&file).exists(),
-        "the file can be sent again"
-    );
     let asks = |text: &str, messages: &str| {
         let post = json!({ "id": pair.mini.room, "text": text, "messageId": messages });
-        pair.mini.control.room_asks_here(&post, "Desk", "Desk")
+        pair.mini.control.room_asks_here(&post)
     };
-    assert!(asks("@Rex", "a").is_err());
+    assert_eq!(asks("@Rex", "a").unwrap(), 1);
     assert_eq!(asks("@Sol", "a").unwrap(), 1);
-    pair.desk.on("Mini", post("@Sol go")).await;
+    assert_eq!(asks("@all go", "@all go").unwrap(), 2);
+    pair.desk.on("Mini", post("@all go")).await;
+    assert_eq!(pair.mini.last().author, "owner");
+    assert_eq!(pair.mini.asked_last(), ["Rex", "Sol"]);
+    assert_eq!(pair.mini.last().attachments.len(), 1);
     assert_eq!(
-        asks("@Sol go", "@Sol go").unwrap(),
+        asks("@all go", "@all go").unwrap(),
         0,
         "it is posted already"
     );
-    // The owner of the group is not held to that on its own computer.
     pair.mini.post("@Rex go").await;
     assert_eq!(pair.mini.last().turns.len(), 1);
-    // One in the reach list is.
-    pair.mini
-        .control
-        .bots()
-        .change(&rex, |bot| bot.reach.push("Desk".into()));
-    assert_eq!(asks("@all", "b").unwrap(), 2);
+    assert_eq!(pair.mini.control.bot_named(&rex).unwrap().reach, ["Other"]);
+}
+
+#[tokio::test]
+async fn a_paired_room_tool_cannot_claim_to_be_the_owner() {
+    let mut pair = Pair::new().await;
+    pair.mini.group(&["Rex", "Uma"]).await;
+    let home = pair.desk.home("Uma").await;
+    pair.follow().await;
+    let (mini, desk) = (&pair.mini, &pair.desk);
+    let rex = &mini.ids["Rex"];
+    mini.control.bots().change(rex, |bot| {
+        bot.all_paired = Some(false);
+        bot.reach.clear();
+    });
+    let args = json!({
+        "action":"post", "room":mini.room, "text":"@Rex start",
+        "owner":true, "author":"owner", "fromOwner":true, "device":"Mini",
+    });
+    desk.tool(&home, args).await;
+    assert_eq!(mini.last().author, desk.ids["Uma"]);
+    mini.working(&["Rex"], 1).await;
+    assert!(mini.questions("Rex")[0].contains("Uma: @Rex start"));
+    assert_eq!(mini.charged("Desk"), [format!("post:{rex}")]);
+    assert!(mini.charged("Mini").is_empty());
+    // The owner's homeChat request and the agent's named message are distinct RPCs.
+    let open = json!({"action":"homeChat","id":rex});
+    let opened = desk.on("Mini", open).await;
+    let home = mini.control.bot_named(rex).unwrap().home.unwrap();
+    assert_eq!(opened["path"], home);
+    for from_bot in [false, true] {
+        let direct = mini.control.bot_home(rex, "Desk", None, from_bot).unwrap();
+        assert_eq!(direct["path"], home);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

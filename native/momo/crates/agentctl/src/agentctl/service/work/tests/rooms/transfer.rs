@@ -1867,7 +1867,7 @@ async fn cached_home_handle_is_inaccessible_while_reserved_or_sealed() {
 }
 
 #[tokio::test]
-async fn group_attachment_checks_require_the_live_owner_member_and_reach_without_posting() {
+async fn group_attachment_checks_require_live_membership_regardless_of_reach() {
     let pair = Pair::new().await;
     let (win, mac) = (&pair.win, &pair.mac);
     let cy = &mac.ids["Cy"];
@@ -1900,7 +1900,8 @@ async fn group_attachment_checks_require_the_live_owner_member_and_reach_without
         bot.all_paired = Some(false);
         bot.reach = vec!["other".into()];
     });
-    assert!(permission("from").await.is_err());
+    assert_eq!(permission("from").await.unwrap()["ready"], true);
+    assert!(permission("other").await.is_err());
     assert!(mac.control.across().asked.is_empty());
     win.update(json!({"bots":[win.ids["Ada"],win.ids["Bo"]]}))
         .await;
@@ -2026,7 +2027,7 @@ async fn group_folder_one_way_requires_a_live_question_and_its_own_receipt() {
 
 #[tokio::test]
 async fn group_folder_final_ask_waits_before_acceptance_or_recovers_the_receipt() {
-    for (cut, revoked) in [
+    for (cut, paused) in [
         ("ask-roster", false),
         ("ask-roster", true),
         ("ask-reply", false),
@@ -2054,18 +2055,18 @@ async fn group_folder_final_ask_waits_before_acceptance_or_recovers_the_receipt(
             assert!(waiting.open() && !waiting.awaiting_receipt && !waiting.delivered);
             assert!(!mac.kept(&mail));
             assert!(mac.control.across().asked.is_empty());
-            if revoked {
-                mac.control.bots().change(cy, |bot| {
-                    bot.all_paired = Some(false);
-                    bot.reach = vec!["other".into()];
-                });
-            }
+            // Changing the old device list cannot interrupt delivery. Pausing the recipient still can.
+            mac.control.bots().change(cy, |bot| {
+                bot.all_paired = Some(false);
+                bot.reach = vec!["other".into()];
+                bot.paused = paused;
+            });
             mac.follows("to", "from", win).await;
             drop(gate);
             win.control.settle_rooms().await;
         }
-        if revoked {
-            win.until("permission changed", |team| !team.turn_of(2).open())
+        if paused {
+            win.until("recipient paused", |team| !team.turn_of(2).open())
                 .await;
             assert_eq!(win.turn_of(2).state, "failed");
             assert_eq!(win.asked_there("roomAsk").len(), 1);
@@ -2376,6 +2377,10 @@ async fn owner_group_folder_checks_the_host_receipt_before_posting_or_forwarding
     std::fs::create_dir(&source).unwrap();
     std::fs::write(source.join("intro.txt"), b"test").unwrap();
     std::fs::write(source.join(".env"), b"excluded").unwrap();
+    win.control.bots().change(&win.ids["Bo"], |bot| {
+        bot.all_paired = Some(false);
+        bot.reach.clear();
+    });
     let mut draft = json!({"action":"roomFolderPlan","id":win.room,"device":"from","messageId":"owner-mac","text":"@Bo instructions"});
     let confirmed = mac.control.bots_command(draft.clone()).await.unwrap();
     assert_eq!(confirmed["remote"], true);

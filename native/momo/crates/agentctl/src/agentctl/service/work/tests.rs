@@ -3719,7 +3719,7 @@ async fn a_session_an_item_opened_is_linked_and_names_its_file_once_it_has_one()
 }
 
 #[tokio::test]
-async fn a_bot_by_name_is_its_home_chat_and_another_computer_reaches_it_unless_restricted() {
+async fn a_bot_by_name_is_its_home_chat_even_when_the_paired_sender_is_not_listed() {
     let root = Scratch::new();
     let (control, _, _) = ada(&root, Mails::default(), |_, _| None).await;
     let tabs = control.host.state().tabs.clone();
@@ -3744,12 +3744,11 @@ async fn a_bot_by_name_is_its_home_chat_and_another_computer_reaches_it_unless_r
         )
         .await
         .unwrap();
-    let refused = control
-        .bot_home("Ada", "dev1", Some("MacBook"), true)
-        .unwrap_err();
     assert_eq!(
-        refused.message(),
-        "This bot does not take messages from MacBook"
+        control
+            .bot_home("Ada", "dev1", Some("MacBook"), true)
+            .unwrap()["path"],
+        "/s/bot.jsonl"
     );
     control
         .bots_command(json!({ "action": "update", "id": control.bot_named("Ada").unwrap().id, "reach": ["dev1"] }))
@@ -4001,90 +4000,74 @@ async fn a_reply_to_a_bot_of_a_paired_computer_by_its_bare_name_reaches_that_com
 }
 
 #[tokio::test]
-async fn a_failed_legacy_peer_write_neither_consumes_the_notice_nor_grants_access() {
+async fn a_failed_legacy_grant_leaves_access_unchanged_and_messaging_available() {
     let root = Scratch::new();
-    let (host, _) = started_with(&root, json!([{"id":"ada","name":"Ada","folder":root.0}]));
-    let file = root.0.join("bots.json");
-    std::fs::remove_file(&file).unwrap();
-    std::fs::create_dir(&file).unwrap();
-    let send = || {
-        host.bot_home("Ada", "peer", Some("Mini"), true)
-            .unwrap_err()
-    };
-    assert!(!send().message().contains("owner can allow"));
-    assert!(host.bot_named("Ada").unwrap().legacy_peer_request.is_none());
-    std::fs::remove_dir(&file).unwrap();
-    assert!(send().message().contains("owner can allow"));
-    std::fs::remove_file(&file).unwrap();
-    std::fs::create_dir(&file).unwrap();
+    let (host, _) = started_with(
+        &root,
+        json!([{"id":"ada","name":"Ada","folder":root.0,"home":"/s/ada.jsonl"}]),
+    );
+    let registry = root.0.join("bots.json");
+    std::fs::remove_file(&registry).unwrap();
+    std::fs::create_dir(&registry).unwrap();
     assert!(
         host.bots_command(json!({"action":"allowLegacyPeers","ids":["ada"]}))
             .await
             .is_err()
     );
-    let bot = host.bot_named("Ada").unwrap();
-    assert!(bot.undecided_reach());
-    assert_eq!(bot.legacy_peer_request.as_deref(), Some("Mini"));
+    assert!(host.bot_named("ada").unwrap().undecided_reach());
+    assert_eq!(
+        host.bot_home("Ada", "peer", None, true).unwrap()["path"],
+        "/s/ada.jsonl"
+    );
 }
 
 #[tokio::test]
-async fn legacy_peer_request_is_private_and_recorded_once_across_concurrent_sends_and_restart() {
+async fn paired_messages_ignore_legacy_reach_without_rewriting_the_bot() {
+    for fields in [
+        json!({"reach":[],"allPaired":false}),
+        json!({"reach":["other"]}),
+        json!({"reach":[],"legacyPeerRequest":"Old laptop"}),
+        json!({}),
+    ] {
+        let root = Scratch::new();
+        let mut row = json!({"id":"ada","name":"Ada","folder":root.0,"home":"/s/ada.jsonl"});
+        row.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let (host, _) = started_with(&root, json!([row]));
+        let registry = root.0.join("bots.json");
+        let before = std::fs::read(&registry).unwrap();
+        for from_bot in [true, false] {
+            let home = host
+                .bot_home("aDa", "peer", Some("Mini"), from_bot)
+                .unwrap();
+            assert_eq!(home["path"], "/s/ada.jsonl");
+        }
+        assert!(host.bot_home("Ada", "", Some("Mini"), true).is_err());
+        assert_eq!(std::fs::read(&registry).unwrap(), before);
+        assert!(
+            host.bots_state()["bots"][0]
+                .get("legacyPeerRequest")
+                .is_none()
+        );
+    }
+}
+
+#[tokio::test]
+async fn paired_messages_keep_pause_and_legacy_access_settings_independent() {
     let root = Scratch::new();
-    let row = json!({"id":"ada","name":"Ada","folder":root.0,"home":"/s/ada.jsonl"});
-    let (host, asked) = started_with(&root, json!([row]));
-    host.items_legacy_audience(true, false);
-    let shared = host.bots_share();
-    assert_eq!(
-        host.bot_home("Ada", "peer", Some("Mini"), false)
-            .unwrap_err()
-            .message(),
-        "This bot does not take messages from Mini"
+    let (host, _) = started_with(
+        &root,
+        json!([
+            {"id":"a","name":"Ada","folder":root.0,"home":"/s/a.jsonl"},
+            {"id":"b","name":"Paused","folder":root.0,"paused":true},
+        ]),
     );
-    let (_, denied) = run(
-        &host,
-        "momo_bot",
-        json!({"action":"set","bot":"Ada","reach":[]}),
-    )
-    .await;
-    assert!(denied);
-    let start = std::sync::Barrier::new(2);
-    let runtime = tokio::runtime::Handle::current();
-    let send = |label: &str| {
-        let _entered = runtime.enter();
-        start.wait();
-        host.bot_home("aDa", label, Some(label), true)
+    assert!(
+        host.bot_home("Paused", "peer", None, true)
             .unwrap_err()
             .message()
-            .contains("owner can allow")
-    };
-    let (mini, laptop) = std::thread::scope(|scope| {
-        let mini = scope.spawn(|| send("Mini"));
-        let laptop = send("Laptop");
-        (mini.join().unwrap(), laptop)
-    });
-    assert_ne!(mini, laptop);
-    let first = if mini { "Mini" } else { "Laptop" };
-    assert_eq!(host.bots_state()["bots"][0]["legacyPeerRequest"], first);
-    assert_eq!(host.bots_share(), shared);
-    run(&host, "momo_bot", json!({"action":"list"})).await;
-    let notices = asked
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(kind, args)| {
-            kind == "botsChanged" && args["state"]["bots"][0]["legacyPeerRequest"] == first
-        })
-        .count();
-    assert_eq!(notices, 1);
-    drop(host);
-
-    let (host, _) = started_with(&root, Value::Null);
-    assert_eq!(host.bots_state()["bots"][0]["legacyPeerRequest"], first);
-    assert_eq!(
-        host.bot_home("Ada", "peer", Some("Mini"), true)
-            .unwrap_err()
-            .message(),
-        "This bot does not take messages from Mini"
+            .contains("paused")
     );
     let (_, denied) = run(
         &host,
@@ -4094,90 +4077,27 @@ async fn legacy_peer_request_is_private_and_recorded_once_across_concurrent_send
     .await;
     assert!(denied);
     for request in [
-        json!({"action":"update","id":"ada","reach":[],"pairedWeb":true}),
-        json!({"action":"allowLegacyPeers","ids":["ada"],"allow":"false"}),
-        json!({"action":"allowLegacyPeers","ids":["ada"],"allow":null}),
+        json!({"action":"update","id":"a","reach":[],"pairedWeb":true}),
+        json!({"action":"allowLegacyPeers","ids":["a"],"allow":"false"}),
+        json!({"action":"allowLegacyPeers","ids":["a"],"allow":null}),
+        json!({"action":"allowLegacyPeers","ids":["a","b"]}),
     ] {
         assert!(host.bots_command(request).await.is_err());
     }
-    assert_eq!(host.bots_state()["bots"][0]["legacyPeerRequest"], first);
-    host.bots_command(json!({"action":"allowLegacyPeers","ids":["ada"],"allow":false}))
+    host.bots_command(json!({"action":"allowLegacyPeers","ids":["a"],"allow":false}))
         .await
         .unwrap();
     drop(host);
     let (host, _) = started_with(&root, Value::Null);
+    assert_eq!(host.bot_named("a").unwrap().all_paired, Some(false));
     assert!(
-        host.bots_command(json!({"action":"allowLegacyPeers","ids":["ada"]}))
+        host.bots_command(json!({"action":"allowLegacyPeers","ids":["a"]}))
             .await
             .is_err()
     );
-    assert!(host.bot_home("Ada", "peer", Some("Mini"), true).is_err());
-    let bot = host.bot_named("Ada").unwrap();
-    assert_eq!(bot.all_paired, Some(false));
-    assert!(bot.legacy_peer_request.is_none());
-}
-
-#[tokio::test]
-async fn legacy_peer_request_skips_paused_and_listed_bots_and_obeys_the_owners_current_choice() {
-    let root = Scratch::new();
-    let (host, _) = started_with(
-        &root,
-        json!([
-            {"id":"a","name":"Allowed","folder":root.0,"home":"/s/a.jsonl"},
-            {"id":"b","name":"Paused","folder":root.0,"paused":true},
-            {"id":"c","name":"Listed","folder":root.0,"reach":["other"]},
-            {"id":"d","name":"Restricted","folder":root.0},
-        ]),
-    );
-    for name in ["Paused", "Listed"] {
-        let e = host.bot_home(name, "peer", Some("Mini"), true).unwrap_err();
-        assert!(!e.message().contains("owner can allow"));
-        assert!(host.bot_named(name).unwrap().legacy_peer_request.is_none());
-    }
-    assert!(
-        host.bots_command(json!({"action":"allowLegacyPeers","ids":["a","b"]}))
-            .await
-            .is_err()
-    );
-    assert!(
-        host.bot_home("Allowed", "peer", Some("Mini"), true)
-            .unwrap_err()
-            .message()
-            .contains("owner can allow")
-    );
-    host.bots_command(json!({"action":"allowLegacyPeers","ids":["a"]}))
-        .await
-        .unwrap();
     assert_eq!(
-        host.bot_home("allowed", "peer", Some("Mini"), true)
-            .unwrap(),
-        json!({"path":"/s/a.jsonl","name":"Allowed"})
-    );
-    assert!(host.bot_named("a").unwrap().legacy_peer_request.is_none());
-    assert!(
-        host.bots_command(json!({"action":"allowLegacyPeers","ids":["a"],"allow":false}))
-            .await
-            .is_err()
-    );
-
-    assert!(
-        host.bot_home("Restricted", "peer", Some("Mini"), true)
-            .is_err()
-    );
-    host.bots_command(json!({"action":"update","id":"d","reach":["other"]}))
-        .await
-        .unwrap();
-    assert!(
-        host.bots_command(json!({"action":"allowLegacyPeers","ids":["d"]}))
-            .await
-            .is_err()
-    );
-    assert!(host.bot_named("d").unwrap().legacy_peer_request.is_none());
-    assert_eq!(
-        host.bot_home("Restricted", "peer", Some("Mini"), true)
-            .unwrap_err()
-            .message(),
-        "This bot does not take messages from Mini"
+        host.bot_home("Ada", "peer", None, true).unwrap()["path"],
+        "/s/a.jsonl"
     );
 }
 

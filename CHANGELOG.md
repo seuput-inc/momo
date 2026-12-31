@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.18.73] - 2027-01-01
+
+이제 페어링한 모든 기기와 그 기기의 봇이 별도 승인 없이 서로 메시지를 주고받을 수 있습니다.
+
+- **봇과 그룹 대화** — 다른 기기에 있는 봇에게 직접 메시지를 보내거나 그룹 대화에 글을 올릴 수 있습니다. 이전 버전의 설정을 그대로 읽고, 봇 일시 정지와 파일 접근, 그룹 초대 및 이전 권한은 유지합니다.
+- **의존성과 라이선스** — Three.js, Mermaid, 메모리 검색에 쓰는 토크나이저와 Rust 라이브러리를 업데이트했습니다. Mermaid 13에 포함된 제3자 라이선스 고지를 보완했습니다.
+- **배포 준비** — Rust 도구 설치 작업을 업데이트하고, 배포 전에 열린 풀 리퀘스트와 보안 알림을 확인해 반영하거나 보류한 이유를 기록하도록 했습니다.
+
+<!-- en -->
+
+All paired devices and their bots can now exchange messages without separate approval.
+
+- **Bots and group chats** — You can message bots directly and post to groups on another paired device. Momo reads settings from earlier versions and preserves bot pauses and permissions for files, group invitations and transfers.
+- **Dependencies and licenses** — We updated Three.js, Mermaid, the tokenizer used for memory search and several Rust libraries. The third-party notices now cover the libraries bundled with Mermaid 13.
+- **Release preparation** — We updated the action that installs the Rust toolchain. Before each release, we now review open pull requests and security alerts and record what we included or deferred and why.
+
 ## [0.18.72] - 2026-12-31
 
 저장된 대화 본문을 검색하고 이전에 비슷한 문제를 어떻게 해결했는지 찾을 수 있습니다.
