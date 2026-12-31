@@ -907,3 +907,12 @@ At the start, 17 jobs were waiting for heavy checks and the internal SSD had
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 1,917 | 147 | 107,351 |
+
+## Milestone 31
+
+[Tab fixtures](../native/blood/tabs.ts) use synthetic page and session records.
+ID cases include every ASCII byte, device separators and multibyte text.
+
+| Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| Blood | page_id · [pageTabId](../src/renderer/lib/page-tab-memory.ts) | 270 | 66.16 | change punctuation exemption |

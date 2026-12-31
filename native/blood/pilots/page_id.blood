@@ -1,0 +1,34 @@
+namespace pilots.page_id
+
+@derive(std.Json)
+struct Page { kind: str, key: str }
+
+fn plain(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+        b == 33 || (b >= 39 && b <= 42) || b == 45 || b == 46 || b == 95 || b == 126
+}
+
+fn encode(p: Page) -> str {
+    let out = "${p.kind}:"
+    let digits = "0123456789ABCDEF"
+    for i in 0..p.key.len() {
+        let b = p.key.byte(i)
+        if plain(b) { out.push(p.key[i..i + 1]); continue }
+        let high = b.to_u64() / 16
+        let low = b.to_u64() % 16
+        out.push("%${digits[high..high + 1]}${digits[low..low + 1]}")
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Page, str>(encode)?
+}
+
+test "encode device separator and UTF-8 bytes" {
+    assert encode(Page { kind: "room", key: "d\0가" }) == "room:d%00%EA%B0%80"
+}
+
+test "preserve URI component punctuation" {
+    assert encode(Page { kind: "bot", key: "!~*'():" }) == "bot:!~*'()%3A"
+}

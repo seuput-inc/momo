@@ -63,6 +63,7 @@ import { verifyPreview } from "./preview";
 import { verifyReading } from "./reading";
 import { verifyRooms } from "./rooms";
 import { sequenceCases } from "./sequence";
+import { verifyTabs } from "./tabs";
 import { verifyTerminal } from "./terminal";
 import { verifyTiming } from "./timing";
 
@@ -822,6 +823,7 @@ verifyPictures(compare);
 verifyPreview(compare);
 verifyReading(compare);
 verifyRooms(compare);
+verifyTabs(compare);
 verifyTerminal(compare);
 verifyTiming(compare);
 verifyAnswers(compare);
