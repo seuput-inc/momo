@@ -1,0 +1,33 @@
+namespace pilots.context_view
+
+@derive(Copy, std.Json)
+struct Sample { capacity: f64, tokens: f64, limit: f64, used: Option<f64> }
+
+@derive(Copy, std.Json)
+pub struct View {
+    capacityKnown: bool, contextWindow: f64, percent: f64, remainingTokens: f64, usedTokens: f64,
+}
+
+fn view(input: Sample) -> View {
+    let capacity = if input.limit == 0.0 { input.capacity } else { input.limit }
+    let used = input.used ?? input.tokens
+    View {
+        capacityKnown: capacity > 0.0, contextWindow: capacity, usedTokens: used,
+        percent: if capacity > 0.0 { (used / capacity * 100.0).min(100.0) } else { 0.0 },
+        remainingTokens: if capacity > 0.0 { (capacity - used).max(0.0) } else { 0.0 },
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Sample, View>(view)?
+}
+
+test "zero usage overrides the estimate while a zero limit does not" {
+    let result = view(Sample { capacity: 100.0, tokens: 90.0, limit: 0.0, used: .Some(0.0) })
+    assert result.remainingTokens == 100.0 && result.usedTokens == 0.0
+}
+
+test "retain raw usage above capacity" {
+    let result = view(Sample { capacity: 0.0, tokens: 12.0, limit: 10.0, used: .None })
+    assert result.percent == 100.0 && result.usedTokens == 12.0 && result.remainingTokens == 0.0
+}

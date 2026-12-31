@@ -676,3 +676,12 @@ At the start, 11 jobs were waiting for heavy checks and the internal SSD had
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 5,303 | 102 | 73,936 |
+
+## Milestone 22
+
+[Meter fixtures](../native/blood/meter.ts) compare synthetic token readings and
+costs with the renderer. They never read a session or contact a provider.
+
+| Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| Blood | context_view · [contextUsageView](../src/renderer/lib/context-usage.ts) | 665 | 52.04 | cap percent at 99 |
