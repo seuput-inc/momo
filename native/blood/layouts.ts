@@ -2,6 +2,7 @@ import {
 	findSplitLeaf,
 	isSplitLeaf,
 	leafKey,
+	mapSplitTabs,
 	type SplitLayout,
 	type SplitLeaf,
 	type SplitNode,
@@ -91,5 +92,34 @@ export function verifyLayouts(compare: Compare) {
 			ratio: ratios[Math.floor(i / paths.length) % ratios.length],
 		})),
 		({ path, ratio }, i) => pack(updateSplitRatio(trees[i], path, ratio)),
+	);
+
+	compare(
+		"split_tabs",
+		trees.map((node, i) => {
+			const mapping: Record<string, string> = {};
+			splitTabIds(node).forEach((id, j) => {
+				switch (i % 5) {
+					case 0:
+						break;
+					case 1:
+						mapping[id] = id;
+						break;
+					case 2:
+						if (j === 0) mapping[id] = "남음";
+						break;
+					case 3:
+						if (j % 2 === 1) mapping[id] = "new/" + id;
+						break;
+					default:
+						mapping[id] = "새-" + j;
+				}
+			});
+			return { node: pack(node), mapping };
+		}),
+		({ mapping }, i) => {
+			const result = mapSplitTabs(trees[i], id => mapping[id] ?? null);
+			return result && pack(result);
+		},
 	);
 }

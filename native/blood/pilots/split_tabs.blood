@@ -1,0 +1,51 @@
+namespace pilots.split_tabs
+
+@derive(std.Json)
+struct Input { node: pilots.split_inventory.Node, mapping: Map<str, str> }
+
+// A branch survives only while both children do.
+pub fn collapse(node: pilots.split_inventory.Node,
+        move first: Option<pilots.split_inventory.Node>,
+        move second: Option<pilots.split_inventory.Node>) -> Option<pilots.split_inventory.Node> {
+    match (move first, move second) {
+        (.Some(a), .Some(b)) => .Some(pilots.split_inventory.Node {
+            axis: node.axis.clone(), ratio: node.ratio, children: [move a, move b],
+        }),
+        (.Some(a), .None) => .Some(move a),
+        (.None, other) => move other,
+    }
+}
+
+pub fn remap(node: pilots.split_inventory.Node, mapping: Map<str, str>) -> Option<pilots.split_inventory.Node> {
+    if node.pane is .Some(leaf) {
+        let .Some(tab) = mapping.lookup(leaf.tab) else { return .None }
+        let renamed = pilots.split_placement.Leaf { tab: tab.clone(), view: leaf.view.clone() }
+        return .Some(pilots.split_inventory.Node { pane: .Some(move renamed) })
+    }
+    collapse(node, remap(node.children[0], mapping), remap(node.children[1], mapping))
+}
+
+fn resolve(input: Input) -> Option<pilots.split_inventory.Node> {
+    remap(input.node, input.mapping)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Option<pilots.split_inventory.Node>>(resolve)?
+}
+
+test "drop a side and preserve the other pane's view" {
+    let node = pilots.split_inventory.Node { axis: "columns", ratio: 0.4, children: [
+        pilots.split_inventory.Node { pane: .Some(pilots.split_placement.Leaf { tab: "a" }) },
+        pilots.split_inventory.Node { pane: .Some(pilots.split_placement.Leaf { tab: "b", view: .Some("files") }) },
+    ] }
+    let mapping = Map.new<str, str>()
+    mapping.insert("b", "c")
+    let result = remap(node, mapping) ?? pilots.split_inventory.Node {}
+    let leaf = result.pane ?? pilots.split_placement.Leaf { tab: "" }
+    assert leaf.tab == "c" && leaf.view == .Some("files")
+}
+
+test "nothing survives an empty mapping" {
+    let node = pilots.split_inventory.Node { pane: .Some(pilots.split_placement.Leaf { tab: "a" }) }
+    assert remap(node, Map.new<str, str>()) is .None
+}
