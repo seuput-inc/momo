@@ -198,3 +198,21 @@ The E2E planner reads only the list reporter fields needed for planning. For
 positive shard counts the verifier compares the exact ordered selector lists,
 mapping missing file and invalid title errors to null on both sides. It does
 not compare the wording of those two exceptions.
+
+## Fifth milestone
+
+These pilots take synthetic values only. They never close tabs, create refs,
+inspect a checkout or read a transcript. The existing TypeScript functions
+remain the reference and the application keeps using them.
+
+| Order and source | Comparison | Boundary to preserve |
+| --- | --- | --- |
+| 1. [closeScopeKeys](../src/shared/split-layout.ts) | Ordered keys selected around a pane | Use the first matching anchor. Exclude all copies for “others”. |
+| 2. [formatChatDuration](../src/shared/chat/duration.ts) | Localized elapsed time | Floor nonnegative seconds, preserve custom units and unbounded hour counts within safe integers. JSON null represents nonfinite seconds. |
+| 3. [reasoningHeadline](../src/shared/chat/reasoning-headline.ts) | Heading kind and optional duration | Use numeric milliseconds or omitted times. Leave date string parsing to the host. |
+| 4. [worktreeBranchPrefix](../src/shared/worktree-branch.ts) | Trimmed string or null | Test segment rules and the 40-character limit on strings only. |
+| 5. [workspaceProjectOf](../src/shared/sidebar-rows.ts) | Project label from synthetic path strings | Prefer a unique exact basename, then a unique match with a seven-digit lowercase hex suffix. |
+
+| Entry | Matches | Single-line check (ms) | Edit in disposable copy |
+| --- | ---: | ---: | --- |
+| close_scope | 249 | 40.32 | invert left-side selection |

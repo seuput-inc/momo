@@ -15,7 +15,7 @@ import { fillText } from "../../src/shared/fill-text";
 import { isConflictStatus, stagedState } from "../../src/shared/git-status";
 import { changelogSummary } from "../../src/shared/release-summary";
 import { holdPlaces, orderByManual } from "../../src/shared/sidebar-rows";
-import { PANE_VIEWS, type SplitLeaf, splitForPlacement } from "../../src/shared/split-layout";
+import { closeScopeKeys, PANE_VIEWS, type SplitLeaf, splitForPlacement } from "../../src/shared/split-layout";
 import { compareVersions, isNewer, majorOf } from "../../src/shared/version";
 import { sequenceCases } from "./sequence";
 
@@ -351,6 +351,15 @@ compare("e2e_plan", manifests, ({ suites, total, measured }) => {
 		return null;
 	}
 });
+
+const scopes = [];
+for (const scope of ["left", "right", "others"] as const) {
+	for (let size = 0; size <= 12; size++) {
+		const order = Array.from({ length: size }, (_, i) => names[i % names.length]);
+		for (const key of new Set(["absent", ...order])) scopes.push({ order, key, scope });
+	}
+}
+compare("close_scope", scopes, ({ order, key, scope }) => closeScopeKeys(order, key, scope));
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);
