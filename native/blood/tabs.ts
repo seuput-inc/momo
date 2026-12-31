@@ -1,6 +1,10 @@
 import { pageTabId } from "../../src/renderer/lib/page-tab-memory";
 import { activeAccounts } from "../../src/renderer/lib/tab-accounts";
 import { opensOffStrip, restoredOnStrip, type TabSnapshotEntry } from "../../src/renderer/lib/tab-snapshot";
+import { sessionPathOptionsForDevice } from "../../src/renderer/stores/remote";
+import { tabSessionKeys } from "../../src/renderer/stores/tabs";
+import { isNativeSessionId } from "../../src/shared/native-session";
+import { normalizeSessionPathKey } from "../../src/shared/session-path-match";
 import type { Compare } from "./verify";
 
 export function verifyTabs(compare: Compare) {
@@ -51,4 +55,24 @@ export function verifyTabs(compare: Compare) {
 		}
 	}
 	compare("tab_accounts", series, activeAccounts);
+
+	const identities = [];
+	for (const device of [undefined, "east", "west"])
+		for (const sessionPath of [undefined, "", "/s/a.jsonl", "C:\\S\\B.jsonl", "/가/🚀.jsonl"])
+			for (const pendingSessionPath of [undefined, "", "/s/p.jsonl"])
+				for (const sessionId of [undefined, "", "x", "native:123", "tab:old", "a.jsonl", "가"]) {
+					const options = sessionPathOptionsForDevice(device);
+					const path = (value?: string) =>
+						value === undefined ? undefined : normalizeSessionPathKey(value, options);
+					identities.push({
+						device,
+						sessionId,
+						current: path(sessionPath),
+						pending: path(pendingSessionPath),
+						fallback: sessionId && isNativeSessionId(sessionId) ? path(sessionId) : undefined,
+						sessionPath,
+						pendingSessionPath,
+					});
+				}
+	compare("session_keys", identities, tabSessionKeys);
 }
