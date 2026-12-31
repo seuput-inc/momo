@@ -45,6 +45,7 @@ import { hasMeasuredWindows, primaryWindow, type UsageEntry } from "../../src/sh
 import { compareVersions, isNewer, majorOf } from "../../src/shared/version";
 import { worktreeBranchPrefix } from "../../src/shared/worktree-branch";
 import { verifyColors } from "./colors";
+import { verifyContracts } from "./contracts";
 import { verifyFormats } from "./formats";
 import { verifyGraph } from "./graph";
 import { verifyInput } from "./input";
@@ -802,6 +803,7 @@ verifyInput(compare);
 verifyPictures(compare);
 verifyReading(compare);
 verifyColors(compare);
+verifyContracts(compare);
 await verifyFormats(compare);
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);

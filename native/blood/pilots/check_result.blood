@@ -1,0 +1,19 @@
+namespace pilots.check_result
+
+fn passed(raw: str) -> bool {
+    // Unicode lowercase also maps the Kelvin sign to k in "skipped".
+    let key = std.text.ascii_lower_str(raw.replace("K", "k"))
+    key == "success" || key == "neutral" || key == "skipped"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, bool>(passed)?
+}
+
+test "accept both API casings" {
+    assert passed("SUCCESS") && passed("neutral") && passed("sKipped")
+}
+
+test "unknown and padded conclusions fail" {
+    assert !passed("cancelled") && !passed("success ") && !passed("")
+}

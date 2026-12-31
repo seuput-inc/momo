@@ -538,3 +538,12 @@ pilot therefore used Blood. The next Rust utility moves to milestone 17.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 12,245 | 77 | 56,167 |
+
+## Milestone 17
+
+[Contract fixtures](../native/blood/contracts.ts) use synthetic inputs only. Shell
+cases compare strings without executing commands.
+
+| Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| Blood | check_result · [githubConclusionPassed](../src/shared/github-checks.ts) | 398 | 40.01 | accept ok instead of success |
