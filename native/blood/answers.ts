@@ -4,6 +4,7 @@ import {
 	type DecisionAnswer,
 	picksOf,
 	togglePick,
+	writeAnswer,
 	writtenOf,
 } from "../../src/renderer/components/bots/items/item-model";
 import type { Compare } from "./verify";
@@ -27,5 +28,10 @@ export function verifyAnswers(compare: Compare) {
 	const toggles = changes.flatMap(change => options.map(option => ({ ...change, option })));
 	compare("answer_toggle", toggles, ({ multi, answer, option }) =>
 		normalized(togglePick({ question: "Q", options, multi }, original(answer), option)),
+	);
+
+	const edits = changes.flatMap(change => texts.map(text => ({ ...change, text })));
+	compare("answer_write", edits, ({ answer, multi, text }) =>
+		normalized(writeAnswer({ question: "Q", options, multi }, original(answer), text)),
 	);
 }
