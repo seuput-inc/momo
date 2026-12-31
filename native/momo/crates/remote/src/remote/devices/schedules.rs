@@ -82,6 +82,14 @@ const EVENT: Shape = Tagged(
             "calendar",
             object! { url: Text(0, 2000), leadMinutes: Integer },
         ),
+        (
+            "telegram",
+            object! { account: SHORT, from: Array(&SHORT, 10) },
+        ),
+        (
+            "discord",
+            object! { account: SHORT, channel: SHORT, from: Array(&SHORT, 10) },
+        ),
         ("slack", object! { account: SHORT, from: Array(&SHORT, 10) }),
         (
             "linear",

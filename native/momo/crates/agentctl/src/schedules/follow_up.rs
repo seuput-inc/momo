@@ -53,7 +53,7 @@ impl FollowUp {
                     let event = &draft["frequency"]["event"];
                     !matches!(
                         event["source"].as_str(),
-                        Some("slack" | "linear" | "google")
+                        Some("slack" | "linear" | "google" | "telegram" | "discord")
                     ) && event.get("ask").is_none()
                 }
                 _ => false,

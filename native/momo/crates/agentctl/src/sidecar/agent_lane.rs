@@ -15773,15 +15773,23 @@ the task"
         }
     }
 
-    #[test]
-    fn install_card_native_backends_refresh_the_projection_at_turn_boundaries() {
+    fn install_card_backends() -> [BackendId; 8] {
         use crate::agent::ProviderCliKind;
-        for backend in [
+        [
             BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
             BackendId::ProviderCli(ProviderCliKind::Codex),
             BackendId::ProviderCli(ProviderCliKind::Antigravity),
             BackendId::DirectApi(DirectApiProvider::Anthropic),
-        ] {
+            BackendId::DirectApi(DirectApiProvider::OpenAi),
+            BackendId::DirectApi(DirectApiProvider::Google),
+            BackendId::DirectApi(DirectApiProvider::OpenRouter),
+            BackendId::DirectApi(DirectApiProvider::OpenAiCompatible),
+        ]
+    }
+
+    #[test]
+    fn install_card_native_backends_refresh_the_projection_at_turn_boundaries() {
+        for backend in install_card_backends() {
             let root = tempfile::tempdir().unwrap();
             let cwd = root.path().to_str().unwrap();
             let mut lane = AgentBackend::new(backend, None, None, None);
@@ -17035,13 +17043,7 @@ the task"
 
     #[test]
     fn install_card_uses_only_explicit_confirmation_on_each_native_adapter() {
-        use crate::agent::ProviderCliKind;
-        for backend in [
-            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
-            BackendId::ProviderCli(ProviderCliKind::Codex),
-            BackendId::ProviderCli(ProviderCliKind::Antigravity),
-            BackendId::DirectApi(DirectApiProvider::Anthropic),
-        ] {
+        for backend in install_card_backends() {
             let mut lane = AgentBackend::new(backend, None, None, None);
             let (tx, mut rx) = mpsc::unbounded_channel();
             for (mut answer, approved) in [

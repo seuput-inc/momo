@@ -538,6 +538,15 @@ fn webhook_event(schedule: &Object) -> Option<&Value> {
     schedule.get("frequency")?.get("event")
 }
 
+fn messenger_event(schedule: &Object) -> Option<&Value> {
+    let event = schedule.get("frequency")?.get("event")?;
+    matches!(event["source"].as_str(), Some("telegram" | "discord")).then_some(event)
+}
+
+fn threaded(schedule: &Object) -> bool {
+    slack_event(schedule).is_some() || messenger_event(schedule).is_some()
+}
+
 /// A bot's Slack connector's trigger (`connectors.rs`), when the schedule is one.
 fn slack_event(schedule: &Object) -> Option<&Value> {
     let frequency = schedule.get("frequency")?;
@@ -647,7 +656,7 @@ fn asks(schedule: &Object) -> bool {
         return false;
     };
     match event.get("source").and_then(Value::as_str) {
-        Some("slack" | "linear" | "google") => true,
+        Some("slack" | "linear" | "google" | "telegram" | "discord") => true,
         Some("github") => event
             .get("ask")
             .and_then(Value::as_str)
@@ -2437,6 +2446,20 @@ impl Engine {
         let Value::Object(clean) = draft else {
             unreachable!("the draft was made an object above");
         };
+        if let Some(event) = messenger_event(&clean) {
+            if !clean.contains_key("wakeSession") {
+                return Err(fault("Private messages need a bot chat"));
+            }
+            // A Telegram bot has one getUpdates offset. A Discord DM has one reader per channel.
+            if self.schedules.iter().enumerate().any(|(index, row)| {
+                Some(index) != existing
+                    && messenger_event(row).is_some_and(|other| {
+                        other["account"] == event["account"] && other["channel"] == event["channel"]
+                    })
+            }) {
+                return Err(fault("This inbox already has a connector"));
+            }
+        }
         let frequency = clean.get("frequency");
         // A one-time start is set for a moment still to come (a changed moment too); a missed one never runs.
         if frequency.and_then(|frequency| frequency.get("kind")) == Some(&Value::from("once")) {
@@ -3113,8 +3136,8 @@ impl Engine {
         // What fired it as the run is told it: plain lines in one fence, a connector's asks each with Momo's own
         // header outside its fence; the record keeps the plain text.
         let fired = details.as_deref().map(fired_text);
-        // A Slack connector's asks wake their thread's chat (one thread per run, `after_run`); a test run wakes home.
-        let thread = (trigger == Trigger::Event && slack_event(&self.schedules[at]).is_some())
+        // A threaded connector’s asks wake their thread's chat (one thread per run, `after_run`); a test run wakes home.
+        let thread = (trigger == Trigger::Event && threaded(&self.schedules[at]))
             .then(|| {
                 details
                     .as_ref()?
@@ -3569,10 +3592,10 @@ impl Engine {
             self.chain.remove(id);
             return;
         };
-        // A Slack connector answers each thread in that thread's own chat: one run takes one thread's asks, the
-        // others wait for the next. Its loop guard is Slack's own (an app's posts never ask, `slack_event`), so its
+        // A threaded connector answers one conversation per run. Other threads wait for the next.
+        // Each adapter already excludes messages from bots, so its
         // runs in a row are no chain.
-        if slack_event(&self.schedules[at]).is_some() {
+        if threaded(&self.schedules[at]) {
             let first = details
                 .first()
                 .and_then(|line| slack_mirror::thread_key(line));

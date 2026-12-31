@@ -1116,6 +1116,15 @@ pub enum ScheduleEvent {
         account: String,
         from: Vec<String>,
     },
+    Telegram {
+        account: String,
+        from: Vec<String>,
+    },
+    Discord {
+        account: String,
+        channel: String,
+        from: Vec<String>,
+    },
     /// A bot's Linear workspace: comments and new issues saying `bot:<handle>`, from `from`.
     Linear {
         account: String,
@@ -1316,6 +1325,9 @@ pub struct SchedulesState {
     pub runs: Vec<ScheduleRun>,
     #[serde(default)]
     pub next_runs: HashMap<String, Option<String>>,
+    /// Conversation bindings for connector replies. Older hosts omit this map.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub threads: HashMap<String, Vec<Value>>,
     /// It takes a precheck from a paired device; a host from before that drops the field without a word.
     #[serde(default)]
     pub device_prechecks: bool,
@@ -1791,7 +1803,7 @@ pub struct BotArgs {
     /// `reply`: the handle a connector's run was told (`routines/connectors.rs` `Target`).
     #[serde(default)]
     pub to: Option<String>,
-    /// `offer`: slack, github, linear or google.
+    /// `offer`: a supported connector service.
     #[serde(default)]
     pub service: Option<String>,
     /// `memory_tidy`: the tidy-up's changes (`work/bot_memory.rs` `TidyOp`).

@@ -772,6 +772,8 @@ fn is_watch_event(event: &ScheduleEvent, has_deadline: bool) -> bool {
         | ScheduleEvent::Session { .. }
         | ScheduleEvent::Email { .. }
         | ScheduleEvent::Calendar { .. }
+        | ScheduleEvent::Telegram { .. }
+        | ScheduleEvent::Discord { .. }
         | ScheduleEvent::Slack { .. }
         | ScheduleEvent::Linear { .. }
         | ScheduleEvent::Google { .. } => false,

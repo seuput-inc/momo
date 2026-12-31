@@ -26,7 +26,25 @@ const OWNER_MARK: &str = "_From the bot's owner, in Momo:_";
 pub fn thread_key(detail: &str) -> Option<String> {
     let (header, _) = connectors::split(detail)?;
     let handle = header.rsplit_once("reply to ")?.1.trim();
-    match Target::parse(handle)? {
+    thread_of(&Target::parse(handle)?)
+}
+
+/// Message ids select an individual reply, never the conversation that receives it.
+/// Only Slack conversations participate in the owner's automatic mirror.
+pub(crate) fn thread_of(target: &Target) -> Option<String> {
+    match target {
+        Target::Telegram {
+            account,
+            chat,
+            thread,
+            ..
+        } => Some(format!(
+            "{account}:{chat}:{}",
+            thread.as_deref().unwrap_or("0")
+        )),
+        Target::Discord {
+            account, channel, ..
+        } => Some(format!("{account}:{channel}")),
         Target::Slack {
             account,
             channel,
