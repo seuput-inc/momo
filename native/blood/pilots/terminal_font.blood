@@ -1,0 +1,24 @@
+namespace pilots.terminal_font
+
+@derive(Copy, std.Json)
+struct Font { scale: f64, pixels: f64 }
+
+fn font(raw: Option<f64>) -> Font {
+    let step = pilots.js_number.rounded((raw ?? 100.0) / 10.0)
+    let scale = (step * 10.0).max(50.0).min(200.0)
+    Font { scale, pixels: pilots.js_number.rounded(12.0 * scale / 100.0) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Option<f64>, Font>(font)?
+}
+
+test "round the percentage before sizing glyphs" {
+    let result = font(.Some(125.0))
+    assert result.scale == 130.0 && result.pixels == 16.0
+}
+
+test "default and limits" {
+    assert font(.None).scale == 100.0
+    assert font(.Some(1.0)).pixels == 6.0 && font(.Some(300.0)).pixels == 24.0
+}

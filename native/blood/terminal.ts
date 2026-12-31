@@ -1,3 +1,4 @@
+import { clampFontScale, fontSizeFor } from "../../src/renderer/lib/terminal-keys";
 import { cellWidth } from "../../src/renderer/lib/terminal-local-echo";
 import type { Compare } from "./verify";
 
@@ -13,4 +14,17 @@ export function verifyTerminal(compare: Compare) {
 		if (cp < 0xd800 || cp > 0xdfff) cells.add(String.fromCodePoint(cp));
 	}
 	compare("cell_width", [...cells], cellWidth);
+
+	const percentages = new Set<number | null>([null, -1000, 1000]);
+	for (let n = 0; n <= 250; n++) {
+		percentages.add(n);
+		if (n % 10 === 5) {
+			percentages.add(n - Number.EPSILON * n);
+			percentages.add(n + Number.EPSILON * n);
+		}
+	}
+	compare("terminal_font", [...percentages], raw => {
+		const value = raw ?? Number.NaN;
+		return { scale: clampFontScale(value), pixels: fontSizeFor(value) };
+	});
 }

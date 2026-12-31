@@ -628,3 +628,4 @@ the renderer's pure functions. They never open a terminal or send keystrokes.
 | Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | Blood | cell_width · [cellWidth](../src/renderer/lib/terminal-local-echo.ts) | 1,217 | 26.48 | move the narrow exception to U+303E |
+| Blood | terminal_font · [clampFontScale and fontSizeFor](../src/renderer/lib/terminal-keys.ts) | 304 | 32.43 | change base font to 13 px |
