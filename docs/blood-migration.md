@@ -659,3 +659,4 @@ for missing IDs. A split has two ordered children. No terminal is opened.
 | Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | Blood | pane_list · [paneIds, focusedTerminal and unsplit](../src/renderer/lib/terminal-panes.ts) | 190 | 31.41 | invert leaf test |
+| Blood | pane_pick · [pickTerminal](../src/renderer/lib/terminal-panes.ts) | 1,140 | 34.10 | invert replacement target |

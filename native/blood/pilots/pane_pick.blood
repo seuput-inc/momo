@@ -1,0 +1,36 @@
+namespace pilots.pane_pick
+
+@derive(std.Json)
+struct Pick { layout: pilots.pane_list.Layout, id: str }
+
+pub fn replace(node: pilots.pane_list.Tree, target: str, next: pilots.pane_list.Tree) -> pilots.pane_list.Tree {
+    if node.id == target { return next.clone() }
+    if node.children.is_empty() { return node.clone() }
+    let children = [replace(child, target, next) for child in node.children]
+    pilots.pane_list.Tree { direction: node.direction.clone(), children: move children }
+}
+
+fn pick(input: Pick) -> pilots.pane_list.Layout {
+    let layout = input.layout
+    if input.id.is_empty() || layout.focus.is_empty() { return pilots.pane_list.only(input.id) }
+    let root = if pilots.pane_list.ids(layout.root).contains(input.id) {
+        layout.root.clone()
+    } else {
+        replace(layout.root, layout.focus, pilots.pane_list.Tree { id: input.id.clone() })
+    }
+    pilots.pane_list.Layout { root: move root, focus: input.id.clone() }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Pick, pilots.pane_list.Layout>(pick)?
+}
+
+test "clear the selection" {
+    let result = pick(Pick { layout: pilots.pane_list.only("a"), id: "" })
+    assert result.root.id.is_empty() && result.focus.is_empty()
+}
+
+test "replace a focused leaf" {
+    let result = pick(Pick { layout: pilots.pane_list.only("a"), id: "b" })
+    assert result.root.id == "b" && result.focus == "b"
+}

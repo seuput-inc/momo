@@ -2,6 +2,7 @@ import {
 	focusedTerminal,
 	type PaneNode,
 	paneIds,
+	pickTerminal,
 	type TerminalPanes,
 	unsplit,
 } from "../../src/renderer/lib/terminal-panes";
@@ -42,4 +43,11 @@ export function verifyPanes(compare: Compare) {
 		const layout = layouts[i];
 		return { ids: paneIds(layout.root), focus: focusedTerminal(layout) ?? "", collapsed: pack(unsplit(layout)) };
 	});
+
+	const picks = layouts.flatMap(layout => [null, ...ids, "new"].map(id => ({ layout, id })));
+	compare(
+		"pane_pick",
+		picks.map(({ layout, id }) => ({ layout: pack(layout), id: id ?? "" })),
+		(_, i) => pack(pickTerminal(picks[i].layout, picks[i].id)),
+	);
 }
