@@ -1,0 +1,29 @@
+namespace pilots.play_time
+
+fn pair(value: u64) -> str {
+    if value < 10 { return "0$value" }
+    "$value"
+}
+
+fn clock(ms: f64) -> str {
+    let seconds = pilots.js_number.rounded(ms.max(0.0) / 1000.0).to_u64()
+    let minutes = seconds / 60
+    let rest = pair(seconds % 60)
+    if minutes < 60 { return "$minutes:$rest" }
+    "${minutes / 60}:${pair(minutes % 60)}:$rest"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<f64, str>(clock)?
+}
+
+test "round half seconds before carrying into minutes and hours" {
+    assert clock(59499.9) == "0:59"
+    assert clock(59500.0) == "1:00"
+    assert clock(3599500.0) == "1:00:00"
+}
+
+test "clamp negative input and keep total playback hours" {
+    assert clock(-2300.0) == "0:00"
+    assert clock(360065000.0) == "100:01:05"
+}

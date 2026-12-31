@@ -416,3 +416,4 @@ session data. Duration inputs are finite milliseconds within the JS safe integer
 | Entry | Matches | Single-line check (ms) | Edit in disposable copy |
 | --- | ---: | ---: | --- |
 | compact_span | 279 | 48.69 | keep hours through the first full day |
+| play_time | 282 | 46.78 | defer hour display until minute 61 |
