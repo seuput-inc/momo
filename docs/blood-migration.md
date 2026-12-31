@@ -266,3 +266,4 @@ effects. Only their JSON results are compared with the TypeScript helpers.
 | Entry | Matches | Single-line check (ms) | Edit in disposable copy |
 | --- | ---: | ---: | --- |
 | model_failure | 200 | 21.24 | accept an asterisk in place of a plus |
+| model_catalog | 486 | 28.02 | remove the at sign from the reserved suffix |

@@ -16,7 +16,8 @@ import { formatChatDuration } from "../../src/shared/chat/duration";
 import { reasoningHeadline } from "../../src/shared/chat/reasoning-headline";
 import { fillText } from "../../src/shared/fill-text";
 import { isConflictStatus, stagedState } from "../../src/shared/git-status";
-import { parseModelRestoreFailure } from "../../src/shared/model-restore";
+import { concreteModels, parseModelRestoreFailure } from "../../src/shared/model-restore";
+import modelExamples from "../../src/shared/model-restore.cases.json";
 import {
 	isMomoWorktreeFolder,
 	type ProjectOrigin,
@@ -550,6 +551,31 @@ for (const lead of ["", "error: ", `${marker}{id}\n`, `${marker}first/id\n`, "�
 	}
 }
 compare("model_failure", failureTexts, parseModelRestoreFailure);
+
+const modelLists = [];
+for (const id of [
+	...modelExamples.concrete,
+	...modelExamples.placeholders,
+	"  v/a  ",
+	"Default (x) (y)",
+	"기본\t모델 (추천)",
+]) {
+	for (const name of [
+		undefined,
+		"",
+		" ",
+		"real",
+		"기본값",
+		"@Default",
+		"default\nmodel",
+		"v/default",
+		"Default (v2) Pro",
+	]) {
+		const row = name === undefined ? { id } : { id, name };
+		modelLists.push([row], [{ id: "first" }, row, { id: "@default" }, row, { id: "last" }]);
+	}
+}
+compare("model_catalog", modelLists, concreteModels);
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);
