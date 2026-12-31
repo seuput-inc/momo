@@ -68,67 +68,16 @@ interface SettingLike {
 	get(scope: unknown): unknown;
 	set(scope: unknown, value: unknown): void;
 	assertWritable?(value: unknown): void;
-	/** Runtime-only layer (not persisted); stock 18.7+. */
-	override?(scope: unknown, value: unknown): void;
-	clearOverride?(scope: unknown): void;
-	/** Whether the environment or any settings layer sets this value. */
-	isConfigured?(scope: unknown): boolean;
 }
 
-// ============================================================================
-// Image generation: on whenever a connected account can make images
-// ============================================================================
-
-const IMAGE_SETTING = "generate_image.enabled";
-/** Settings instances whose image-tool switch this bridge holds as a runtime override. */
-const autoImageOverrides = new WeakSet<object>();
-
-/**
- * Stock ships `generate_image` off. While the user has not decided either way
- * (no layer configures the setting) and an image model is reachable with the
- * user's credentials (e.g. a ChatGPT login brings `openai-codex/gpt-image-2`),
- * hold it on as a runtime override: never written to config.yml, dropped again
- * when the last image model goes away, and released the moment the user sets it
- * in Settings. Stock's tool-gate listener adds or removes the tool live.
- */
-export async function syncImageGeneration(session: AgentSession): Promise<void> {
-	const [{ lookup }, { roleCandidatePool }] = await Promise.all([
-		import("./omp/pi-coding-agent/config/registry"),
-		import("./omp/pi-coding-agent/config/model-roles"),
-	]);
-	const setting = lookup(IMAGE_SETTING) as unknown as SettingLike | undefined;
-	if (
-		!setting ||
-		typeof setting.override !== "function" ||
-		typeof setting.clearOverride !== "function" ||
-		typeof setting.isConfigured !== "function"
-	)
-		return;
-	const scope = session.settings as unknown as object;
-	const reachable = roleCandidatePool("image", session.settings, session.modelRegistry).length > 0;
-	if (autoImageOverrides.has(scope)) {
-		if (reachable) return;
-		setting.clearOverride(scope);
-		autoImageOverrides.delete(scope);
-		return;
-	}
-	if (!reachable || setting.isConfigured(scope)) return;
-	setting.override(scope, true);
-	autoImageOverrides.add(scope);
-}
-
-/** The user's own write replaces an automatic choice (image tool, thinking default, delegation strength) instead of hiding under it. */
+/** The user's own write releases the automatic thinking default or delegation strength. */
 async function releaseAutoOverride(session: AgentSession, setting: SettingLike): Promise<void> {
 	const scope = session.settings as unknown as object;
 	await releaseThinkingDefaultFor(setting.id, scope);
 	await releaseDelegationForWrite(setting.id, scope);
-	if (setting.id !== IMAGE_SETTING || !autoImageOverrides.has(scope)) return;
-	setting.clearOverride?.(scope);
-	autoImageOverrides.delete(scope);
 }
 
 interface CredentialsLike {
-	generation: number;
 	reload(): Promise<void>;
 	onGeneration?(listener: (generation: number) => void): () => void;
 }
@@ -141,14 +90,12 @@ async function followCredentials(session: AgentSession): Promise<void> {
 	const registry = session.modelRegistry;
 	registry.refreshInBackground("online-if-uncached");
 	await registry.awaitBackgroundRefresh();
-	await syncImageGeneration(session);
 }
 
 /**
- * Connecting an account turns image generation on without a restart, wherever
- * the login happened: a login in this omp (`/login`, Settings in this tab) bumps
- * the credential generation, which we watch; a login in another tab's omp is
- * only on disk, so main asks every tab to re-read (`image_generation_sync`).
+ * Since 19.9, stock enables media by default and rechecks availability on
+ * credential and catalog changes. Respect media.enabled and reload credentials
+ * when a login or logout happened in a different tab.
  */
 export async function refreshImageGeneration(session: AgentSession): Promise<void> {
 	const credentials = session.modelRegistry.authStorage.credentials as unknown as CredentialsLike;
@@ -158,10 +105,7 @@ export async function refreshImageGeneration(session: AgentSession): Promise<voi
 			void followCredentials(session).catch(() => {});
 		});
 	}
-	const before = credentials.generation;
 	await credentials.reload();
-	// reload() bumps the generation when the store changed, and the watcher follows.
-	if (credentials.generation === before) await syncImageGeneration(session);
 }
 
 interface SettingsLike extends SettingsLayers {
@@ -400,8 +344,6 @@ async function buildProviders(session: AgentSession) {
 }
 
 async function emitCatalogUpdate(env: BridgeEnv, session: AgentSession): Promise<void> {
-	// Logins, logouts and settled refreshes all land here: the image tool follows.
-	await syncImageGeneration(session);
 	const providers = await buildProviders(session);
 	env.emit({ type: "model_catalog_update", ...(await catalogSnapshot(session, false)), providers });
 }
@@ -457,7 +399,6 @@ async function refreshCatalog(env: BridgeEnv, session: AgentSession, params: Rec
 		timeout.promise,
 	]).finally(() => clearTimeout(timer));
 	if (!completed) watchRefresh(env, session, refresh);
-	await syncImageGeneration(session);
 	const additions = await discoverClaudeKeys(session, forceRefresh);
 	const snapshot = await catalogSnapshot(session, !completed);
 	return additions ? { ...snapshot, claudeKeyAdditions: additions } : snapshot;

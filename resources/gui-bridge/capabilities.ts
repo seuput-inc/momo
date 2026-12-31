@@ -102,7 +102,7 @@ export const FEATURES = {
 	settingsSchema: "Settings page layout (tabs and every setting)",
 	settings: "Settings (read and change)",
 	extendedContext: "Extended context availability for the current model",
-	imageGeneration: "Image generation turned on while a connected account can make images",
+	imageGeneration: "Image account refresh after sign-in or sign-out",
 	models: "Model catalog",
 	providers: "Providers list",
 	providerLogout: "Disconnecting a provider",
@@ -249,8 +249,7 @@ function union(...parts: readonly FeatureRequirement[]): FeatureRequirement {
 const READ_GROUPS: FeatureRequirement = {
 	modules: {
 		[`${AGENT}/internal-urls/router`]: ["InternalUrlRouter.instance()", "InternalUrlRouter.prototype.spec()"],
-		[`${AGENT}/internal-urls/url-scheme`]: ["splitUrlScheme()"],
-		[`${AGENT}/tools/details/read`]: ["splitPathAndSel()"],
+		[UTILS]: ["splitUrlScheme()", "splitPathAndSel()"],
 	},
 };
 
@@ -351,17 +350,8 @@ const SKILL_LIST: FeatureRequirement = {
 	},
 };
 
-/** settings.ts `syncImageGeneration`: the image tool held on while a connected account can make images. */
-const IMAGE_TOOL: FeatureRequirement = {
-	session: ["settings", "modelRegistry"],
-	modules: {
-		[`${AGENT}/config/registry`]: ["lookup()"],
-		[`${AGENT}/config/model-roles`]: ["roleCandidatePool()"],
-	},
-};
-
 /** settings.ts `refreshCatalog`: credentials re-read, a bounded wait for stock's discovery, then the models. */
-const MODEL_CATALOG: FeatureRequirement = union(IMAGE_TOOL, {
+const MODEL_CATALOG: FeatureRequirement = {
 	session: [
 		"getAvailableModels()",
 		"modelRegistry.authStorage.credentials.reload()",
@@ -377,7 +367,7 @@ const MODEL_CATALOG: FeatureRequirement = union(IMAGE_TOOL, {
 		"@oh-my-pi/pi-ai": ["getEnvApiKeyName()"],
 		[`${AGENT}/slash-commands/helpers/logout`]: ["listLogoutAccounts()"],
 	},
-});
+};
 
 /** settings.ts `buildProviders`: every provider with models, a login or a stored credential. */
 const PROVIDER_LIST: FeatureRequirement = {
@@ -1477,20 +1467,20 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 	extendedContext: { session: ["model", "modelRegistry.contextWindowTiers()"] },
 	/**
 	 * image_generation_sync: the credentials re-read after a login or logout in any tab, and the watcher that follows
-	 * this omp's own (the Setting override methods and `onGeneration` are feature-detected).
+	 * this omp's own (`onGeneration` is feature-detected).
 	 */
-	imageGeneration: union(IMAGE_TOOL, {
+	imageGeneration: {
 		session: [
 			"modelRegistry.authStorage.credentials.reload()",
 			"modelRegistry.refreshInBackground()",
 			"modelRegistry.awaitBackgroundRefresh()",
 		],
-	}),
+	},
 	models: MODEL_CATALOG,
 	/** providers: the list, answered with the catalog its model counts come from. */
 	providers: union(MODEL_CATALOG, PROVIDER_LIST),
 	/** provider_logout: stock's `logoutCredential(session, …)` refreshes the session's scoped models itself (omp 18.18.2). */
-	providerLogout: union(IMAGE_TOOL, PROVIDER_LIST, {
+	providerLogout: union(PROVIDER_LIST, {
 		session: ["modelRegistry.authStorage", "refreshScopedModels()"],
 		modules: { [`${AGENT}/slash-commands/helpers/logout`]: ["listLogoutAccounts()", "logoutCredential()"] },
 	}),
@@ -1725,7 +1715,7 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 			[`${AGENT}/config/registry`]: ["lookup()"],
 			[`${AGENT}/tts/models`]: ["DEFAULT_TTS_VOICE", "TTS_LOCAL_MODELS"],
 			[`${AGENT}/tts/tts-client`]: ["ttsClient.synthesize()"],
-			[`${AGENT}/tools/tts`]: ["resolveSpeechCandidates()"],
+			[`${AGENT}/tools/media-speech`]: ["resolveSpeechCandidates()"],
 			[`${AGENT}/tts/wav`]: ["encodeWav()"],
 		},
 	},
@@ -2153,7 +2143,10 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 		},
 	},
 	/** Forward the stock name only to the registered RPC host tool. */
-	imageSubscription: { session: ["hasRpcHostTool()", "getToolByName()", "getEnabledToolNames()"] },
+	imageSubscription: {
+		pkg: ["AgentRegistry.global()", "AgentRegistry.prototype.get()"],
+		session: ["hasRpcHostTool()", "getToolByName()", "getEnabledToolNames()", "getEvalPreludes()"],
+	},
 	/**
 	 * modes/a2ui.ts: the extension API's tool registration (the `momo_ui` tool, registered on the main bind by index.ts's
 	 * factory) and active tool set (no button waits in a run with `ask` off), its zod for the tool schema, and pi-ai's
@@ -2213,7 +2206,7 @@ export const COPY_SAFE: Readonly<Record<string, string>> = {
 	[`${AGENT}/tiny/text`]: "title text helpers: pure",
 	[`${AGENT}/tts/models`]: "the local voice and model tables: data",
 	[`${AGENT}/tts/tts-client`]:
-		"NOT harmless, kept for want of a route: omp's bundle has no `tts/*` at all and only stock's `tts` tool reaches its client, falling through to cloud voices the speech role lists (read-aloud stays local). The copy runs its own worker and, uninitialised, takes the tiny-model device and dtype from the environment instead of `providers.tinyModel*` (needs `tts/*` in omp's bundle upstream)",
+		"NOT harmless, kept for want of a route: omp's bundle has no `tts/*` at all and stock's media speech action reaches its client, falling through to cloud voices the speech role lists (read-aloud stays local). The copy runs its own worker and, uninitialised, takes the tiny-model device and dtype from the environment instead of `providers.tinyModel*` (needs `tts/*` in omp's bundle upstream)",
 	[`${AGENT}/tts/wav`]: "the WAV encoder: pure",
 	[`${AGENT}/ui/overlays/settings/pages`]:
 		"the settings tabs' labels: constant data importing nothing at run time; omp's bundle registers no `ui/*` module",

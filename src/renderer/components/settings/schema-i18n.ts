@@ -14,23 +14,49 @@ type SettingText = { label: string; description?: string };
  * other setting's English is the schema's own.
  */
 const EN_SETTINGS: Record<string, SettingText> = {
+	"auth.broker.extensions": {
+		label: "Run extensions in the auth broker",
+		description:
+			"Allow the auth broker to load and run installed extensions when serving, signing in or listing accounts.",
+	},
 	"auth.encrypt": {
 		label: "Encrypt credentials",
 		description:
 			"Seal new credentials on this computer under a master key kept in the OS keychain. Unset keeps the store's current mode. Usually set with the OMP_AUTH_ENCRYPT environment variable",
 	},
+	"auth.gateway.extensions": {
+		label: "Run extensions in the auth gateway",
+		description: "Allow the auth gateway to load and run installed extensions when it serves requests.",
+	},
 	modelPreset: {
 		label: "Startup model preset",
 		description: "Name of the saved model preset to use for new sessions",
+	},
+	"plugins.doctor.loadExtensions": {
+		label: "Load extensions during plugin checks",
+		description: "Allow plugin diagnostics to load and initialize extensions from enabled plugins.",
 	},
 	"providers.antigravity-cli.conversationSweep": {
 		label: "Clean up old Antigravity CLI conversations",
 		description:
 			"Check daily and delete Antigravity CLI conversations that have been inactive for 14 days. Resuming a session replays its history.",
 	},
+	"spotlight.experiment.find": {
+		label: "Rank find results with Spotlight",
+		description: "Use Spotlight to rank files returned by find when the Spotlight experiment is on.",
+	},
+	"task.agentSpotlightOverrides": {
+		label: "Spotlight by agent",
+		description: "Set individual agents to use or skip Spotlight when they start or resume.",
+	},
 	"toolInterceptor.rules": {
 		label: "Tool interceptor rules",
 		description: "The patterns and judge questions the tool interceptor checks before a tool call asks for approval",
+	},
+	"tools.textToolCallModels": {
+		label: "Text tool calls by model (dangerous)",
+		description:
+			"Override the text tool call setting for each provider/model. A file, web page or image can trick a model into writing a call that runs as a tool.",
 	},
 };
 

@@ -8,7 +8,7 @@ use std::{fs, path::Path, process::Command, time::Duration};
 mod stock;
 
 const OMP: &str = r#"#!/bin/sh
-if [ "$1" = "--version" ]; then echo '19.2.0'; exit 0; fi
+if [ "$1" = "--version" ]; then echo @MINIMUM@; exit 0; fi
 test -n "$MOMO_ACCOUNT_ID" || exit 21
 case "$*" in *rpc-ui*gui-bridge*) ;; *) exit 22 ;; esac
 echo '{"type":"ready","supportedProtocolVersions":[2],"maxFrameBytes":1048576,"maxReassembledFrameBytes":67108864}'
@@ -76,10 +76,12 @@ fn desktop_runs_stock_omp_without_main() {
 fn isolated(stock: bool) {
     let home = tempfile::tempdir().unwrap();
     let fake = home.path().join("omp");
+    let script = if stock { stock::LAUNCH } else { OMP };
+    let minimum = include_str!("../../../../../../../src/shared/omp-minimum.json");
     momo_base::test_script::write_script(
         home.path(),
         "omp",
-        if stock { stock::LAUNCH } else { OMP },
+        &script.replace("@MINIMUM@", minimum.trim()),
     );
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     cmd.args([

@@ -1,7 +1,6 @@
 import { guard } from "./health";
 import { InternalUrlRouter } from "./omp/pi-coding-agent/internal-urls/router";
-import { splitUrlScheme } from "./omp/pi-coding-agent/internal-urls/url-scheme";
-import { splitPathAndSel } from "./omp/pi-coding-agent/tools/details/read";
+import { splitPathAndSel, splitUrlScheme } from "./omp/pi-utils";
 import type { BridgeMethods } from "./types";
 
 export function readGroupTarget(args: Record<string, unknown>): { path: string; selector?: string } | null {

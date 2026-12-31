@@ -47,25 +47,20 @@ async function startPaidImages(): Promise<{ url: string; hits: string[] }> {
 	return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`, hits };
 }
 
-/** Use the image tool directly or through the mounted transport advertised by this omp. */
-function imageCall(firstRequest: string, args: Record<string, unknown>): unknown[] {
-	const tools = (JSON.parse(firstRequest) as { tools?: Array<{ function?: { name?: string } }> }).tools ?? [];
-	if (tools.some(tool => tool.function?.name === "generate_image")) return toolCall("generate_image", args);
-	const content = JSON.stringify(args);
-	if (firstRequest.includes("# Tool Commands"))
-		return toolCall("bash", { command: `generate_image - <<'JSON'\n${content}\nJSON` });
-	return toolCall("write", { path: "xd://generate_image", content });
-}
-
 async function run(
 	expect: ExpectStatic,
-	args: Record<string, unknown>,
+	expression: string,
 	answer?: string,
-	mode?: "write" | "always-ask",
+	mode?: "write" | "always-ask" | "deny" | "disabled",
 ) {
 	const paid = await startPaidImages();
-	const provider = await startProvider((step, body) =>
-		step === 1 ? sse(imageCall(body, args), "tool_calls") : sse([{ content: "DONE" }], "stop"),
+	const provider = await startProvider(step =>
+		step === 1
+			? sse(
+					toolCall("eval", { language: "js", code: `console.log((await media.image.${expression}).files)` }),
+					"tool_calls",
+				)
+			: sse([{ content: "DONE" }], "stop"),
 	);
 	const agent = fakeAgent(provider.url);
 	appendFileSync(
@@ -75,9 +70,9 @@ async function run(
 	// The image role names the paid model, as a user's config or an inherited one could: stock alone generates there.
 	writeFileSync(
 		join(agent.agentDir, "config.yml"),
-		"generate_image:\n  enabled: true\nmodelRoles:\n  image: paid/img\n" +
-			(mode
-				? `tools:\n  approvalMode: ${mode}\n  approval:\n    bash: allow\n    write: allow\n    generate_image: allow\n`
+		`media:\n  enabled: ${mode !== "disabled"}\nmodelRoles:\n  image: paid/img\n` +
+			(mode && mode !== "disabled"
+				? `tools:\n  approvalMode: ${mode === "deny" ? "write" : mode}\n  approval:\n    eval: allow\n    media: ${mode === "deny" ? "deny" : "allow"}\n`
 				: ""),
 	);
 	const session = await startOmp({
@@ -108,16 +103,30 @@ describe.skipIf(!existsSync(omp)).concurrent("image pool and subscription fallba
 	it("runs a call without a model on the subscription model and never falls through to a paid one", async ({
 		expect,
 	}) => {
-		const { next, paidHits } = await run(expect, { subject: "a cat" });
+		const { next, paidHits } = await run(expect, 'gen("a cat")');
 		expect(paidHits).toEqual([]);
 		expect(next).toContain(SUBSCRIPTION_IMAGE_MODEL);
 		expect(next).not.toContain("paid/img");
 	}, 180_000);
 
 	it("refuses a call that names another image model", async ({ expect }) => {
-		const { next, paidHits } = await run(expect, { subject: "a cat", model: "paid/img" });
+		const { next, paidHits } = await run(expect, 'gen("a cat", { model: "paid/img" })');
 		expect(paidHits).toEqual([]);
 		expect(next).toContain(IMAGE_MODEL_REFUSED.slice(0, 60));
+	}, 180_000);
+
+	it("honors media denial even when eval itself is allowed", async ({ expect }) => {
+		const { next, paidHits, calls } = await run(expect, 'gen("a cat")', "{}", "deny");
+		expect(calls).toEqual([]);
+		expect(paidHits).toEqual([]);
+		expect(next).toContain("blocked by user policy");
+	}, 180_000);
+
+	it("respects a disabled media prelude when an image host is present", async ({ expect }) => {
+		const { calls, next, paidHits } = await run(expect, 'gen("a cat")', "{}", "disabled");
+		expect(calls).toEqual([]);
+		expect(paidHits).toEqual([]);
+		expect(next).toMatch(/media is not defined|Can't find variable: media|media is not available/i);
 	}, 180_000);
 
 	it("routes an approved stock edit through the host once and returns its inline image", async ({ expect }) => {
@@ -128,13 +137,7 @@ describe.skipIf(!existsSync(omp)).concurrent("image pool and subscription fallba
 		writeFileSync(path, bytes);
 		const { next, paidHits, calls, frames } = await run(
 			expect,
-			{
-				subject: "a cat",
-				changes: ["green eyes"],
-				input: [{ path: "cat.png" }],
-				aspect_ratio: "3:2",
-				image_size: "1536x1024",
-			},
+			'edit("cat.png", "a cat with green eyes", { aspectRatio: "3:2", size: "1536x1024", outputPath: "new.png" })',
 			JSON.stringify({
 				path,
 				model: "gemini-4-neon",
@@ -153,34 +156,29 @@ describe.skipIf(!existsSync(omp)).concurrent("image pool and subscription fallba
 			{
 				toolName: "momo_generate_image",
 				arguments: {
-					prompt: "a cat\nEdit: green eyes",
+					prompt: "a cat with green eyes",
 					reference_images: ["cat.png"],
 					aspect_ratio: "3:2",
 					size: "1536x1024",
+					output_path: "new.png",
 					model: "@stock",
 				},
 			},
 		]);
 		expect(next).toContain("new.png");
-		// A shell-mounted tool re-encodes its outer PNG. Its nested card
-		// receives only the original image and metadata under inner details.
-		const end = frames.find(f => f.type === "tool_execution_end");
+		// Eval resizes the original PNG to a WebP preview for this model.
+		expect(next).toContain("image/png");
+		const end = frames.find(f => f.type === "tool_execution_end" && f.toolName === "eval");
 		expect(end?.result).toMatchObject({
 			content: expect.arrayContaining([
-				expect.objectContaining({ type: "image", data: expect.stringMatching(/^iVBOR/), mimeType: "image/png" }),
+				expect.objectContaining({ type: "image", data: expect.stringMatching(/^UklGR/), mimeType: "image/webp" }),
 			]),
 		});
-		const details = { provider: "antigravity-cli", images: [{ data, mimeType: "image/png", size: "1x1" }] };
-		if (end?.toolName === "bash") {
-			expect(end.result?.details).toMatchObject({ toolCommands: [{ tool: "generate_image", inner: details }] });
-		} else if (end?.toolName === "generate_image") {
-			expect(end.result?.details).toMatchObject(details);
-		}
 	}, 180_000);
 	it("preserves the stock ChatGPT pin when the host reports an empty pool", async ({ expect }) => {
 		const { next, paidHits, calls } = await run(
 			expect,
-			{ subject: "a cat" },
+			'gen("a cat")',
 			JSON.stringify({ useSubscription: true }),
 			"always-ask",
 		);
@@ -192,7 +190,7 @@ describe.skipIf(!existsSync(omp)).concurrent("image pool and subscription fallba
 	it("never retries a pool failure with stock or a billed fallback", async ({ expect }) => {
 		const { next, paidHits, calls } = await run(
 			expect,
-			{ subject: "a cat", model: "gpt-6.3-astra" },
+			'gen("a cat", { model: "gpt-6.3-astra" })',
 			JSON.stringify({}),
 		);
 		expect(paidHits).toEqual([]);
@@ -203,7 +201,7 @@ describe.skipIf(!existsSync(omp)).concurrent("image pool and subscription fallba
 	it("keeps a legacy explicit subscription pin on ChatGPT", async ({ expect }) => {
 		const { next, paidHits, calls } = await run(
 			expect,
-			{ subject: "a cat", model: SUBSCRIPTION_IMAGE_MODEL },
+			`gen("a cat", { model: "${SUBSCRIPTION_IMAGE_MODEL}" })`,
 			JSON.stringify({}),
 		);
 		expect(paidHits).toEqual([]);

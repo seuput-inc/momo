@@ -100,6 +100,8 @@ Download the installer above and [verify its SHA-256](SECURITY.md#signing-and-fi
 
 Sign in to your chosen CLI, add a Direct API key or let Momo set up `omp` on demand. Review tool permissions before opening a project. The runtime and services you connect may receive prompts, attachments and tool results.
 
+OMP sessions require [omp 19.9.0 or newer](src/shared/omp-minimum.json) and Bun 1.4.4 or newer. Momo installs the [tested version](src/shared/omp-tested.json) when needed.
+
 ### Local data
 
 | Platform | App data | User configuration | Git worktrees |
