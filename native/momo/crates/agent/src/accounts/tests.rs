@@ -263,6 +263,20 @@ async fn ultra_reconsent_crosses_one_isolated_profile_without_a_login_hint() {
 }
 
 #[test]
+fn ultra_reconsent_waits_for_the_last_profile_user_before_deferred_cleanup() {
+    let root = tempfile::tempdir().unwrap();
+    let reg = isolated_registry(root.path());
+    let (id, dir) = isolated_account(&reg);
+    let reader = reg.use_profile(&id).unwrap();
+    let result = reg.remove_with(&id, None, |_| panic!("busy profile"), |_| {});
+    assert!(!result.ok);
+    fs::write(dir.join(ULTRA_MARKER), b"{}").unwrap();
+    drop(reader);
+    assert_eq!(reg.sweep_pending_cleanups(), 1);
+    assert!(isolated_account(&reg).1.join(ULTRA_MARKER).is_file());
+}
+
+#[test]
 fn ultra_reconsent_rejects_invalid_or_expired_files_in_both_locations() {
     let root = tempfile::tempdir().unwrap();
     let reg = isolated_registry(root.path());

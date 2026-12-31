@@ -16,10 +16,6 @@ const LIMIT: u64 = 4096;
 // empty seed recognizable if the dialog closes before another attempt.
 const SEED: &[u8] = b"{}\n";
 
-fn fresh_request(path: &Path) -> bool {
-    read_request(path).is_some_and(|body| body != SEED)
-}
-
 fn read_request(path: &Path) -> Option<Vec<u8>> {
     if !fs::symlink_metadata(path).ok()?.is_file() {
         return None;
@@ -65,17 +61,17 @@ pub(super) fn preserve(dir: &Path) {
     if fs::symlink_metadata(&marker).is_err() && fs::symlink_metadata(&pending).is_err() {
         return;
     }
-    match credentials(dir) {
-        Some((_, true)) => {
-            let _ = fs::remove_file(pending);
-        }
-        Some((false, false)) if fresh_request(&marker) => {
-            if write_durable_bytes(&pending, b"{}", Some(0o600), 0o700).is_ok() {
-                // A deferred deletion must not publish the same failure again.
-                let _ = fs::remove_file(marker);
-            }
-        }
-        _ => {}
+    let Some((has_credentials, signed_in_to_ultra)) = credentials(dir) else {
+        return;
+    };
+    if signed_in_to_ultra {
+        let _ = fs::remove_file(pending);
+    } else if !has_credentials
+        && read_request(&marker).is_some_and(|body| body != SEED)
+        && write_durable_bytes(&pending, b"{}", Some(0o600), 0o700).is_ok()
+    {
+        // A deferred deletion must not publish the same failure again.
+        let _ = fs::remove_file(marker);
     }
 }
 

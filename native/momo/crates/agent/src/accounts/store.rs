@@ -916,10 +916,18 @@ impl AccountRegistry {
                 next_secret = None;
             }
             if let Some(rel) = &next_dir
-                && let Ok(dir) = resolve_isolated_dir(&self.user_data, rel)
-                && cleanup::remove_profile(&self.user_data, &dir).is_ok()
+                && let Ok(dir) = resolve_isolated_dir_verified(&self.user_data, rel)
             {
-                next_dir = None;
+                // A busy profile can reach deletion for the first time here.
+                if rel
+                    .strip_prefix("omp/")
+                    .is_some_and(|id| Some(id) == item.account_id.as_deref())
+                {
+                    reconsent::preserve(&dir);
+                }
+                if cleanup::remove_profile(&self.user_data, &dir).is_ok() {
+                    next_dir = None;
+                }
             }
             if next_secret.is_none() && next_dir.is_none() {
                 cleaned += 1;
