@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.18.70] - 2026-12-31
+
+봇 그룹에서 내 답변이 필요한 작업이 목록 맨 위에 오고, 어떤 봇이 작업 중인지 다시 확인할 수 있습니다.
+
+- **그룹 질문** — 질문을 바로 전달할 수 없으면 전달이 가능해지는 즉시 다시 시도합니다. 대화 이름이나 저장 경로가 바뀌어도 내 답변을 기다리는 질문이 사라지거나 중복으로 오지 않습니다.
+- **작업 순서** — 그룹 보드와 봇 홈, 할 일 목록에서 답변이 필요한 작업을 먼저 보여 줍니다. 그 아래에는 진행중, 검토중, 병합대기, 대기, 예정, 완료 순으로 정렬합니다. 모바일에서도 순서가 같습니다.
+- **작업 중인 봇** — 그룹 목록과 사이드바, 탭에서 작업 중인 구성원을 다시 표시합니다. 모바일에서도 그룹을 열어 구성원별로 백그라운드에서 실행 중인 작업을 확인할 수 있습니다.
+- **코드 검토** — 위험이 낮은 변경은 관련 검사를 통과하면 조율 봇이 바로 병합합니다. 위험이 높은 변경만 별도의 검토 봇에 맡깁니다.
+
+<!-- en -->
+
+Bot groups now list tasks that need your answer first and once again show which bots are working.
+
+- **Group questions** — If Momo can’t deliver a question right away, it retries as soon as it can. Renaming a chat or changing its file path no longer causes questions awaiting your answer to disappear or arrive twice.
+- **Task order** — Group boards, bot Home and to-do lists put tasks that need your answer first, followed by In progress, In review, Ready to merge, Waiting, Planned and Done. Mobile uses the same order.
+- **Bot activity** — The group list, sidebar and tabs once again show which members are working. On mobile, open a group to see each member’s background tasks.
+- **Code review** — Coordinating bots merge low-risk changes as soon as the relevant checks pass. They send only high-risk changes to a separate reviewer.
+
 ## [0.18.69] - 2026-12-31
 
 설정에서 Momo가 최근에 삭제한 작업 폴더와 브랜치, 삭제 이유를 확인할 수 있습니다.
