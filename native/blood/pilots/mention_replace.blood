@@ -1,0 +1,34 @@
+namespace pilots.mention_replace
+
+@derive(std.Json)
+struct Replace { text: str, start: u64, query: str, name: str }
+
+@derive(std.Json)
+pub struct Edit { text: str, caret: u64 }
+
+pub fn splice(head: str, name: str, tail: str) -> Edit {
+    let inserted = "${head}@${name} "
+    let caret = std.utf16.utf8_to_utf16(inserted).len()
+    let skip: u64 = if tail.starts_with(" ") { 1 } else { 0 }
+    inserted.push(tail[skip..tail.len()])
+    Edit { text: inserted, caret }
+}
+
+fn replace(r: Replace) -> Edit {
+    let start = pilots.mention_query.offset(r.text, r.start)
+    let end = pilots.mention_query.offset(r.text, r.start + 1 + std.utf16.utf8_to_utf16(r.query).len())
+    splice(r.text[0..start], r.name, r.text[end..r.text.len()])
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Replace, Edit>(replace)?
+}
+
+test "replace the complete query" {
+    let edit = replace(Replace { text: "🚀@a ok", start: 2, query: "a", name: "한" })
+    assert edit.text == "🚀@한 ok" && edit.caret == 5
+}
+
+test "remove at most one following space" {
+    assert splice("", "A", "  b").text == "@A  b"
+}

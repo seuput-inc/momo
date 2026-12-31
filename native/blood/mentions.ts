@@ -1,5 +1,5 @@
 import { WORD_CHAR } from "../../resources/gui-bridge/word-char";
-import { mentionAt, mentionOptions } from "../../src/renderer/components/bots/rooms/room-mentions";
+import { mentionAt, mentionOptions, withMention } from "../../src/renderer/components/bots/rooms/room-mentions";
 import type { Compare } from "./verify";
 
 export function verifyMentions(compare: Compare) {
@@ -32,4 +32,15 @@ export function verifyMentions(compare: Compare) {
 			o.kind === "bot" ? "bot:" + o.bot.id : "everyone:" + o.name,
 		),
 	);
+
+	const heads = ["", " ", "안녕 ", "🚀", "a\n", "@old ", "x\t", "."];
+	const tails = ["", " ", "  end", "\t", "\n", "끝", "🚀"];
+	const choices = ["Ada", "Blue Ada", "한글", "🚀"];
+	const replacements = [];
+	for (const head of heads)
+		for (const query of ["", "a", "한 글", "🚀"])
+			for (const tail of tails)
+				for (const name of choices)
+					replacements.push({ text: head + "@" + query + tail, start: head.length, query, name });
+	compare("mention_replace", replacements, r => withMention(r.text, r, r.name));
 }
