@@ -481,3 +481,4 @@ The Blood timings use one check after changing one line in a warmed scratch copy
 | --- | --- | ---: | ---: | --- |
 | Blood | `query_clean` · [normalizeQuery](../src/renderer/lib/command-search.ts) | 600 | 36.23 | switch the leading separator to a backslash |
 | Blood | `list_target` · [listboxTarget](../src/renderer/lib/listbox-nav.ts) | 992 | 48.74 | advance six rows on PageDown |
+| Blood | `keyboard_room` · [keyboardInset and layoutKeyboardOpen](../src/renderer/lib/keyboard-inset.ts) | 1,600 | 58.70 | raise the layout loss threshold to 81 pixels |

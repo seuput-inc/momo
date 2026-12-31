@@ -1,0 +1,42 @@
+namespace pilots.keyboard_room
+
+@derive(Copy, std.Json)
+struct Screen {
+    height: f64, offset: f64, scale: f64,
+    inner: f64, baseline: f64, focused: bool,
+}
+
+@derive(Copy, std.Json)
+struct Room { inset: f64, open: bool }
+
+fn room(screen: Screen) -> Room {
+    let covered = if screen.scale > 1.01 {
+        screen.inner - screen.height * screen.scale
+    } else {
+        screen.inner - screen.height - screen.offset
+    }
+    Room {
+        inset: pilots.js_number.rounded(covered).max(0.0),
+        open: screen.focused && screen.baseline - screen.inner >= 80.0,
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Screen, Room>(room)?
+}
+
+test "zoom ignores panning while focused layout loss still counts" {
+    let result = room(Screen {
+        height: 160.0, offset: 24.0, scale: 2.0,
+        inner: 320.0, baseline: 400.0, focused: true,
+    })
+    assert result.inset == 0.0 && result.open
+}
+
+test "at the scale threshold subtract offset before rounding" {
+    let result = room(Screen {
+        height: 500.0, offset: 30.5, scale: 1.01,
+        inner: 600.0, baseline: 850.0, focused: false,
+    })
+    assert result.inset == 70.0 && !result.open
+}

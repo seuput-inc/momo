@@ -1,4 +1,5 @@
 import { normalizeQuery } from "../../src/renderer/lib/command-search";
+import { keyboardInset, layoutKeyboardOpen } from "../../src/renderer/lib/keyboard-inset";
 import { listboxTarget } from "../../src/renderer/lib/listbox-nav";
 import type { Compare } from "./verify";
 
@@ -22,4 +23,22 @@ export function verifyInput(compare: Compare) {
 		).flat(),
 	);
 	compare("list_target", moves, ({ key, index, count, wrap }) => listboxTarget(key, index, count, { wrap }));
+
+	const screens = [];
+	for (const inner of [320, 844]) {
+		for (const height of [inner, inner - 100.5, inner / 2, inner / 4]) {
+			for (const offset of [-1, 0, 20.25, 120]) {
+				for (const scale of [1, 1.01, 1.0101, 1.5, 2]) {
+					for (const loss of [-1, 0, 79.5, 80, 250]) {
+						for (const focused of [true, false])
+							screens.push({ height, offset, scale, inner, baseline: inner + loss, focused });
+					}
+				}
+			}
+		}
+	}
+	compare("keyboard_room", screens, ({ height, offset, scale, inner, baseline, focused }) => ({
+		inset: keyboardInset({ height, offsetTop: offset, scale }, inner),
+		open: layoutKeyboardOpen(baseline, inner, focused),
+	}));
 }
