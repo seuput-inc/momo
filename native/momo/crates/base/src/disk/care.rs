@@ -400,7 +400,10 @@ pub fn open_desktop(
     if automatic {
         if !isolated {
             rules::start_desktop(&service);
-            if let Some(hooks) = HOOKS.get() {
+            // Off on Windows until its tests pass on a runner (#1342).
+            if !cfg!(windows)
+                && let Some(hooks) = HOOKS.get()
+            {
                 (hooks.watch_merged)(service.scope.clone());
             }
         }
