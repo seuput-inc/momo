@@ -1,4 +1,4 @@
-import { hexToRgb, rgbToHex } from "../../src/renderer/lib/theme-color";
+import { hexToRgb, mix, rgbToHex } from "../../src/renderer/lib/theme-color";
 import type { Compare } from "./verify";
 
 function outcome<T>(compute: () => T) {
@@ -40,4 +40,12 @@ export function verifyColors(compare: Compare) {
 		for (const g of [0.49, 0.5, 1, 16.5, 99.9, 255.5]) channels.push({ r, g, b: 255 - r - g });
 	}
 	compare("color_hex", channels, ({ r, g, b }) => rgbToHex([r, g, b]));
+
+	const blends = palette.flatMap((a, i) =>
+		[-0.2, 0, 0.01, 0.25, 0.5, 0.8, 1, 1.25].map(t => ({ a, b: wrapped[255 - i], t })),
+	);
+	for (const bad of invalid.slice(0, 12)) {
+		blends.push({ a: bad, b: "#bad!", t: 1 }, { a: "#fff", b: bad, t: 0 });
+	}
+	compare("color_mix", blends, ({ a, b, t }) => outcome(() => mix(a, b, t)));
 }

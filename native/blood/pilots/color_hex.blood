@@ -23,3 +23,10 @@ test "clamp outliers and pad single digits" {
 test "round half channels upward without changing lower neighbours" {
     assert encode(pilots.color_parse.Rgb { r: 0.49999999999999994, g: 15.5, b: 254.5 }) == "#0010ff"
 }
+
+@derive(std.Json)
+pub struct Output { value: Option<str> = .None, error: Option<str> = .None }
+
+pub fn rejected(hex: str) -> Output {
+    Output { error: .Some(pilots.color_parse.invalid(hex)) }
+}
