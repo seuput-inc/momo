@@ -541,7 +541,12 @@ it("lists every group with nothing to check, move, close, snooze or add: a row o
 	}
 	// Beside the rows: the filter and each group's fold.
 	const others = controls().filter(node => !node.closest("[data-bot-item]"));
-	expect(others.map(named).filter(name => name !== "Filter")).toEqual(["Waiting2", "In progress1", "Planned3"]);
+	expect(others.map(named).filter(name => name !== "Filter")).toEqual([
+		"Needs input1",
+		"In progress1",
+		"Waiting1",
+		"Planned3",
+	]);
 });
 
 it("shows an item without a control that edits it, in any status and with no question to answer", async () => {
@@ -945,7 +950,7 @@ it("puts a project's picture before its name, and nothing on a row without one",
 	expect(document.querySelector("[data-bot-item-project], [data-item-project-mark]")).toBeNull();
 });
 
-it("shows all questions above other waits before Show more and omits canceled work", async () => {
+it("shows all questions without a fold above ordinary waits and omits canceled work", async () => {
 	const items: Item[] = Array.from({ length: 10 }, (_, i) => ({
 		...item,
 		id: `task-${i}`,
@@ -961,12 +966,11 @@ it("shows all questions above other waits before Show more and omits canceled wo
 		),
 	);
 	const rows = () =>
-		Array.from(document.querySelectorAll('[data-bot-items-group="waiting"] [data-bot-item]'), row =>
+		Array.from(document.querySelectorAll('[data-bot-items-group="needs_you"] [data-bot-item]'), row =>
 			Number(row.getAttribute("data-bot-item")),
 		);
 	expect(rows().sort((a, b) => a - b)).toEqual([4, 5, 6, 7, 8, 9, 10]);
-	await click('[data-bot-items-group="waiting"] [role=list] > button:last-child');
-	expect(rows().at(-1)).toBe(2);
+	expect(document.querySelector('[data-bot-items-group="waiting"] [data-bot-item="2"]')).not.toBeNull();
 	expect(document.querySelector('[data-bot-items-group="done"] [aria-expanded]')?.textContent).toBe("Done1");
 	await click('[data-bot-items-group="done"] [aria-expanded]');
 	expect(document.querySelector('[data-bot-item="1"]')).toBeNull();
