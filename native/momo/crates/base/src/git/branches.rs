@@ -3194,7 +3194,10 @@ pub mod tests {
         let (repo, tree) = repo_with(root.path(), "mapped", worker);
         let git = crate::git::run::test_support::git();
         let (cwd, wt) = (repo.to_str().unwrap(), tree.to_str().unwrap());
-        run(&tree, &["commit", "--allow-empty", "-qm", "unmerged"]);
+        // A real change: an empty commit adds nothing to `main`, so the rules' content check would call it merged.
+        std::fs::write(tree.join("work.txt"), "unmerged").unwrap();
+        run(&tree, &["add", "work.txt"]);
+        run(&tree, &["commit", "-qm", "unmerged"]);
         let tip = run(&tree, &["rev-parse", "HEAD"]);
         let tip = tip.trim();
         let all = "+refs/heads/*:refs/remotes/origin/*";

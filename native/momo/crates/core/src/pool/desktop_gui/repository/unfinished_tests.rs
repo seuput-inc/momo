@@ -403,21 +403,16 @@ async fn a_damaged_session_record_keeps_the_folder_through_a_save_and_a_restart(
     if !isolated("a_damaged_session_record_keeps_the_folder_through_a_save_and_a_restart") {
         return;
     }
+    let fixture = Fixture::new();
+    let (tree, unmerged) = (fixture.landed("held"), fixture.worker("unmerged"));
+    fixture.planned("item", "session", "tab");
+    let file = fixture.profile.path().join("agent-session-fates.json");
+    let beside = file.with_extension("unread.json");
+    let control = &fixture.control.0;
     for damage in ["state", "cwd"] {
-        let fixture = Fixture::new();
-        let (tree, unmerged) = (fixture.landed("held"), fixture.worker("unmerged"));
-        fixture.planned("item", "session", "tab");
-        let file = fixture.profile.path().join("agent-session-fates.json");
         let mut row = json!({"ids":["tab"],"title":"","cwd":tree,"state":"closed","at":1,"by":""});
         row[damage] = json!(7);
         std::fs::write(&file, json!([row]).to_string()).unwrap();
-        let control = &fixture.control.0;
-        let sweep = || {
-            desktop_control::LISTED.scope(
-                Box::new(|| json!([])),
-                retired::sweep(&fixture.ctx, Scope::detached(), u64::MAX, "pressure"),
-            )
-        };
         for stage in ["read", "saved", "restarted"] {
             if stage == "saved" {
                 let next = FatedSession {
@@ -429,20 +424,24 @@ async fn a_damaged_session_record_keeps_the_folder_through_a_save_and_a_restart(
                 *control.fates() = SessionFates::new(Some(file.clone()));
             }
             // Refused whole or folder by folder: nothing may go either way.
-            let _ = sweep().await;
+            let sweep = retired::sweep(&fixture.ctx, Scope::detached(), u64::MAX, "pressure");
+            let _ = desktop_control::LISTED
+                .scope(Box::new(|| json!([])), sweep)
+                .await;
             assert!(
                 there(&tree) && fixture.has_branch("held"),
                 "{damage} {stage}"
             );
             assert!(there(&unmerged), "{damage} {stage}");
         }
-        drop(fixture);
-        let home = paths::momo_home().canonicalize().unwrap();
-        for made in [
-            home.join("project"),
-            paths::workspaces_root(&home).join("project"),
-        ] {
-            std::fs::remove_dir_all(made).unwrap();
-        }
+        std::fs::remove_file(&beside).unwrap();
     }
+    // With the record readable and the item over, only the unmerged work stays.
+    std::fs::write(&file, "[]").unwrap();
+    *control.fates() = SessionFates::new(Some(file));
+    let close = |item: &mut ItemRecord| item.status = "done".into();
+    control.items().change("item", close).unwrap();
+    fixture.pressure().await;
+    assert!(!there(&tree) && !fixture.has_branch("held"));
+    assert!(there(&unmerged) && fixture.has_branch("unmerged"));
 }
