@@ -688,3 +688,17 @@ costs with the renderer. They never read a session or contact a provider.
 | Blood | context_tone · [contextTone](../src/renderer/lib/context-usage.ts) | 145 | 30.28 | warn at 84% of compaction threshold |
 | Blood | token_rate · [reportedOutputTokens, turnMeterTokens and averageTokensPerSecond](../src/renderer/lib/turn-meter.ts) | 216 | 39.30 | include 100 ms readings |
 | Blood | message_usage · [readMessageUsage](../src/renderer/lib/turn-meter.ts) | 1,536 | 36.67 | exclude known zero costs |
+| Blood | usage_group · [summarizeMessagesUsage](../src/renderer/lib/turn-meter.ts) | 1,297 | 37.43 | use either price flag to mark partial costs |
+
+Inputs use finite numeric readings. A missing breakdown uses a zero window
+and null usage. A missing price uses a null total. Group comparisons cover
+the empty group and ordered pairs of assistant and user messages. The group
+pilot reuses message normalization and the generation time threshold.
+
+At the start, eight jobs were waiting for heavy checks and the internal SSD
+had 5,811,480 KiB available. Rust work moves to milestone 23.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 3,859 | 107 | 77,795 |

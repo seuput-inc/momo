@@ -1,0 +1,49 @@
+namespace pilots.usage_group
+
+@derive(std.Json)
+struct Message { assistant: bool, duration: f64, usage: pilots.message_usage.Record }
+
+@derive(Copy, std.Json)
+struct Summary { tokens: f64, cost: f64, costKnown: bool, costPartial: bool, rate: f64 }
+
+fn summarize(group: Vec<Message>) -> Summary {
+    let tokens = 0.0
+    let cost = 0.0
+    let priced = false
+    let unpriced = false
+    let timed = 0.0
+    let duration = 0.0
+    for message in group {
+        if !message.assistant { continue }
+        let .Some(usage) = pilots.message_usage.read(message.usage) else { continue }
+        tokens += usage.totalTokens
+        if usage.costTotal is .Some(amount) {
+            priced = true
+            cost += amount
+            unpriced = unpriced || usage.costPartial
+        } else {
+            unpriced = true
+        }
+        if usage.output > 0.0 && pilots.token_rate.timed(message.duration) {
+            timed += usage.output
+            duration += message.duration
+        }
+    }
+    Summary { tokens, cost, costKnown: priced, costPartial: priced && unpriced,
+        rate: pilots.token_rate.average(timed, duration) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Vec<Message>, Summary>(summarize)?
+}
+
+test "no price is not a partial price" {
+    let result = summarize([])
+    assert !result.costKnown && !result.costPartial
+}
+
+test "short output contributes tokens but no rate" {
+    let result = summarize([Message { assistant: true, duration: 100.0,
+        usage: pilots.message_usage.Record { output: 4.0, cost: pilots.message_usage.Cost {} } }])
+    assert result.tokens == 4.0 && result.rate == 0.0
+}

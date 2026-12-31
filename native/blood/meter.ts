@@ -4,6 +4,7 @@ import {
 	EMPTY_TURN_METER,
 	readMessageUsage,
 	reportedOutputTokens,
+	summarizeMessagesUsage,
 	turnMeterTokens,
 } from "../../src/renderer/lib/turn-meter";
 import type { Compare } from "./verify";
@@ -47,31 +48,55 @@ export function verifyMeter(compare: Compare) {
 		return { tokens, rate: averageTokensPerSecond(tokens, duration) };
 	});
 	const records = [];
-	for (const input of [-1, 0, 10])
-		for (const output of [0, 7])
-			for (const totalTokens of [0, 42]) {
-				for (const cacheRead of [0, 3])
-					for (const cacheWrite of [0, 4])
-						for (const total of [null, -1, 0, 0.125]) {
-							for (const costKnown of [false, true])
-								for (const costPartial of [false, true])
-									for (const aggregate of [false, true]) {
-										records.push({
-											input,
-											output,
-											totalTokens,
-											cacheRead,
-											cacheWrite,
-											cost: { total },
-											costKnown,
-											costPartial,
-											aggregate,
-										});
-									}
-						}
+	for (const input of [-1, 0, 10]) {
+		for (const total of [null, -1, 0, 0.125]) {
+			for (let flags = 0; flags < 128; flags++) {
+				records.push({
+					input,
+					output: flags & 1 ? 7 : 0,
+					totalTokens: flags & 2 ? 42 : 0,
+					cacheRead: flags & 4 ? 3 : 0,
+					cacheWrite: flags & 8 ? 4 : 0,
+					cost: { total },
+					costKnown: Boolean(flags & 16),
+					costPartial: Boolean(flags & 32),
+					aggregate: Boolean(flags & 64),
+				});
 			}
+		}
+	}
 	compare("message_usage", records, record => {
 		const usage = readMessageUsage(record);
 		return usage && { ...usage, costTotal: usage.costTotal ?? null };
 	});
+	const messages: {
+		assistant: boolean;
+		duration: number;
+		usage: { output: number; cost: { total: number | null }; costPartial: boolean };
+	}[] = [];
+	for (const assistant of [false, true])
+		for (const duration of [100, 101, 750]) {
+			for (const [output, total, costPartial] of [
+				[0, null, false],
+				[0, 1, false],
+				[5, 0, false],
+				[7, null, false],
+				[10, 0.25, true],
+				[20, 0.5, false],
+			] as const) {
+				messages.push({ assistant, duration, usage: { output, cost: { total }, costPartial } });
+			}
+		}
+	const groups = [[], ...messages.flatMap(a => messages.map(b => [a, b]))];
+	compare("usage_group", groups, group =>
+		summarizeMessagesUsage(
+			group.map(({ assistant, duration, usage }) => ({
+				role: assistant ? "assistant" : "user",
+				content: [],
+				timestamp: 0,
+				duration,
+				usage,
+			})),
+		),
+	);
 }
