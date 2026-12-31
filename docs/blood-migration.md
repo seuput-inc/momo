@@ -970,3 +970,4 @@ for synthetic nonnumeric keys. A null result denotes an omitted patch field.
 | Blood | side_alias · [set-group-alias](../src/shared/sidebar-prefs.ts) | 128 | 40.38 | invert key match |
 | Blood | side_rename · [rename-project-group](../src/shared/sidebar-prefs.ts) | 192 | 37.74 | invert source match |
 | Blood | side_entry · [set-entry](../src/shared/sidebar-prefs.ts) | 652 | 36.84 | lower entry cap |
+| Blood | workspace_touch · [touch-workspace](../src/shared/sidebar-prefs.ts) | 168 | 44.65 | advance two ticks |

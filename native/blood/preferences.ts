@@ -56,4 +56,24 @@ export function verifyPreferences(compare: Compare) {
 			})[q.field],
 		),
 	);
+
+	const recent = (map: Record<string, number>) => Object.entries(map).map(([key, at]) => ({ key, at }));
+	const times = (list: { key: string; at: number }[]) => Object.fromEntries(list.map(r => [r.key, r.at]));
+	const workspaces = [0, 1, 4, 99, 100, 101].map(size =>
+		Array.from({ length: size }, (_, i) => ({ key: "/w" + i, at: 1 + (i % 7) })),
+	);
+	const touches = workspaces.flatMap(current =>
+		["/w0", "/w3", "/w99", "/new"].flatMap(cwd =>
+			[-1, 0, 1, 7, 8, 9, 1700000000000].map(now => ({ current, cwd, now })),
+		),
+	);
+	compare("workspace_touch", touches, q =>
+		recent(
+			sidebarPatch(
+				readSidebarPrefs({ workspaceLastUsed: times(q.current) }),
+				{ op: "touch-workspace", cwd: q.cwd },
+				q.now,
+			).workspaceLastUsed!,
+		),
+	);
 }
