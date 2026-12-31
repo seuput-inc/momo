@@ -3575,6 +3575,7 @@ pub(super) mod tests {
         assert_eq!(kept[0].content, "4");
         assert_eq!(kept[38].role, "user");
         assert_eq!(kept[38].content, "question");
+        assert_eq!(json!(kept[38])["attribution"], "agent");
         assert_eq!(kept[39].content, "one\ntwo");
     }
 

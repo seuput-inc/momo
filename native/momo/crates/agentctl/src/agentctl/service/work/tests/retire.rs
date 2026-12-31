@@ -1036,11 +1036,13 @@ async fn momo_sessions_of_a_folder_tells_what_a_cleanup_has_to_confirm() {
             row("/s/words.jsonl", &at),
             row("/s/lost.jsonl", &at),
             row("/s/nobodys.jsonl", &at),
+            row("/s/typing.jsonl", &at),
+            row("/s/unassigned.jsonl", &at),
             row(&codex_ref("codex-over"), &at),
             row(&codex_ref("codex-nobodys"), &at)
         ])),
         "storedMessages" => Some(match args["session"]["path"].as_str().unwrap() {
-            "/s/words.jsonl" => typed_run(),
+            "/s/words.jsonl" | "/s/unassigned.jsonl" => typed_run(),
             "/s/lost.jsonl" => json!([]),
             _ => agent_run("Done.\nResult: ok"),
         }),
@@ -1052,9 +1054,9 @@ async fn momo_sessions_of_a_folder_tells_what_a_cleanup_has_to_confirm() {
             json!({ "title": id, "cwd": here, "sessionPath": format!("/s/{id}.jsonl"), "userTouched": typed }),
         )
     };
-    let world = json!({ "enabled": true, "windowOf": { "bot1": "w", "typing": "w", "again": "w2" },
+    let world = json!({ "enabled": true, "windowOf": { "bot1": "w", "typing": "w", "again": "w2", "unassigned": "w" },
                         "tabs": [tab("bot1", json!({ "sessionPath": "/s/bot.jsonl" })),
-                                 open("typing", true), open("again", false)] });
+                                 open("typing", true), open("again", false), open("unassigned", false)] });
     let (control, _) = rig_files(world, Caps::default(), &retire_files(&root), reply);
     for (name, status) in [
         ("over", "done"),
@@ -1101,9 +1103,20 @@ async fn momo_sessions_of_a_folder_tells_what_a_cleanup_has_to_confirm() {
         assert!(row.contains(status) && row.contains(typed), "{name}: {row}");
     }
     for name in ["/s/nobodys", &codex_ref("codex-nobodys")] {
-        assert!(!row_of(&saved, name).contains("the user typed"), "{saved}");
+        assert!(
+            row_of(&saved, name).contains("the user typed nothing into it"),
+            "{saved}"
+        );
     }
     let shown = list(json!({ "scope": "app", "folder": here })).await;
+    for list in [&saved, &shown] {
+        for name in ["unassigned", "typing"] {
+            let row = row_of(list, name);
+            assert!(row.contains("the user typed into it"), "{row}");
+            assert!(row.contains("auto-close blocked"), "{row}");
+            assert!(!row.contains("이 폴더는"), "{row}");
+        }
+    }
     let typing = row_of(&shown, "typing");
     assert!(
         typing.contains("is done; the user typed into it"),

@@ -2040,6 +2040,36 @@ mod tests {
             let messages: Vec<AgentMessage> = serde_json::from_value(json!(rows)).unwrap();
             saved_transcript_ending(&messages)
         };
+        // A routine delivers a waking Note, independently of any item binding.
+        use crate::agentctl::rules::mail::{Mail, MailKind, mail_details, mail_text};
+        let mut note = Mail::new("wake-run", "momo", "Daily", "", MailKind::Note, "Check", 1.);
+        note.instruction = Some("One of your routines started this turn: act on it now.".into());
+        let wake_key = format!("momo-mail:{}", crate::sha256_hex(note.id.as_bytes()));
+        let wake_body = mail_text(&note);
+        let wake = format!("[{wake_key}]\n{wake_body}");
+        let mut receipt = SessionMail {
+            key: wake_key.clone(),
+            content: json!(wake_body),
+            details: mail_details(&note),
+            ..mail.clone()
+        };
+        receipt.details["wakeScope"] = json!("none");
+        let scheduled =
+            |mail: &SessionMail| ending(Some(mail), &wake_key, &wake, false).person_prompted;
+        assert!(!scheduled(&receipt));
+        assert!(ending(None, &wake_key, &wake, false).person_prompted);
+        assert!(ending(Some(&receipt), "turn", &wake, false).person_prompted);
+        assert!(ending(Some(&receipt), &wake_key, &format!("{wake} extra"), false).person_prompted);
+        assert!(ending(Some(&receipt), &wake_key, &wake, true).person_prompted);
+        let mut other = receipt.clone();
+        other.details["from"] = json!("someone");
+        assert!(scheduled(&other));
+        other = receipt.clone();
+        other.wake = false;
+        assert!(scheduled(&other));
+        other = receipt.clone();
+        other.accepted = true;
+        assert!(scheduled(&other));
         let done = ending(Some(&mail), &key, &prompt, false);
         assert!(done.replied);
         assert!(!done.person_prompted);

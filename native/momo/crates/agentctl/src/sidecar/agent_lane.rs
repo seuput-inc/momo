@@ -12347,6 +12347,18 @@ the task"
     }
 
     #[test]
+    fn worker_history_confirmed_aside_preserves_source_during_account_switch() {
+        let mut bridge = AgentTranscriptBridge::default();
+        let id = bridge.stage_message("tab", "same words", &[], None, 1, Some("aside".into()));
+        assert!(bridge.extract_history_messages().is_empty());
+        assert_eq!(bridge.confirm_aside(&id).as_deref(), Some("aside"));
+        bridge.record_user_message("tab", "same words", &[], None, 2);
+        let history = json!(bridge.extract_history_messages());
+        assert_eq!(history[0]["attribution"], "agent");
+        assert!(history[1].get("attribution").is_none());
+    }
+
+    #[test]
     fn a_late_steer_acknowledgement_does_not_reopen_the_finished_turn() {
         let mut bridge = AgentTranscriptBridge::default();
         let id = bridge.record_user_message("tab", "late", &[], None, 1);

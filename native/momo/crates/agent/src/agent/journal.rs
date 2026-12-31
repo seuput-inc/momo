@@ -5919,6 +5919,37 @@ mod tests {
     }
 
     #[test]
+    fn worker_history_steer_and_dispatch_survive_journal_move_without_covering_a_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path()));
+        let mut journal = open_cli(&store);
+        let mut input = TurnInput::text("First");
+        input.turn_id = Some(dispatch_turn_id(&input.prompt));
+        input.turn_gen = Some(1);
+        journal.record_input(&input).unwrap();
+        input.prompt = "Steered".into();
+        input.turn_id = Some(dispatch_turn_id(&input.prompt));
+        journal.record_steer(&input).unwrap();
+        input.turn_id = None;
+        journal.record_steer(&input).unwrap();
+        journal
+            .observe_event(&turn_end(TurnFinishReason::Completed), Some(1))
+            .unwrap();
+        journal.continue_as("moved", 0).unwrap();
+        let rows = CliTranscriptJournal::new(
+            crash_backend(),
+            "/repo".into(),
+            None,
+            Some(store),
+            Some("moved"),
+        )
+        .omp_messages();
+        assert_eq!(rows[0]["attribution"], "agent");
+        assert_eq!(rows[1]["attribution"], "agent");
+        assert!(rows[2].get("attribution").is_none());
+    }
+
+    #[test]
     fn steering_does_not_end_a_turn_or_forget_its_open_tool() {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(JournalStore::new(dir.path()));
