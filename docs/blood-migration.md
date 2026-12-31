@@ -398,3 +398,21 @@ parser. A dot-only alpha matches its pattern and yields `#NaNNaNNaN` over a vali
 | color_mix | 2,072 | 30.83 | cap the red channel blend weight at one |
 | color_hue | 4,364 | 39.27 | wrap only above 360 degrees |
 | color_flatten | 1,834 | 36.56 | split the rgba fields on commas alone |
+
+## Thirteenth milestone
+
+[Formatting fixtures](../native/blood/formats.ts) use synthetic durations, paths, text and tasks.
+The verifier calls the original exported functions without starting the app or accessing real
+session data. Duration inputs are finite milliseconds within the JS safe integer range.
+
+| Order and source | Comparison | Boundary to preserve |
+| --- | --- | --- |
+| 1. [formatSpanCompact](../src/renderer/lib/format.ts) | Countdown text | Floor elapsed seconds and omit zero secondary units. |
+| 2. [formatPlayTime](../src/renderer/lib/format.ts) | Player clock | Round to seconds before carrying into minutes and unbounded hours. |
+| 3. [basename and dirname](../src/renderer/lib/format.ts) | Both path components | Preserve repeated separators, bare names and roots without filesystem resolution. |
+| 4. [headLines](../src/renderer/lib/format.ts) | Head and omitted line count | Apply the UTF-16 cap before the line limit. Count lines beyond the cap. |
+| 5. [formatTodoMarkdown](../src/renderer/lib/transcript-format.ts) | Complete task list | Preserve phase order, status suffixes, blank lines and final whitespace trimming. |
+
+| Entry | Matches | Single-line check (ms) | Edit in disposable copy |
+| --- | ---: | ---: | --- |
+| compact_span | 279 | 48.69 | keep hours through the first full day |
