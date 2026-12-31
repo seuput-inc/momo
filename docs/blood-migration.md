@@ -815,3 +815,4 @@ Missing worker state and stage are optional fields.
 | Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | Blood | board_work · [boardWork](../src/renderer/components/bots/items/item-status.ts) | 126 | 41.44 | invert review stage guard |
+| Blood | board_group · [itemGroup](../src/renderer/components/bots/items/item-status.ts) | 168 | 36.42 | require snooze and queue together |
