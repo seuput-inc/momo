@@ -6427,6 +6427,7 @@ pub mod tests {
                 ("outside", "read_file", &read_external),
             ]),
             scripted_round(&[]),
+            scripted_round(&[("r2", "read_file", &read_external)]),
             scripted_round(&[("w2", "write_file", &write_external)]),
             scripted_round(&[]),
         ]));
