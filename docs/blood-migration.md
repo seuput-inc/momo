@@ -590,3 +590,12 @@ used Blood and the Rust utility moves to milestone 19.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 1,027 | 87 | 59,782 |
+
+## Milestone 19
+
+[Preview fixtures](../native/blood/preview.ts) use synthetic data. They do not
+start a browser, open a connection or dispatch input to a device.
+
+| Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| Blood | profile_name · [previewProfileName](../src/shared/preview-profiles.ts) | 510 | 26.84 | allow 41 code points |
