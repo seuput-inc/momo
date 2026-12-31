@@ -192,7 +192,7 @@ html[data-input="touch"] .omp-edge-zone {
 	width: 10px;
 	touch-action: none;
 }
-html[data-shell="phone"] kbd:not(.markdown-body kbd, .omp-next-chip kbd, .omp-prompt-hint kbd) {
+html[data-shell="phone"] kbd:not(.markdown-body kbd) {
 	display: none;
 }
 
@@ -514,16 +514,28 @@ html[data-shell]:not([data-shell="phone"]) .omp-titlebar {
 
 /* The context ring at the scroller's end: 28 px, so 8 px reaches 36 (it reached 32 at 4 px, 22 Oct 2026 audit). */
 html[data-input="touch"] .omp-next-chips[data-touch] {
+	flex-wrap: nowrap;
 	gap: 8px;
 	height: 32px;
 	margin-bottom: 4px;
 	padding-block: 2px;
+	overflow-x: auto;
+	overflow-y: hidden;
+	overscroll-behavior-x: contain;
+	scrollbar-width: none;
+	-webkit-overflow-scrolling: touch;
 	--hit-gap-x: 8px;
 	--hit-gap-y: 4px;
 }
 
+html[data-input="touch"] .omp-next-chips[data-touch]::-webkit-scrollbar {
+	display: none;
+}
+
 html[data-input="touch"] .omp-next-chips[data-touch] .omp-next-chip {
+	flex: 0 0 auto;
 	height: 28px;
+	max-width: 70vw;
 	-webkit-touch-callout: none;
 	user-select: none;
 }

@@ -71,17 +71,17 @@ afterEach(async () => {
 });
 
 describe("InputArea prompt suggestions on touch", () => {
-	it("shows the best candidate as the placeholder, and no key hints", async () => {
+	it("shows the best candidate as the first chip, never as the placeholder, and no key hints", async () => {
 		await mount();
 		await suggest("best one", "second option", "third option");
-		expect(placeholder()).toBe("best one");
+		expect(placeholder()).toBe(translate("input.placeholder.idle"));
 		const buttons = chipButtons();
-		expect(buttons.map(button => button.textContent)).toEqual(["second option", "third option"]);
+		expect(buttons.map(button => button.textContent)).toEqual(["best one", "second option", "third option"]);
 		for (const button of buttons) {
 			expect(button.querySelector("kbd")).toBeNull();
 			expect(button.getAttribute("aria-keyshortcuts")).toBeNull();
 		}
-		// The Tab / ⌥1 hint over the field and a Kbd anywhere in the suggestion row are desktop-only.
+		// The Tab / → hint over the field and a Kbd anywhere in the suggestion row are desktop-only.
 		expect(document.querySelector(".omp-next-chips kbd")).toBeNull();
 		expect(document.body.textContent).not.toContain(translate("input.suggestion.accept"));
 		expect(document.querySelector(".omp-next-chips")?.getAttribute("data-touch")).toBe("true");
@@ -90,7 +90,7 @@ describe("InputArea prompt suggestions on touch", () => {
 	it("a tap fills the composer with the text and sends nothing", async () => {
 		const { prompt, rpcCommand } = await mount();
 		await suggest("best one", "second option");
-		await fire("onClick", chipButtons()[0]);
+		await fire("onClick", chipButtons()[1]);
 		expect(useComposerStore.getState().draft).toBe("second option");
 		expect(prompt).not.toHaveBeenCalled();
 		expect(rpcCommand.mock.calls.some(([command]) => command.type === "prompt")).toBe(false);
@@ -101,7 +101,7 @@ describe("InputArea prompt suggestions on touch", () => {
 		const { prompt } = await mount();
 		await suggest("best one", "second option");
 		await fire("onContextMenu", chipButtons()[0]);
-		expect(document.querySelectorAll(".omp-next-chips button")).toHaveLength(1);
+		expect(document.querySelectorAll(".omp-next-chips button")).toHaveLength(2);
 		expect(useComposerStore.getState().draft).toBe("");
 		expect(prompt).not.toHaveBeenCalled();
 	});
@@ -110,9 +110,7 @@ describe("InputArea prompt suggestions on touch", () => {
 		await mount();
 		expect(document.querySelector(".omp-next-chips:not([data-away])")).toBeNull();
 		await suggest("only best");
-		expect(document.querySelector(".omp-next-chips")).toBeNull();
-		await fire("onClick", document.querySelector("[data-next-accept]"));
-		expect(useComposerStore.getState().draft).toBe("only best");
+		expect(chipButtons()).toHaveLength(1);
 		await typeInto("a");
 		expect(chipButtons()).toHaveLength(0);
 	});
@@ -124,12 +122,12 @@ describe("InputArea prompt suggestions on touch", () => {
 		expect(document.querySelector("[data-status-row]")).toBeNull();
 		expect(document.querySelector(".omp-composer-box .omp-next-chips")).toBeNull();
 		expect(document.querySelector(".omp-next-chips")).not.toBeNull();
-		expect(chipButtons().map(button => button.textContent)).toEqual(["second option"]);
+		expect(chipButtons().map(button => button.textContent)).toEqual(["best one", "second option"]);
 		await typeInto("a");
 		expect(chipButtons()).toHaveLength(0);
 		// Tapping a chip still fills the field and sends nothing.
 		await typeInto("");
-		await fire("onClick", chipButtons()[0]);
+		await fire("onClick", chipButtons()[1]);
 		expect(useComposerStore.getState().draft).toBe("second option");
 		expect(prompt).not.toHaveBeenCalled();
 	});

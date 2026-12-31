@@ -332,7 +332,7 @@ describe("InputArea suggestion chips", () => {
 		expect(buttons[1]?.getAttribute("aria-label")).toBe(
 			translate("input.chips.chip", { index: 3, text: "third option" }),
 		);
-		expect(buttons[0]?.querySelector(".truncate")?.textContent).toBe("second option");
+		expect(buttons[0]?.querySelector(".omp-next-chip-text")?.textContent).toBe("second option");
 		expect(buttons[0]?.getAttribute("title")).toBe("second option");
 		expect(buttons[0]?.getAttribute("type")).toBe("button");
 		expect(buttons[0]?.querySelector("kbd")?.textContent).toMatch(/2$/);
