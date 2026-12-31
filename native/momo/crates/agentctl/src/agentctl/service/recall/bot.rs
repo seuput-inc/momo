@@ -166,7 +166,9 @@ impl Matches {
         self.search(
             query,
             row,
-            index.messages(&mut file, query, &mut partial),
+            index
+                .messages(&mut file, query, &mut partial)
+                .map(|(owner, text)| (owner, text, None)),
             limit,
         );
         self.partial = partial;
