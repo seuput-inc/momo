@@ -869,3 +869,16 @@ classification of each UTF-16 unit and lowercase search strings.
 | Blood | mention_options · [mentionOptions](../src/renderer/components/bots/rooms/room-mentions.ts) | 208 | 30.48 | require three members |
 | Blood | mention_replace · [withMention](../src/renderer/components/bots/rooms/room-mentions.ts) | 896 | 34.93 | remove underscore instead of space |
 | Blood | mention_put · [putMention](../src/renderer/components/bots/rooms/room-mentions.ts) | 364 | 30.60 | invert whitespace guard |
+| Blood | mention_prose · [spokenText](../src/renderer/components/bots/rooms/room-mentions.ts) | 530 | 36.42 | allow a longer closing run |
+
+Options distinguish bot IDs from localized everyone aliases. The editing
+pilots compare both text and UTF-16 caret positions. Code masking reuses
+the streaming fence scanner and preserves UTF-16 offsets.
+
+At the start, 18 jobs were waiting for heavy checks and the internal SSD had
+10,629,604 KiB available. Rust work moves to milestone 30.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 2,518 | 142 | 105,434 |

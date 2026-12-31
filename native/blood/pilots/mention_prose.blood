@@ -1,0 +1,66 @@
+namespace pilots.mention_prose
+
+@derive(std.Json)
+struct Post { text: str, streaming: bool }
+
+fn blank(mut out: str, units: u64) {
+    for _ in 0..units { out.push(" ") }
+}
+
+fn prose(mut out: str, text: str, streaming: bool) {
+    let at: u64 = 0
+    let from: u64 = 0
+    while at < text.len() {
+        if text.byte(at) != 96 { at += 1; continue }
+        out.push(text[from..at])
+        let start = at
+        while at < text.len() && text.byte(at) == 96 { at += 1 }
+        let width = at - start
+        let scan = at
+        let last = true
+        while scan < text.len() {
+            if text.byte(scan) != 96 { scan += 1; continue }
+            last = false
+            let run = scan
+            while scan < text.len() && text.byte(scan) == 96 { scan += 1 }
+            if scan - run == width { at = scan; break }
+        }
+        if streaming && last && !text[at..text.len()].contains("\n") { at = text.len() }
+        blank(mut out, std.utf16.utf8_to_utf16(text[start..at]).len())
+        from = at
+    }
+    out.push(text[from..text.len()])
+}
+
+fn spoken(p: Post) -> str {
+    let ranges = pilots.stream_fences.ranges(p.text)
+    let out = ""
+    let from: u64 = 0
+    let units: u64 = 0
+    for span in ranges.closed {
+        let start = from + pilots.mention_query.offset(p.text[from..p.text.len()], span.start - units)
+        prose(mut out, p.text[from..start], false)
+        blank(mut out, span.end - span.start)
+        from = start + pilots.mention_query.offset(p.text[start..p.text.len()], span.end - span.start)
+        units = span.end
+    }
+    let tail = p.text[from..p.text.len()]
+    let size = std.utf16.utf8_to_utf16(tail).len()
+    let visible = (ranges.open ?? (units + size)) - units
+    prose(mut out, tail[0..pilots.mention_query.offset(tail, visible)], p.streaming)
+    blank(mut out, size - visible)
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Post, str>(spoken)?
+}
+
+test "mask code by UTF-16 length" {
+    assert spoken(Post { text: "`🚀` @a", streaming: false }) == "     @a"
+}
+
+test "only a growing line hides the unfinished tail" {
+    assert spoken(Post { text: "`@a", streaming: true }) == "   "
+    assert spoken(Post { text: "`@a", streaming: false }) == " @a"
+}

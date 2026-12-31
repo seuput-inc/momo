@@ -3,6 +3,7 @@ import {
 	mentionAt,
 	mentionOptions,
 	putMention,
+	spokenText,
 	withMention,
 } from "../../src/renderer/components/bots/rooms/room-mentions";
 import type { Compare } from "./verify";
@@ -54,4 +55,24 @@ export function verifyMentions(compare: Compare) {
 		for (const tail of tails)
 			for (const name of choices) insertions.push({ text: head + tail, caret: head.length, name });
 	compare("mention_put", insertions, r => putMention(r.text, r.caret, r.name));
+
+	const posts = new Set<string>();
+	for (const prefix of ["", "🚀 ", "@a ", "`before\n", "a\n~~~\nb\n~~~\n"])
+		for (const code of [
+			"plain",
+			"`@x`",
+			"``@x`a``",
+			"`@x",
+			"`a``b",
+			"`가\n@x`",
+			"~~~\n@x",
+			"~~~\n🚀\n~~~\n",
+			"```ts\n@x\n```\n",
+		])
+			for (const suffix of ["", " @b", "`", "\n@b", "\n~~~\n", "\n`@a`"]) posts.add(prefix + code + suffix);
+	compare(
+		"mention_prose",
+		[...posts].flatMap(text => [false, true].map(streaming => ({ text, streaming }))),
+		r => spokenText(r.text, r.streaming),
+	);
 }

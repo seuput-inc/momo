@@ -1,10 +1,10 @@
 namespace pilots.stream_fences
 
 @derive(Copy, std.Json)
-struct Range { start: u64, end: u64 }
+pub struct Range { start: u64, end: u64 }
 
 @derive(std.Json)
-struct Ranges { open: Option<u64>, closed: Vec<Range> }
+pub struct Ranges { open: Option<u64>, closed: Vec<Range> }
 
 @derive(Copy)
 pub struct Position { bytes: u64 = 0, units: u64 = 0 }
@@ -19,7 +19,7 @@ pub fn advance_line(mut end: Position, line: str, size: u64) -> bool {
     true
 }
 
-fn ranges(text: str) -> Ranges {
+pub fn ranges(text: str) -> Ranges {
     let fence = pilots.code_fence.Fence {}
     let closed = Vec.new<Range>()
     let start: u64 = 0
