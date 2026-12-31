@@ -165,8 +165,7 @@ impl Default for Context {
 
 /// Orca's merge evidence (`src/main/ipc/workspace-cleanup/workspace-cleanup-merge-evidence.ts` at d75eb51c, MIT;
 /// ported without a pull request review, which Momo does not read): measured against the repository's default branch
-/// (`refs/remotes/origin/HEAD`, else origin's or the local `main`/`master`), never against whatever the main checkout
-/// has checked out.
+/// (`default_branch`), never against whatever the main checkout has checked out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Merge {
     /// Commits on HEAD the default branch does not have (`rev-list --count <default>..HEAD`).
@@ -406,7 +405,7 @@ pub fn saved_branch(branch: &str) -> bool {
 
 /// The branch name a default ref names (`refs/remotes/origin/release/stable` and `refs/heads/release/stable` are both
 /// `release/stable`); none for any other ref.
-pub fn default_branch_name(reference: &str) -> Option<&str> {
+fn default_branch_name(reference: &str) -> Option<&str> {
     reference
         .strip_prefix("refs/remotes/origin/")
         .or_else(|| reference.strip_prefix("refs/heads/"))
@@ -421,37 +420,156 @@ fn reasons_of(evidence: Option<&GitEvidence>) -> Vec<Reason> {
     }
 }
 
-/// Orca's default base probes (`DEFAULT_BASE_REF_PROBES`, `git-default-base-ref.ts`), after `refs/remotes/origin/HEAD`.
-const DEFAULT_PROBES: [&str; 4] = [
+const ORIGIN_HEAD: &str = "refs/remotes/origin/HEAD";
+
+/// Tried after `origin/HEAD`. Orca's probes (`DEFAULT_BASE_REF_PROBES`, `git-default-base-ref.ts`) also guess
+/// `origin/master`; here only `origin/HEAD` can name that one, because a guess must not delete work (#1355).
+const DEFAULT_PROBES: [&str; 3] = [
     "refs/remotes/origin/main",
-    "refs/remotes/origin/master",
     "refs/heads/main",
     "refs/heads/master",
 ];
 
-/// The repository's default branch as a full ref name (Orca's `readDefaultBaseRefViaExec`); none when it has none.
-pub async fn default_base(git: &Git, primary: &str) -> Result<Option<String>, Fault> {
+/// The repository's default branch as cleanup may use it.
+pub struct DefaultBranch {
+    /// What `origin/HEAD` names, proven or not: enough to protect that branch, never to delete against it.
+    head: Option<String>,
+    /// The full ref work is measured against; none when nothing proves one.
+    pub base: Option<String>,
+}
+
+impl DefaultBranch {
+    pub fn is(&self, branch: &str) -> bool {
+        [&self.head, &self.base]
+            .into_iter()
+            .flatten()
+            .any(|reference| default_branch_name(reference) == Some(branch))
+    }
+}
+
+pub async fn default_branch(git: &Git, primary: &str) -> Result<DefaultBranch, Fault> {
     let mut args = vec![
         "for-each-ref",
         "--format=%(refname)%00%(symref)",
-        "refs/remotes/origin/HEAD",
+        ORIGIN_HEAD,
     ];
     args.extend(DEFAULT_PROBES);
     let listed = git.text(primary, &args).await?;
+    let mut head = None;
     let mut present = Vec::new();
     for line in listed.lines() {
-        let Some((name, target)) = line.split_once('\0') else {
-            continue;
-        };
-        if name == "refs/remotes/origin/HEAD" && !target.is_empty() {
-            return Ok(Some(target.to_owned()));
+        match line.split_once('\0') {
+            Some((ORIGIN_HEAD, target)) if !target.is_empty() => head = Some(target.to_owned()),
+            // A symbolic ref is another branch under this name.
+            Some((name, "")) => present.push(name.to_owned()),
+            _ => {}
         }
-        present.push(name.to_owned());
     }
-    Ok(DEFAULT_PROBES
+    present.extend(head.clone());
+    let fetches = Fetches::read(git, primary).await?;
+    present.retain(|name| fetches.vouch(name));
+    let base = head
         .iter()
-        .find(|probe| present.iter().any(|name| name == *probe))
-        .map(|probe| (*probe).to_owned()))
+        .map(String::as_str)
+        .chain(DEFAULT_PROBES)
+        // Beside a remote that does not say its default, a local `master` is the same guess.
+        .filter(|name| *name != "refs/heads/master" || fetches.no_remote)
+        .find(|name| present.iter().any(|found| found == name))
+        .map(str::to_owned);
+    Ok(DefaultBranch { head, base })
+}
+
+/// What the remotes' settings say fills each ref. A name is no evidence: `origin/main` can hold another branch, or
+/// another remote's `main` (#1355).
+pub struct Fetches {
+    /// Each `remote.<name>.fetch`: the remote's name and the refspec.
+    specs: Vec<(String, String)>,
+    no_remote: bool,
+}
+
+impl Fetches {
+    pub async fn read(git: &Git, cwd: &str) -> Result<Self, Fault> {
+        let listed = git
+            .raw(cwd, &["config", "-z", "--get-regexp", r"^remote\..*\."])
+            .await?;
+        // 1: no remote is set up.
+        if !matches!(listed.code, 0 | 1) || listed.truncated {
+            return Err(Fault::new(
+                "git_failed",
+                "Could not read what the remotes fetch",
+            ));
+        }
+        let text = listed.text();
+        let specs = text.split_terminator('\0').filter_map(|entry| {
+            let (key, spec) = entry.split_once('\n')?;
+            let remote = key.strip_prefix("remote.")?.strip_suffix(".fetch")?;
+            Some((remote.to_owned(), spec.to_owned()))
+        });
+        Ok(Self {
+            specs: specs.collect(),
+            no_remote: text.is_empty(),
+        })
+    }
+
+    /// Whether `reference` is known to hold the branch it is named after. A remote-tracking one: its own remote fetches
+    /// that branch into it. Any ref: no setting fills it from elsewhere.
+    pub fn vouch(&self, reference: &str) -> bool {
+        let local = reference.strip_prefix("refs/heads/");
+        let mut proven = local.is_some();
+        for (remote, spec) in &self.specs {
+            let Some(source) = fetched_from(spec, reference) else {
+                continue;
+            };
+            let branch = source.strip_prefix("refs/heads/");
+            let own = match local {
+                Some(local) => branch == Some(local),
+                None => branch.is_some_and(|branch| {
+                    reference == format!("refs/remotes/{remote}/{branch}")
+                        && !self.leaves_out(remote, &source)
+                }),
+            };
+            if !own {
+                return false;
+            }
+            proven = true;
+        }
+        proven
+    }
+
+    /// A negative refspec (`^refs/heads/main`) of `remote` keeps `source` from being fetched.
+    fn leaves_out(&self, remote: &str, source: &str) -> bool {
+        self.specs.iter().any(|(name, spec)| {
+            name == remote
+                && spec
+                    .strip_prefix('^')
+                    .is_some_and(|pattern| starred(pattern, source).is_some())
+        })
+    }
+}
+
+/// What the `*` of a refspec side stands for in `name` (empty without one); none when `name` does not match.
+fn starred<'a>(pattern: &str, name: &'a str) -> Option<&'a str> {
+    match pattern.split_once('*') {
+        Some((before, after)) => name.strip_prefix(before)?.strip_suffix(after),
+        None => (pattern == name).then_some(""),
+    }
+}
+
+/// The remote's ref that `spec` writes to `reference`.
+fn fetched_from(spec: &str, reference: &str) -> Option<String> {
+    let (from, to) = spec.strip_prefix('+').unwrap_or(spec).split_once(':')?;
+    // git completes a short destination.
+    let to = if to.starts_with("refs/") {
+        to.to_owned()
+    } else if ["heads/", "tags/", "remotes/"]
+        .iter()
+        .any(|kind| to.starts_with(kind))
+    {
+        format!("refs/{to}")
+    } else {
+        format!("refs/heads/{to}")
+    };
+    Some(from.replacen('*', starred(&to, reference)?, 1))
 }
 
 async fn oid(git: &Git, cwd: &str, reference: &str) -> Result<Option<String>, Fault> {
@@ -488,7 +606,7 @@ pub async fn merge_at(
 ) -> Result<Option<Merge>, Fault> {
     let path = cwd;
     let head = head.to_owned();
-    let Some(base) = default_base(git, primary).await? else {
+    let Some(base) = default_branch(git, primary).await?.base else {
         return Ok(None);
     };
     let Some(base_oid) = oid(git, primary, &base).await? else {
