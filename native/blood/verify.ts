@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import type { JSONReportSuite } from "@playwright/test/reporter";
 import { parseWorktreeList } from "../../scripts/build-native";
+import { biomeFiles } from "../../scripts/changed-scope";
 import { planShards } from "../../scripts/e2e-shard";
 import { releaseSpecSeconds } from "../../scripts/e2e-shard-costs";
 import { commandKind } from "../../scripts/lock-log";
@@ -705,6 +706,48 @@ for (const part of commandParts) {
 	for (const other of commandParts) commands.add(`${part} ${other}`);
 }
 compare("command_kind", [...commands], commandKind);
+
+const fileLists: string[][] = [[]];
+for (const dir of [
+	"",
+	"src/",
+	"src/nested/",
+	"e2e/",
+	"resources/",
+	"scripts/",
+	"scripts-old/",
+	"docs/",
+	"./src/",
+	"docs\\",
+	"/",
+]) {
+	for (const ext of [
+		"js",
+		"jsx",
+		"ts",
+		"tsx",
+		"cjs",
+		"cjsx",
+		"cts",
+		"ctsx",
+		"mjs",
+		"mjsx",
+		"mts",
+		"mtsx",
+		"json",
+		"jsonc",
+		"css",
+		"md",
+		"TS",
+		"scss",
+		"ts.bak",
+		"",
+	]) {
+		const path = `${dir}한글.${ext}`;
+		fileLists.push([path, "root.json", "docs/skipped.ts", path, "src/end.css"]);
+	}
+}
+compare("biome_files", fileLists, biomeFiles);
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);

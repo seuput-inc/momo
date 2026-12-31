@@ -1,0 +1,30 @@
+namespace pilots.biome_files
+
+fn included(file: str) -> bool {
+    // Paths are handed to the original filter as-is, including backslashes.
+    if file.contains("/") && !file.starts_with("src/") && !file.starts_with("e2e/") &&
+        !file.starts_with("resources/") && !file.starts_with("scripts/") { return false }
+    for suffix in [".js", ".jsx", ".ts", ".tsx", ".cjs", ".cjsx", ".cts", ".ctsx",
+                   ".mjs", ".mjsx", ".mts", ".mtsx", ".json", ".jsonc", ".css"] {
+        if file.ends_with(suffix) { return true }
+    }
+    false
+}
+
+fn filter_files(files: Vec<str>) -> Vec<str> {
+    [file.clone() for file in files if included(file)]
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Vec<str>, Vec<str>>(filter_files)?
+}
+
+test "keep root files and duplicates in order" {
+    assert filter_files(["b.jsonc", "docs/x.ts", "src/a.ctsx", "b.jsonc"]) ==
+        ["b.jsonc", "src/a.ctsx", "b.jsonc"]
+}
+
+test "match directory boundaries and case" {
+    assert !included("src-old/x.js") && !included("e2e/a.TS")
+    assert included("resources/a.css") && included("scripts/a.mjsx")
+}
