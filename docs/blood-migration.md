@@ -417,3 +417,4 @@ session data. Duration inputs are finite milliseconds within the JS safe integer
 | --- | ---: | ---: | --- |
 | compact_span | 279 | 48.69 | keep hours through the first full day |
 | play_time | 282 | 46.78 | defer hour display until minute 61 |
+| path_parts | 361 | 31.49 | drop the root marker for a single leading separator |
