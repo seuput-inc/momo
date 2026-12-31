@@ -661,3 +661,4 @@ for missing IDs. A split has two ordered children. No terminal is opened.
 | Blood | pane_list · [paneIds, focusedTerminal and unsplit](../src/renderer/lib/terminal-panes.ts) | 190 | 31.41 | invert leaf test |
 | Blood | pane_pick · [pickTerminal](../src/renderer/lib/terminal-panes.ts) | 1,140 | 34.10 | invert replacement target |
 | Blood | pane_split · [splitTerminal](../src/renderer/lib/terminal-panes.ts) | 2,202 | 30.22 | always split the focused pane |
+| Blood | pane_rects · [paneRects](../src/renderer/lib/terminal-panes.ts) | 104 | 43.86 | require both stacking and downward split |

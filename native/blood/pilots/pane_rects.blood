@@ -1,0 +1,45 @@
+namespace pilots.pane_rects
+
+@derive(std.Json)
+struct Input { root: pilots.pane_list.Tree, stack: bool }
+
+@derive(std.Json)
+struct Rect { id: str, left: f64, top: f64, width: f64, height: f64, edge: Option<str> }
+
+fn walk(node: pilots.pane_list.Tree, stack: bool, x: f64, y: f64, w: f64, h: f64,
+    edge: Option<str>, mut result: Vec<Rect>) {
+    if !node.id.is_empty() {
+        result.push(Rect { id: node.id.clone(), left: x, top: y, width: w, height: h, edge: edge.clone() })
+    } else if node.children.len() == 2 {
+        if stack || node.direction == "down" {
+            walk(node.children[0], stack, x, y, w, h / 2.0, edge, mut result)
+            walk(node.children[1], stack, x, y + h / 2.0, w, h / 2.0, .Some("top"), mut result)
+        } else {
+            walk(node.children[0], stack, x, y, w / 2.0, h, edge, mut result)
+            walk(node.children[1], stack, x + w / 2.0, y, w / 2.0, h, .Some("left"), mut result)
+        }
+    }
+}
+
+fn rects(input: Input) -> Vec<Rect> {
+    let result = Vec.new<Rect>()
+    walk(input.root, input.stack, 0.0, 0.0, 100.0, 100.0, .None, mut result)
+    result
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Vec<Rect>>(rects)?
+}
+
+test "single pane fills the area" {
+    let result = rects(Input { root: pilots.pane_list.Tree { id: "a" }, stack: false })
+    assert result[0].width == 100.0 && result[0].edge == .None
+}
+
+test "stack overrides horizontal direction" {
+    let root = pilots.pane_list.Tree { direction: "right", children: [
+        pilots.pane_list.Tree { id: "a" }, pilots.pane_list.Tree { id: "b" },
+    ] }
+    let result = rects(Input { root: move root, stack: true })
+    assert result[1].top == 50.0 && result[1].edge == .Some("top")
+}

@@ -2,6 +2,7 @@ import {
 	focusedTerminal,
 	type PaneNode,
 	paneIds,
+	paneRects,
 	pickTerminal,
 	splitTerminal,
 	type TerminalPanes,
@@ -64,5 +65,14 @@ export function verifyPanes(compare: Compare) {
 			const { layout, direction, at } = splits[i];
 			return pack(splitTerminal(layout, "new", direction, at));
 		},
+	);
+
+	const geometry = [...new Set(layouts.map(l => l.root))].flatMap(root =>
+		[false, true].map(stack => ({ root, stack })),
+	);
+	compare(
+		"pane_rects",
+		geometry.map(({ root, stack }) => ({ root: encode(root), stack })),
+		(_, i) => paneRects(geometry[i].root, geometry[i].stack),
 	);
 }
