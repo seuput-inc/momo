@@ -1,0 +1,45 @@
+namespace pilots.preview_keys
+
+@derive(std.Json)
+struct Event {
+    key: str, keyCode: u64 = 0, isComposing: bool = false,
+    shiftKey: bool = false, ctrlKey: bool = false, altKey: bool = false, metaKey: bool = false,
+}
+
+@derive(std.Json)
+struct Key { key: str, mods: Vec<str> }
+
+fn forward(event: Event) -> Option<Vec<Key>> {
+    if event.isComposing || event.keyCode == 229 { return .None }
+    for silent in ["Shift", "Control", "Alt", "Meta", "CapsLock", "NumLock",
+        "ScrollLock", "Fn", "Dead", "Unidentified", "Process", "Compose"] {
+        if event.key == silent { return .None }
+    }
+    let key = event.key.clone()
+    // JS counts UTF-16 units. Shortcuts here use ASCII or uncased keys.
+    if std.utf16.utf8_to_utf16(key).len() <= 1 {
+        if !event.ctrlKey && !event.metaKey { return .None }
+        key = pilots.js_text.lower_ascii_token(event.key)
+        if key == "v" { return .None }
+    }
+    let mods = Vec.new<str>()
+    if event.shiftKey { mods.push("shift") }
+    if event.ctrlKey { mods.push("control") }
+    if event.altKey { mods.push("alt") }
+    if event.metaKey { mods.push("meta") }
+    .Some([Key { key: move key, mods: move mods }])
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Event, Option<Vec<Key>>>(forward)?
+}
+
+test "ignore composition and leave paste to beforeinput" {
+    assert forward(Event { key: "Enter", keyCode: 229 }) is .None
+    assert forward(Event { key: "V", ctrlKey: true }) is .None
+}
+
+test "preserve modifier order on shortcuts" {
+    let keys = forward(Event { key: "A", shiftKey: true, metaKey: true }) ?? []
+    assert keys.len() == 1 && keys[0].key == "a" && keys[0].mods == ["shift", "meta"]
+}

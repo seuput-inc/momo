@@ -601,3 +601,4 @@ start a browser, open a connection or dispatch input to a device.
 | Blood | profile_name · [previewProfileName](../src/shared/preview-profiles.ts) | 510 | 26.84 | allow 41 code points |
 | Blood | preview_zoom · [clampPreviewZoom](../src/shared/preview.ts) | 304 | 30.01 | raise minimum zoom to 0.6 |
 | Blood | preview_host · [worktreeLocalhost and portAddress](../src/shared/preview.ts) | 624 | 34.20 | shorten slug cap to 47 |
+| Blood | preview_keys · [keyInputs](../src/renderer/lib/preview-keyboard.ts) | 1,664 | 39.08 | change IME code to 228 |

@@ -1,3 +1,4 @@
+import { keyInputs } from "../../src/renderer/lib/preview-keyboard";
 import { clampPreviewZoom, portAddress, worktreeLocalhost } from "../../src/shared/preview";
 import { previewProfileName } from "../../src/shared/preview-profiles";
 import type { Compare } from "./verify";
@@ -50,4 +51,58 @@ export function verifyPreview(compare: Compare) {
 		host: worktreeLocalhost(folder),
 		address: portAddress(port, folder),
 	}));
+
+	const keys = [];
+	for (const key of [
+		"Shift",
+		"Control",
+		"Alt",
+		"Meta",
+		"CapsLock",
+		"NumLock",
+		"ScrollLock",
+		"Fn",
+		"Dead",
+		"Unidentified",
+		"Process",
+		"Compose",
+		"Tab",
+		"Enter",
+		"ArrowLeft",
+		"Backspace",
+		"F10",
+		"a",
+		"A",
+		"v",
+		"V",
+		" ",
+		"1",
+		"한",
+		"😀",
+		"K",
+	]) {
+		for (let mask = 0; mask < 16; mask++) {
+			for (const keyCode of [0, 229])
+				for (const isComposing of [false, true]) {
+					keys.push({
+						key,
+						keyCode,
+						isComposing,
+						shiftKey: Boolean(mask & 1),
+						ctrlKey: Boolean(mask & 2),
+						altKey: Boolean(mask & 4),
+						metaKey: Boolean(mask & 8),
+					});
+				}
+		}
+	}
+	compare(
+		"preview_keys",
+		keys,
+		event =>
+			keyInputs(event)?.map(input => {
+				if (input.t !== "key") throw new Error("Expected only key events");
+				return { key: input.key, mods: input.mods ?? [] };
+			}) ?? null,
+	);
 }
