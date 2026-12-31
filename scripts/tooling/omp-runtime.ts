@@ -41,7 +41,8 @@ import { launchSpec } from "./spawn";
 
 /**
  * Oldest omp whose RPC surface and bridge-extension internals this GUI is written
- * against. 19.2.0 replaced pi-tui with a reactive TUI framework and moved the old
+ * against. 19.9.0 introduced the media eval prelude and tools/media-speech.
+ * 19.2.0 replaced pi-tui with a reactive TUI framework and moved the old
  * package's helpers the bridge reuses into pi-coding-agent (`modes/view-model/overlays/*`,
  * `session/context-usage`, `tools/html-form/*`, `utils/render-utils`, …), the only
  * subpaths its bundle serves; 19.1.x has none of them.

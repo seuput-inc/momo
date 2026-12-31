@@ -20,8 +20,10 @@
 설치한 앱에서 **설정 › 업데이트 및 정보 › 이 컴퓨터**를 여세요. 실패한 항목 옆에서 원인을 확인하고 문제를 해결한 뒤 **다시 시도**를 누르세요. 자동 설치가 세 번 실패하면 보통 24시간 뒤에 다시 시도해요. 직접 재시도하면 기다릴 필요가 없어요.
 
 - **Bun과 Git** — 두 운영체제 모두 Bun을 확인해요. Windows에서는 Git Bash도 필요해요. Git이 없으면 지정된 PortableGit을 다운로드해 SHA-256으로 검증해요. macOS에서 Git은 선택 사항이며 명령어 라인 도구 설치 창이 뜰 수 있어요.
-- **omp** — omp를 선택했거나 등록된 프로바이더 CLI 또는 직접 API 계정 중 활성화된 계정이 없으면 omp가 필요해요. Momo v0.18.30에서 omp를 실행하려면 [19.2.0 이상](../src/shared/omp-minimum.json)이 필요해요. 설치되어 있지 않거나 너무 오래되었으면 [검증한 19.6.0](../src/shared/omp-tested.json)을 설치해요. npm으로 설치했던 경우에는 npm을, 그 외에는 Bun을 사용해요. `MOMO_OMP`를 지정했다면 실제 실행 파일을 가리키는지 확인하세요.
+- **omp** — omp를 선택했거나 등록된 프로바이더 CLI 또는 직접 API 계정 중 활성화된 계정이 없으면 omp가 필요해요. Momo에서 omp를 실행하려면 [19.9.0 이상](../src/shared/omp-minimum.json)이 필요해요. 설치되어 있지 않거나 너무 오래되었으면 [검증한 19.9.1](../src/shared/omp-tested.json)을 설치해요. npm으로 설치했던 경우에는 npm을, 그 외에는 Bun을 사용해요. `MOMO_OMP`를 지정했다면 실제 실행 파일을 가리키는지 확인하세요.
 - **그 밖의 도구** — GitHub CLI, Node.js, agent-desktop 등 선택 도구는 백그라운드에서 설치해요. Windows가 설치 중 권한을 요청할 수 있어요. Tailscale은 연결 기능을 요청할 때 설치를 시작해요.
+
+[OMP 19.9](https://github.com/can1357/oh-my-pi/releases/tag/v19.9.0)부터 이미지와 음성 생성은 `eval`을 통해 실행돼요. 이전에 `generate_image.enabled`, `speechgen.enabled` 또는 도구별 권한을 설정했다면 생성 전에 `media.enabled`와 `tools.approval.media`를 확인하세요. Momo는 이미지 요청이 선택한 풀을 사용하는지 확인할 수 없는 외부 변환과 범용 작업 제출을 차단해요.
 
 ## 세션, 연결, 저장 공간
 

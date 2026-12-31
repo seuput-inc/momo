@@ -9,7 +9,7 @@ import { fixtureEnv } from "./fixture-env";
  * missing on any version but FIXTURE_MIN_OMP_VERSION.
  * `MOMO_TEST_BOOT_LOG=<file>` gets one line (the version) per `--mode rpc-ui` boot.
  */
-export const FIXTURE_MIN_OMP_VERSION = "19.2.0";
+export const FIXTURE_MIN_OMP_VERSION = "19.9.0";
 /** A release after the floor, for the scenarios that update the fake omp: the floor's next minor. */
 export const FIXTURE_NEWER_OMP_VERSION = (() => {
 	const [major = 0, minor = 0] = FIXTURE_MIN_OMP_VERSION.split(".").map(Number);

@@ -114,7 +114,7 @@ const BRAND_GROUPS: readonly (readonly [MarkId, string, readonly string[]])[] = 
 	["sambanova", "SambaNova", ["sambanova"]],
 	["siliconcloud", "SiliconFlow", ["siliconflow", "siliconflow-cn"]],
 	["snowflake", "Snowflake", ["snowflake"]],
-	["stepfun", "StepFun", ["stepfun"]],
+	["stepfun", "StepFun", ["stepfun", "stepfun-cn", "stepfun-plan", "stepfun-plan-cn"]],
 	["tavily", "Tavily", ["tavily"]],
 	["together", "Together AI", ["together"]],
 	["venice", "Venice", ["venice"]],

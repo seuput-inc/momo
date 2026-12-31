@@ -35,11 +35,8 @@ const HIDDEN = parseHidden(process.env.MOMO_BRIDGE_PROBE_HIDE);
  * in sync with the table.
  */
 const LOADERS: Readonly<Record<string, () => Promise<unknown>>> = {
-	"@oh-my-pi/pi-coding-agent/internal-urls/url-scheme": () =>
-		import("@oh-my-pi/pi-coding-agent/internal-urls/url-scheme"),
 	"@oh-my-pi/pi-coding-agent/utils/image-input": () => import("@oh-my-pi/pi-coding-agent/utils/image-input"),
 	"@oh-my-pi/pi-coding-agent/utils/image-resize": () => import("@oh-my-pi/pi-coding-agent/utils/image-resize"),
-	"@oh-my-pi/pi-coding-agent/tools/details/read": () => import("@oh-my-pi/pi-coding-agent/tools/details/read"),
 	"@oh-my-pi/pi-coding-agent/tools/html-form/parse": () => import("@oh-my-pi/pi-coding-agent/tools/html-form/parse"),
 	"@oh-my-pi/pi-coding-agent/tools/html-form/data": () => import("@oh-my-pi/pi-coding-agent/tools/html-form/data"),
 	"@oh-my-pi/pi-agent-core": () => import("@oh-my-pi/pi-agent-core"),
@@ -178,7 +175,7 @@ const LOADERS: Readonly<Record<string, () => Promise<unknown>>> = {
 	"@oh-my-pi/pi-coding-agent/tools/security-scan": () => import("@oh-my-pi/pi-coding-agent/tools/security-scan"),
 	"@oh-my-pi/pi-coding-agent/tools/shell-tokenize": () => import("@oh-my-pi/pi-coding-agent/tools/shell-tokenize"),
 	"@oh-my-pi/pi-coding-agent/tools/todo": () => import("@oh-my-pi/pi-coding-agent/tools/todo"),
-	"@oh-my-pi/pi-coding-agent/tools/tts": () => import("@oh-my-pi/pi-coding-agent/tools/tts"),
+	"@oh-my-pi/pi-coding-agent/tools/media-speech": () => import("@oh-my-pi/pi-coding-agent/tools/media-speech"),
 	"@oh-my-pi/pi-coding-agent/tts/models": () => import("@oh-my-pi/pi-coding-agent/tts/models"),
 	"@oh-my-pi/pi-coding-agent/tts/tts-client": () => import("@oh-my-pi/pi-coding-agent/tts/tts-client"),
 	"@oh-my-pi/pi-coding-agent/tts/wav": () => import("@oh-my-pi/pi-coding-agent/tts/wav"),

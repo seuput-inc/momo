@@ -80,9 +80,19 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "launch",
 		contract: "public",
 		summary: "Version detection through `omp --version` and the minimum supported omp.",
-		files: ["scripts/tooling/omp-runtime.ts", "src/shared/omp-minimum.json"],
+		files: [
+			"scripts/tooling/omp-runtime.ts",
+			"src/shared/omp-minimum.json",
+			"native/momo/crates/core/src/pool/desktop_launch.rs",
+			"native/momo/crates/core/src/setup/wsl.rs",
+			"native/momo/crates/agentctl/src/sidecar/wsl_transport.rs",
+		],
 		stock: ["omp --version", "semver string output"],
-		tests: ["scripts/tooling/omp-runtime.test.ts"],
+		tests: [
+			"scripts/tooling/omp-runtime.test.ts",
+			"e2e/fixture/version.test.ts",
+			"native/momo/crates/core/src/ipc/rpc/native_chat.rs",
+		],
 		changes: [
 			"725ca8af omp 18.18.9 removed estimateSkillsTokens; the context inspector moved to systemPromptSources and MIN_OMP_VERSION rose",
 		],
@@ -177,6 +187,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary:
 			"Updates and installs omp at an exact version through `bun install -g @oh-my-pi/pi-coding-agent@<version>` (with the `@oh-my-pi/pi-natives*` packages Bun's global manifest pins beside it) or, for an omp npm owns, `npm install -g --prefix <prefix> @oh-my-pi/pi-coding-agent@<version>`, and only for an omp neither owns `omp update`; including launcher repair, install-kind detection and how the package files are replaced (a running helper is stopped first so module generations do not mix).",
 		files: [
+			"src/shared/omp-tested.json",
 			"native/momo/crates/core/src/tools/omp/mod.rs",
 			"native/momo/crates/core/src/tools/setup/plans.rs",
 			"native/momo/crates/core/src/tools/setup.rs",
@@ -1148,7 +1159,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "bridge",
 		contract: "internal",
 		summary:
-			"Dictation and read-aloud: stock's stt (asr-client's whole-clip transcribe and live startStream, downloader's download and warm, models) and tts (models, tts-client, wav) modules, the tts tool and the role resolver.",
+			"Dictation and read-aloud: stock's stt (asr-client's whole-clip transcribe and live startStream, downloader's download and warm, models) and tts (models, tts-client, wav) modules, the media speech candidate resolver and the role resolver.",
 		files: [
 			"resources/gui-bridge/voice.ts",
 			"resources/gui-bridge/capabilities.ts",
@@ -1163,7 +1174,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/stt/models",
 			"@oh-my-pi/pi-coding-agent/tts/models",
 			"@oh-my-pi/pi-coding-agent/tts/tts-client",
-			"@oh-my-pi/pi-coding-agent/tools/tts",
+			"@oh-my-pi/pi-coding-agent/tools/media-speech",
 			"@oh-my-pi/pi-coding-agent/tts/wav",
 			"stt.language",
 			"speech.voice",
@@ -1665,12 +1676,11 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/capabilities.ts",
 			"resources/gui-bridge/health.ts",
 		],
-		stock: [
-			"@oh-my-pi/pi-coding-agent/internal-urls/router",
-			"@oh-my-pi/pi-coding-agent/internal-urls/url-scheme",
-			"@oh-my-pi/pi-coding-agent/tools/details/read",
+		stock: ["@oh-my-pi/pi-coding-agent/internal-urls/router", "@oh-my-pi/pi-utils"],
+		tests: [
+			"scripts/tooling/bridge-capabilities.test.ts",
+			"scripts/tooling/bridge-capability-granular-stock.test.ts",
 		],
-		tests: [],
 	},
 	{
 		id: "B57",
@@ -1691,7 +1701,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "bridge",
 		contract: "internal",
 		summary:
-			"An in-memory patch wraps the approved generate_image executor to call the image pool. Without a pool the original executor stays pinned to ChatGPT.",
+			"In-memory monkey patch of the media eval prelude. Route approved media.image.gen and media.image.edit calls to the pool or ChatGPT. Refuse hosted transforms and job.run/submit that cannot enforce the pool.",
 		files: [
 			"resources/gui-bridge/image-subscription.ts",
 			"resources/gui-bridge/image-subscription-core.ts",
@@ -1699,9 +1709,10 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		],
 		stock: [
 			"omp://extensions.md#tool_call",
-			"generate_image parameters",
-			"AgentSession.hasRpcHostTool/getToolByName/getEnabledToolNames",
-			"ExtensionToolWrapper.tool.execute",
+			"AgentRegistry.global().get(ctx.agent.id).session",
+			"AgentSession.hasRpcHostTool/getToolByName/getEnabledToolNames/getEvalPreludes",
+			"eval/preludes.ts invokeEvalPrelude",
+			"tools/media/prelude-definition.ts createMediaPrelude, invoke(op, args/kwargs, context.toolCallId), details.files",
 		],
 		tests: ["scripts/tooling/bridge-image-subscription-stock.test.ts", "scripts/tooling/image-subscription.test.ts"],
 	},
@@ -2536,6 +2547,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		],
 		tests: [
 			"native/momo/crates/agent/src/accounts/tests.rs",
+			"scripts/tooling/ultra-reconsent-stock.test.ts",
 			"src/renderer/components/settings/accounts/AddAccountModal.test.tsx",
 			"src/renderer/components/settings/providers/ProviderLogin.test.tsx",
 		],

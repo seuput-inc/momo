@@ -117,6 +117,9 @@ const STOCK_PROVIDER_IDS: readonly string[] = [
 	"snowflake",
 	"stencil",
 	"stepfun",
+	"stepfun-cn",
+	"stepfun-plan",
+	"stepfun-plan-cn",
 	"subq",
 	"synthetic",
 	"tavily",
@@ -179,6 +182,7 @@ describe("provider marks", () => {
 		// Google AI Ultra's sign-in (omp 19.4.10, `logo "google"`) draws Gemini's symbol like the Gemini API key.
 		expect(marks(["google-ai-ultra", "google"])).toEqual(["gemini", "gemini"]);
 		expect(marks(["fireworks-nexus", "fireworks"])).toEqual(["fireworks", "fireworks"]);
+		expect(marks(["stepfun-cn", "stepfun-plan", "stepfun-plan-cn"])).toEqual(["stepfun", "stepfun", "stepfun"]);
 		expect(providerBrand({ id: "google-ai-ultra", name: "x" }).company).toBe(
 			providerBrand({ id: "google", name: "x" }).company,
 		);
