@@ -1,0 +1,47 @@
+// Run with Bun from the repository root. Only the compiler and pilots get a private HOME.
+import { deepStrictEqual, match } from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { join } from "node:path";
+import { workerBudget } from "../../scripts/worker-budget";
+
+const local = join(import.meta.dir, ".local");
+const scratch = process.env.MOMO_SCRATCH_DIR;
+if (!scratch) throw new Error("Set MOMO_SCRATCH_DIR to a disposable directory");
+const output = mkdtempSync(join(scratch, "pilots-"));
+const home = join(local, "home");
+mkdirSync(home, { recursive: true });
+const options = {
+	cwd: join(import.meta.dir, "pilots"),
+	env: { ...process.env, HOME: home, USERPROFILE: home, TMPDIR: output, BLOOD_NO_VERDICT_CACHE: "1" },
+};
+const suffix = process.platform === "win32" ? ".exe" : "";
+const blood = join(local, "0.0.28", `blood${suffix}`);
+
+function compile(...args: string[]) {
+	const result = execFileSync(blood, args, { ...options, encoding: "utf8" });
+	console.log(result.trim());
+	return result;
+}
+
+function compare<T>(name: string, cases: T[], reference: (input: T) => unknown) {
+	const binary = join(output, name + suffix);
+	compile("build", `pilots.${name}.main`, "-o", binary);
+	const actual = execFileSync(binary, [], { ...options, input: JSON.stringify(cases), encoding: "utf8" });
+	deepStrictEqual(JSON.parse(actual), cases.map(reference));
+	console.log(`${name} matched ${cases.length} cases`);
+}
+
+match(compile("--version"), /^blood 0\.0\.28\b/);
+compile("check");
+compile("test", "--engine", "native");
+
+const budgets = [];
+for (const cores of [1, 2, 4, 8, 15, 16, 64, 128]) {
+	for (const total of [0, 1, 100, 24 * 1024 ** 3]) {
+		for (const ratio of [0, 0.2499, 0.25, 0.39, 0.5625, 1, 1.1]) {
+			budgets.push({ cores, free: total * ratio, total });
+		}
+	}
+}
+compare("worker_budget", budgets, ({ cores, free, total }) => workerBudget(cores, free, total));

@@ -74,3 +74,13 @@ includes a standard library store. This small example does not predict app build
 
 Each pilot needs a native build, Blood tests, direct comparison with its original
 function, and a timed check after a single-line edit in a disposable copy.
+
+## Run the pilots
+
+With the toolchain unpacked as above, run `bun native/blood/verify.ts` at the repository
+root. Set `MOMO_SCRATCH_DIR` to a disposable directory if running outside Momo.
+This checks the compiler version, runs native tests without verdict reuse, builds
+each entry point there and compares decoded JSON arrays against the TS functions.
+The stdin interface takes a batch of synthetic cases up to 1 MiB. For worker_budget
+use positive integral cores, nonnegative integral total bytes and nonnegative free
+bytes (including fractional estimates), all within JavaScript's safe number range.
