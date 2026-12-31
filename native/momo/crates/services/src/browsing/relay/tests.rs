@@ -994,3 +994,95 @@ fn web_destinations_share_the_relay_url_parser_but_defer_loopback_to_the_live_vi
         assert_eq!(web_destination(url), "refused");
     }
 }
+
+#[test]
+fn vault_revoked_binding_cannot_run_even_root_commands() {
+    for method in [
+        "DOM.getDocument",
+        "Network.getRequestPostData",
+        "Runtime.evaluate",
+        "Page.captureScreenshot",
+        "Momo.listCredentials",
+        "Momo.fillCredential",
+    ] {
+        let step = Rpc {
+            binding: Some("expired".into()),
+            frame: json!({"t":"rpc","op":"send","id":1,"tabId":TAB,"method":method}).to_string(),
+            tab: TAB,
+            sessions: vec![],
+            block_loopback: false,
+            persistent_profile: false,
+            disposed: false,
+        }
+        .run();
+        assert_eq!(step["post"]["ok"], false, "{method}");
+    }
+}
+
+#[test]
+fn vault_calls_are_host_steps_only_for_the_bound_local_tab() {
+    let tab = 83881;
+    let binding = "vault-fixture";
+    let id = "1234567890abcdef1234567890abcdef";
+    let rpc = |method: &str, params: Value, remote: bool, child: bool| {
+        let mut frame =
+            json!({"t":"rpc","op":"send","id":1,"tabId":tab,"method":method,"params":params});
+        if child {
+            frame["sessionId"] = json!("child");
+        }
+        Rpc {
+            binding: Some(binding.into()),
+            frame: frame.to_string(),
+            tab,
+            sessions: vec![],
+            block_loopback: remote,
+            persistent_profile: false,
+            disposed: false,
+        }
+        .run()
+    };
+    LOCAL_RELAYS.relock().insert(
+        tab,
+        LocalRelay {
+            tab,
+            socket: 1,
+            binding: binding.into(),
+            persistent_profile: false,
+            sessions: vec!["child".into()],
+        },
+    );
+    let fill = "Momo.fillCredential";
+    assert_eq!(
+        rpc("Momo.listCredentials", json!({}), false, false)["run"],
+        "vaultList"
+    );
+    assert_eq!(
+        rpc(fill, json!({"id":id}), false, false),
+        json!({"id":1,"run":"vaultFill","reference":id})
+    );
+    for refused in [
+        rpc(fill, json!({"id":id}), true, false),
+        rpc(fill, json!({"id":id}), false, true),
+        rpc(
+            fill,
+            json!({"id":id,"selector":"synthetic-extra"}),
+            false,
+            false,
+        ),
+        rpc(fill, json!({"id":"synthetic-extra"}), false, false),
+        rpc(
+            "Momo.listCredentials",
+            json!({"url":"synthetic-extra"}),
+            false,
+            false,
+        ),
+    ] {
+        assert_eq!(refused["post"]["ok"], false);
+        assert!(!refused.to_string().contains("synthetic-extra"));
+    }
+    LOCAL_RELAYS.relock().remove(&tab);
+    assert_eq!(
+        rpc(fill, json!({"id":id}), false, false)["post"]["ok"],
+        false
+    );
+}

@@ -4,11 +4,11 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { BOTS_COMMAND } from "./bots";
-import { IPC_COMMANDS, IPC_EVENTS, UPLOAD_PART_BYTES } from "./ipc-types";
+import { IPC_COMMANDS, IPC_EVENTS, type NativeWindowChrome, UPLOAD_PART_BYTES } from "./ipc-types";
 import { createOmpApi, type OmpTransport } from "./omp-api";
 import { timeoutForCommand } from "./rpc-client";
 
-function recording() {
+function recording(native?: NativeWindowChrome) {
 	const invoked: Array<{ channel: string; args: unknown[] }> = [];
 	const sent: Array<{ channel: string; args: unknown[] }> = [];
 	const listeners = new Map<string, Set<(data: unknown) => void>>();
@@ -29,10 +29,25 @@ function recording() {
 	const emit = (channel: string, data: unknown) => {
 		for (const listener of listeners.get(channel) ?? []) listener(data);
 	};
-	return { api: createOmpApi(transport), invoked, sent, emit, answers, listeners };
+	return { api: createOmpApi(transport, native), invoked, sent, emit, answers, listeners };
 }
 
 describe("createOmpApi", () => {
+	it("keeps Preview password management on the native window transport only", async () => {
+		expect(recording().api.preview.vault).toBeUndefined();
+		const { api, invoked, sent } = recording({
+			getState: vi.fn(),
+			onStateChanged: vi.fn(),
+			minimize: vi.fn(),
+			toggleMaximize: vi.fn(),
+			close: vi.fn(),
+			showMenu: vi.fn(),
+		});
+		await api.preview.vault?.({ action: "vaultList" });
+		expect(invoked).toEqual([{ channel: "preview:vault", args: [{ action: "vaultList" }] }]);
+		expect(sent).toEqual([]);
+	});
+
 	it("keeps a folder pick, one confirmation and owner cleanup separate from bot messages", async () => {
 		const { api, invoked } = recording();
 		const target = { tabId: "tab", botId: "maple", device: "studio" };

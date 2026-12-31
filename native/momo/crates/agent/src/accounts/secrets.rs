@@ -7,12 +7,11 @@
 //!   the `0700` vault directory (never triggering macOS Keychain prompts).
 //! - Secrets are NEVER stored in `accounts.json` and NEVER echoed in errors or `Debug` output.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 
-use aes_gcm::aead::{Aead, KeyInit};
-use aes_gcm::{Aes256Gcm, Nonce};
+mod codec;
+use codec::{KEY_LEN, NONCE_LEN};
 
 use crate::disk::tree::write_durable_bytes_on_publish;
 
@@ -20,9 +19,6 @@ const VAULT_DIR_NAME: &str = ".vault";
 const KEY_FILE_NAME: &str = "master.key";
 const KEY_HEADER_DPAPI: &[u8] = b"MOMO_VAULT_DPAPI_V1\0";
 const KEY_HEADER_RAW: &[u8] = b"MOMO_VAULT_KEY_V1\0";
-const SECRET_HEADER: &[u8] = b"MOMO_SEC_V1\0";
-const NONCE_LEN: usize = 12;
-const KEY_LEN: usize = 32;
 
 /// Encrypted secret vault rooted under `<userData>/accounts/.vault`.
 #[derive(Debug, Clone)]
@@ -148,32 +144,7 @@ impl SecretVault {
             .vault_dir
             .join(format!(".{KEY_FILE_NAME}.{}.tmp", crate::hex(&nonce)));
 
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let write_result = (|| -> Result<(), String> {
-            let mut file = opts
-                .open(&tmp_path)
-                .map_err(|err| format!("failed to create temp vault master key: {err}"))?;
-            file.write_all(&encoded)
-                .map_err(|err| format!("failed to write temp vault master key: {err}"))?;
-            file.sync_all()
-                .map_err(|err| format!("failed to sync temp vault master key: {err}"))?;
-            Ok(())
-        })();
-        if let Err(err) = write_result {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(err);
-        }
-
-        let publish = fs::hard_link(&tmp_path, &path);
-        let _ = fs::remove_file(&tmp_path);
-
-        match publish {
+        match codec::publish_new(&path, &tmp_path, &encoded) {
             Ok(()) => Ok(raw_key),
             // Concurrent first-run race: another caller atomically published `master.key` first.
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -215,19 +186,10 @@ impl SecretVault {
             return Err("refusing to overwrite symlinked vault secret".to_owned());
         }
         let key = self.load_or_create_key()?;
-        let cipher = Aes256Gcm::new_from_slice(&key)
-            .map_err(|_| "vault cipher initialization failed".to_owned())?;
         let mut nonce_bytes = [0u8; NONCE_LEN];
         crate::sys::random(&mut nonce_bytes)
             .map_err(|err| format!("failed to generate encryption nonce: {err}"))?;
-        let nonce = Nonce::from(nonce_bytes);
-        let ciphertext = cipher
-            .encrypt(&nonce, secret.as_bytes())
-            .map_err(|_| "vault secret encryption failed".to_owned())?;
-        let mut blob = Vec::with_capacity(SECRET_HEADER.len() + NONCE_LEN + ciphertext.len());
-        blob.extend_from_slice(SECRET_HEADER);
-        blob.extend_from_slice(&nonce_bytes);
-        blob.extend_from_slice(&ciphertext);
+        let blob = codec::seal(&key, &nonce_bytes, &[], secret)?;
         write_durable_bytes_on_publish(&path, &blob, Some(0o600), 0o700, published)
             .map_err(|fault| format!("failed to persist encrypted secret: {}", fault.message))?;
         Ok(())
@@ -250,24 +212,7 @@ impl SecretVault {
         let Some(key) = self.load_existing_key()? else {
             return Err("vault master key missing".to_owned());
         };
-        let body = blob
-            .strip_prefix(SECRET_HEADER)
-            .ok_or_else(|| "corrupt vault secret header".to_owned())?;
-        if body.len() < NONCE_LEN + 16 {
-            return Err("corrupt vault secret payload".to_owned());
-        }
-        let (nonce_slice, ciphertext) = body.split_at(NONCE_LEN);
-        let nonce_arr: [u8; NONCE_LEN] = nonce_slice
-            .try_into()
-            .map_err(|_| "corrupt vault nonce".to_owned())?;
-        let cipher = Aes256Gcm::new_from_slice(&key)
-            .map_err(|_| "vault cipher initialization failed".to_owned())?;
-        let plaintext = cipher
-            .decrypt(&Nonce::from(nonce_arr), ciphertext)
-            .map_err(|_| "vault secret decryption failed".to_owned())?;
-        String::from_utf8(plaintext)
-            .map(Some)
-            .map_err(|_| "vault secret is not valid UTF-8".to_owned())
+        Ok(Some(codec::open(&key, &[], &blob)?))
     }
 
     /// Returns `true` when an encrypted secret file exists and decrypts cleanly for `secret_ref`.

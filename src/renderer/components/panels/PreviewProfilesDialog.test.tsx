@@ -7,6 +7,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { PreviewApi } from "../../../shared/preview";
 import type { PreviewExtensionReview, PreviewProfile, PreviewProfilesRequest } from "../../../shared/preview-profiles";
 import { I18nProvider } from "../../lib/i18n";
 import PreviewProfilesDialog from "./PreviewProfilesDialog";
@@ -39,11 +40,16 @@ const work: PreviewProfile = {
 let root: Root | undefined;
 
 /** Mounts the dialog over a fake `preview.profiles`; answers what `answer` gives for each request. */
-async function mount(answer: (request: PreviewProfilesRequest) => unknown, onOpenTab = vi.fn()) {
+async function mount(
+	answer: (request: PreviewProfilesRequest) => unknown,
+	onOpenTab = vi.fn(),
+	vault?: PreviewApi["vault"],
+) {
 	const asked: PreviewProfilesRequest[] = [];
 	Object.assign(window as unknown as Record<string, unknown>, {
 		omp: {
 			preview: {
+				vault,
 				profiles: async (request: PreviewProfilesRequest) => {
 					asked.push(request);
 					return answer(request);
@@ -78,6 +84,23 @@ const click = async (text: string, index = 0) => {
 	await act(async () => {});
 };
 
+async function savePassword(entry: { url: string; account: string; field: string }, secret: string) {
+	const form = document.querySelector("form[data-preview-vault]");
+	if (!form) throw new Error("missing password form");
+	const inputs = [...form.querySelectorAll("input")];
+	const [url, account, field, password] = inputs;
+	if (!url || !account || !field || !password) throw new Error("missing inputs");
+	expect(password.getAttribute("type")).toBe("password");
+	url.value = entry.url;
+	account.value = entry.account;
+	field.value = entry.field;
+	password.value = secret;
+	await act(async () => {
+		form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+	});
+	return password;
+}
+
 afterEach(async () => {
 	const mounted = root;
 	root = undefined;
@@ -86,6 +109,69 @@ afterEach(async () => {
 });
 
 describe("Preview profiles dialog", () => {
+	it("doesn't offer password storage without a native vault", async () => {
+		await mount(() => []);
+		expect(buttons("Manage passwords…")).toHaveLength(0);
+	});
+
+	it("loads passwords on demand, sends the secret once and revokes only a confirmed reference", async () => {
+		const entry = { id: TOKEN, url: "https://account.example/login", account: "Team", field: "pass" };
+		const calls: string[] = [];
+		const secret = "synthetic-test-only";
+		let saved = false;
+		await mount(
+			() => [],
+			vi.fn(),
+			async request => {
+				calls.push(request.action);
+				if (request.action === "vaultSave") {
+					saved =
+						request.url === entry.url &&
+						request.account === entry.account &&
+						request.field === entry.field &&
+						request.secret === secret;
+					return [entry];
+				}
+				if (request.action === "vaultRemove" && request.id !== entry.id) throw new Error("wrong reference");
+				return [];
+			},
+		);
+		expect(calls).toEqual([]);
+		await click("Manage passwords…");
+		expect(calls).toEqual(["vaultList"]);
+		const password = await savePassword(entry, secret);
+		expect(saved).toBe(true);
+		expect(password.value).toBe("");
+		expect(document.body.textContent).toContain(entry.account);
+		expect(document.body.textContent).toContain(entry.url);
+		expect(document.body.textContent).toContain(entry.field);
+		expect(document.body.innerHTML.includes(secret)).toBe(false);
+		await click("Revoke");
+		await click("Cancel");
+		expect(calls).toEqual(["vaultList", "vaultSave"]);
+		await click("Revoke");
+		await click("Delete");
+		expect(calls).toEqual(["vaultList", "vaultSave", "vaultRemove"]);
+		expect(document.body.textContent).not.toContain(entry.url);
+	});
+
+	it("clears the password and hides even a reflected host error when saving fails", async () => {
+		const secret = "synthetic-test-only";
+		await mount(
+			() => [],
+			vi.fn(),
+			async request => {
+				if (request.action === "vaultSave") throw new Error(request.secret);
+				return [];
+			},
+		);
+		await click("Manage passwords…");
+		const password = await savePassword({ url: "https://example.org/", account: "Private", field: "pw" }, secret);
+		expect(password.value).toBe("");
+		expect(document.body.innerHTML.includes(secret)).toBe(false);
+		expect(document.body.textContent).toContain("Couldn’t save the password");
+	});
+
 	it("shows the temporary default first, each profile as persistent with its extensions, and opens tabs", async () => {
 		const { onOpenTab } = await mount(() => [work]);
 		const text = document.body.textContent ?? "";

@@ -130,14 +130,31 @@ static PROFILE_ID: AtomicU64 = AtomicU64::new(1);
 
 impl Browser {
     pub async fn launch(config: LaunchConfig) -> Result<Self> {
-        Self::launch_inner(config, None, None, None, None).await
+        Self::launch_inner(config, Storage::Disposable, None, None, None, None).await
+    }
+
+    /// The person completes sign-in here. The host keeps this browser out of
+    /// its shared target table, renderer streams and debugger relay.
+    pub async fn launch_private_window(
+        config: LaunchConfig,
+        handler: Arc<dyn NavigationHandler>,
+    ) -> Result<Self> {
+        Self::launch_inner(
+            config,
+            Storage::PrivateWindow,
+            None,
+            Some(handler),
+            None,
+            None,
+        )
+        .await
     }
 
     pub async fn launch_with_navigation(
         config: LaunchConfig,
         handler: Arc<dyn NavigationHandler>,
     ) -> Result<Self> {
-        Self::launch_inner(config, None, Some(handler), None, None).await
+        Self::launch_inner(config, Storage::Disposable, None, Some(handler), None, None).await
     }
 
     pub async fn launch_with_hooks(
@@ -145,7 +162,15 @@ impl Browser {
         navigation: Arc<dyn NavigationHandler>,
         initializer: Arc<dyn PageInitializer>,
     ) -> Result<Self> {
-        Self::launch_inner(config, None, Some(navigation), Some(initializer), None).await
+        Self::launch_inner(
+            config,
+            Storage::Disposable,
+            None,
+            Some(navigation),
+            Some(initializer),
+            None,
+        )
+        .await
     }
 
     pub async fn launch_with_request_handler(
@@ -156,6 +181,7 @@ impl Browser {
     ) -> Result<Self> {
         Self::launch_inner(
             config,
+            Storage::Disposable,
             None,
             Some(navigation),
             Some(initializer),
@@ -175,6 +201,7 @@ impl Browser {
     ) -> Result<Self> {
         Self::launch_inner(
             config,
+            Storage::Persistent,
             Some(directory),
             Some(navigation),
             Some(initializer),
@@ -185,6 +212,7 @@ impl Browser {
 
     async fn launch_inner(
         config: LaunchConfig,
+        storage: Storage,
         persistent: Option<PathBuf>,
         handler: Option<Arc<dyn NavigationHandler>>,
         initializer: Option<Arc<dyn PageInitializer>>,
@@ -192,6 +220,7 @@ impl Browser {
     ) -> Result<Self> {
         if !config.executable.is_absolute()
             || !config.profile_root.is_absolute()
+            || (storage == Storage::Persistent) != persistent.is_some()
             || persistent.as_ref().is_some_and(|dir| !dir.is_absolute())
             || config.command_timeout.is_zero()
             || config.command_timeout > Duration::from_secs(120)
@@ -205,11 +234,6 @@ impl Browser {
         if !tokio::fs::metadata(&executable).await?.is_file() {
             return Err(Error::new("invalid", "Preview executable is not a file"));
         }
-        let storage = if persistent.is_some() {
-            Storage::Persistent
-        } else {
-            Storage::Disposable
-        };
         let profile = match persistent {
             Some(directory) => {
                 // The store made it; a link here could send the profile's cookies anywhere.
@@ -231,7 +255,7 @@ impl Browser {
             match Transport::launch(&executable, &profile, storage, config.command_timeout).await {
                 Ok(transport) => transport,
                 Err(error) => {
-                    if storage == Storage::Disposable {
+                    if storage != Storage::Persistent {
                         let _ = tokio::fs::remove_dir_all(&profile).await;
                     }
                     return Err(error);

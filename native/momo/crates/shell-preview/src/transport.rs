@@ -70,6 +70,7 @@ struct Shared {
     state: Mutex<State>,
     outgoing: mpsc::Sender<Outgoing>,
     events: Mutex<Option<Vec<EventSubscriber>>>,
+    private_window: bool,
     /// Wire-byte budget granted to each event subscriber's queue.
     event_budget: usize,
     policy_events: Mutex<Option<broadcast::Sender<Event>>>,
@@ -221,6 +222,8 @@ fn net_log_argument(file: Option<std::ffi::OsString>) -> Option<std::ffi::OsStri
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Storage {
     Disposable,
+    /// A separate, visible off-the-record window. No Preview extensions or net log.
+    PrivateWindow,
     Persistent,
 }
 
@@ -228,7 +231,6 @@ pub(crate) fn arguments(profile: &Path, storage: Storage) -> Vec<std::ffi::OsStr
     let mut profile_arg = std::ffi::OsString::from("--user-data-dir=");
     profile_arg.push(profile);
     let mut arguments: Vec<std::ffi::OsString> = [
-        "--headless=new",
         "--no-startup-window",
         "--remote-debugging-pipe",
         "--no-first-run",
@@ -254,9 +256,17 @@ pub(crate) fn arguments(profile: &Path, storage: Storage) -> Vec<std::ffi::OsStr
     .into_iter()
     .map(Into::into)
     .collect();
+    if storage != Storage::PrivateWindow {
+        arguments.push("--headless=new".into());
+    } else {
+        arguments.push("--disable-logging".into());
+        arguments.push("--disable-breakpad".into());
+    }
     match storage {
         // The ephemeral Preview never runs an extension.
-        Storage::Disposable => arguments.push("--disable-extensions".into()),
+        Storage::Disposable | Storage::PrivateWindow => {
+            arguments.push("--disable-extensions".into())
+        }
         // Only the pipe's owner may load or remove an unpacked extension (`Extensions.loadUnpacked`); nothing is
         // installed from a store or a command line.
         Storage::Persistent => {
@@ -268,7 +278,9 @@ pub(crate) fn arguments(profile: &Path, storage: Storage) -> Vec<std::ffi::OsStr
     #[cfg(target_os = "macos")]
     arguments.push("--use-mock-keychain".into());
     #[cfg(feature = "test-automation")]
-    arguments.extend(net_log_argument(std::env::var_os(NET_LOG_ENV)));
+    if storage != Storage::PrivateWindow {
+        arguments.extend(net_log_argument(std::env::var_os(NET_LOG_ENV)));
+    }
     // The Windows launcher inserts its pipe arguments before the last one.
     arguments.push(profile_arg);
     arguments
@@ -300,6 +312,7 @@ impl Transport {
             outgoing,
             events: Mutex::new(Some(Vec::new())),
             event_budget: MAX_QUEUED_BYTES,
+            private_window: storage == Storage::PrivateWindow,
             policy_events: Mutex::new(Some(broadcast::channel(EVENT_CAPACITY).0)),
             stop,
             done,
@@ -729,6 +742,21 @@ fn receive(shared: &Shared, bytes: &[u8]) -> Result<()> {
             .send(event.clone())
             .map_err(|_| Error::new("event_unobserved", "Chromium policy event has no consumer"))?;
     }
+    // Navigation policy above must still answer paused requests. No page
+    // payload may reach a private window's observer, even if a new consumer
+    // subscribes later. The owner only needs to know when its session ends.
+    let event = if shared.private_window {
+        if event.method != "Target.detachedFromTarget" {
+            return Ok(());
+        }
+        Event {
+            method: event.method,
+            session_id: None,
+            params: Arc::new(json!({"sessionId":event.params["sessionId"].as_str()})),
+        }
+    } else {
+        event
+    };
     let charge = bytes.len() + EVENT_OVERHEAD;
     if let Some(subscribers) = shared
         .events
@@ -786,6 +814,14 @@ pub(crate) mod test_support {
         timeout: Duration,
         event_budget: usize,
     ) -> (Transport, DuplexStream) {
+        fixture(timeout, event_budget, false)
+    }
+
+    pub(super) fn fixture(
+        timeout: Duration,
+        event_budget: usize,
+        private_window: bool,
+    ) -> (Transport, DuplexStream) {
         let (client, peer) = tokio::io::duplex(65536);
         let (read, write) = tokio::io::split(client);
         let (outgoing, queue) = mpsc::channel(MAX_PENDING);
@@ -803,6 +839,7 @@ pub(crate) mod test_support {
             outgoing,
             events: Mutex::new(Some(Vec::new())),
             event_budget,
+            private_window,
             policy_events: Mutex::new(Some(broadcast::channel(EVENT_CAPACITY).0)),
             stop,
             done,
@@ -844,6 +881,31 @@ mod tests {
                 .iter()
                 .any(|argument| argument == "--blink-settings=dnsPrefetchingEnabled=false")
         );
+    }
+
+    #[tokio::test]
+    async fn private_window_observers_receive_only_a_bare_detach() {
+        let (transport, _peer) =
+            test_support::fixture(Duration::from_secs(5), MAX_QUEUED_BYTES, true);
+        let _policy = transport.subscribe_policy();
+        let mut observer = transport.subscribe();
+        for method in [
+            "Network.requestWillBeSent",
+            "Runtime.consoleAPICalled",
+            "DOM.attributeModified",
+            "Page.screencastFrame",
+            "Log.entryAdded",
+            "Fetch.requestPaused",
+            "Target.detachedFromTarget",
+        ] {
+            let event =
+                json!({"method":method,"params":{"sessionId":"one","value":"synthetic-fixture"}});
+            receive(&transport.owner.shared, event.to_string().as_bytes()).unwrap();
+        }
+        let first = observer.recv().await.unwrap();
+        assert_eq!(first.method, "Target.detachedFromTarget");
+        assert_eq!(*first.params, json!({"sessionId":"one"}));
+        assert!(observer.queue.try_recv().is_err());
     }
 
     #[tokio::test]
@@ -1145,6 +1207,7 @@ mod tests {
                 outgoing,
                 events: Mutex::new(Some(Vec::new())),
                 event_budget: MAX_QUEUED_BYTES,
+                private_window: false,
                 policy_events: Mutex::new(Some(broadcast::channel(EVENT_CAPACITY).0)),
                 stop,
                 done,
@@ -1546,6 +1609,7 @@ mod lifecycle_tests {
                 outgoing,
                 events: Mutex::new(Some(Vec::new())),
                 event_budget: MAX_QUEUED_BYTES,
+                private_window: false,
                 policy_events: Mutex::new(Some(broadcast::channel(EVENT_CAPACITY).0)),
                 stop,
                 done,
@@ -1602,6 +1666,7 @@ mod lifecycle_tests {
             outgoing,
             events: Mutex::new(Some(Vec::new())),
             event_budget: MAX_QUEUED_BYTES,
+            private_window: false,
             policy_events: Mutex::new(Some(broadcast::channel(EVENT_CAPACITY).0)),
             stop,
             done,
@@ -1630,8 +1695,32 @@ mod argument_tests {
     use super::{Storage, arguments};
 
     #[test]
+    fn private_window_uses_a_pipe_without_log_or_extensions() {
+        let args = arguments(Path::new("profile"), Storage::PrivateWindow);
+        for flag in [
+            "--disable-extensions",
+            "--disable-logging",
+            "--remote-debugging-pipe",
+        ] {
+            assert!(args.iter().any(|a| a == flag));
+        }
+        for flag in [
+            "--headless",
+            "--log-net-log",
+            "--remote-debugging-port",
+            "--enable-unsafe-extension-debugging",
+        ] {
+            assert!(!args.iter().any(|a| a.to_string_lossy().starts_with(flag)));
+        }
+    }
+
+    #[test]
     fn neither_preview_profile_uses_the_macos_keychain() {
-        for storage in [Storage::Disposable, Storage::Persistent] {
+        for storage in [
+            Storage::Disposable,
+            Storage::PrivateWindow,
+            Storage::Persistent,
+        ] {
             let args = arguments(Path::new("profile"), storage);
             assert_eq!(
                 args.iter().any(|arg| arg == "--use-mock-keychain"),

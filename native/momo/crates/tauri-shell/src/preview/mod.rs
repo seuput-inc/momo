@@ -21,6 +21,7 @@ mod surface;
 pub(crate) mod tabs;
 mod target;
 mod text_queries;
+pub(crate) mod vault;
 mod view;
 
 pub(crate) use profiles::profile_browser;

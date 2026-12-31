@@ -2,6 +2,7 @@
   "invoke": [
     "disk-full:get",
     "editor:open-external",
+    "preview:vault",
     "runtime:log-path",
     "runtime:log-tail",
     "session:consume-pending",

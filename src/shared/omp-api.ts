@@ -91,6 +91,7 @@ import {
 	PREVIEW_STREAM_INPUT,
 	PREVIEW_STREAM_PDF,
 	PREVIEW_STREAM_POLL,
+	PREVIEW_VAULT,
 	PREVIEW_VISUAL,
 	PREVIEW_VISUALS,
 } from "./preview";
@@ -301,6 +302,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			hostPort: call(PREVIEW_HOST_PORT),
 			device: call(PREVIEW_DEVICE),
 			profiles: call(PREVIEW_PROFILES),
+			...(native && { vault: call(PREVIEW_VAULT) }),
 			onVisual: on(PREVIEW_VISUAL),
 			stream: {
 				poll: call(PREVIEW_STREAM_POLL),

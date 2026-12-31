@@ -21,6 +21,10 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use url::{Host, Url};
 
+// The relay and Preview are built in separate workspaces.
+#[path = "../../../shell/src/preview_id.rs"]
+mod preview_id;
+
 pub const KIND: Kind = Kind {
     name: "previewRelay",
     open: |_, _, _| Ok(()),
@@ -404,16 +408,20 @@ fn rpc_result(id: Value, outcome: Result<Value, String>) -> Value {
 
 impl Rpc {
     /// null for a frame that is no RPC; `{post}` for one answered here; `{id, run}` for one main carries out on the
-    /// page's debugger (`attach`, `detach`, or `send` with `method`, `params`, `sessionId` and `history` when the
-    /// history entry's URL must be read first), then answers through `answer`.
+    /// page's debugger, or a host-only vault step. Both answer through `answer`.
     fn run(mut self) -> Value {
         if let Some(binding) = &self.binding {
-            self.sessions = LOCAL_RELAYS
-                .relock()
+            let relays = LOCAL_RELAYS.relock();
+            if let Some(relay) = relays
                 .get(&self.tab)
                 .filter(|relay| relay.binding == *binding)
-                .map(|relay| relay.sessions.clone())
-                .unwrap_or_default();
+            {
+                self.sessions.clone_from(&relay.sessions);
+                self.persistent_profile |= relay.persistent_profile;
+            } else {
+                // Dropping just the child sessions would still authorize the root.
+                self.disposed = true;
+            }
         }
         let Some(call) = Call::parse(&self.frame) else {
             return Value::Null;
@@ -449,6 +457,38 @@ impl Rpc {
             "detach" => run("detach"),
             "send" => {
                 let method = call.method.as_deref().unwrap_or("");
+                if method.starts_with("Momo.") {
+                    // A private browser never has a relay. These two requests
+                    // are for the local host only, never forwarded as CDP.
+                    let denied = || "Preview credential request refused".to_owned();
+                    if self.binding.is_none()
+                        || self.block_loopback
+                        || call.session_id.is_some()
+                        || call.tab_id.is_none()
+                    {
+                        return Err(denied());
+                    }
+                    let fields = call.params.as_ref().and_then(Value::as_object);
+                    return match method {
+                        "Momo.listCredentials" if fields.is_none_or(Map::is_empty) => {
+                            run("vaultList")
+                        }
+                        "Momo.fillCredential" => {
+                            let id = fields
+                                .filter(|f| f.len() == 1)
+                                .and_then(|f| f.get("id"))
+                                .and_then(Value::as_str)
+                                .filter(|id| preview_id::valid_id(id))
+                                .ok_or_else(denied)?;
+                            let Decision::Run(mut step) = run("vaultFill")? else {
+                                unreachable!()
+                            };
+                            step.insert("reference".into(), id.into());
+                            Ok(Decision::Run(step))
+                        }
+                        _ => Err(denied()),
+                    };
+                }
                 let params = call.params.clone().unwrap_or(Value::Null);
                 if let Some(refused) = refused_command(
                     method,
