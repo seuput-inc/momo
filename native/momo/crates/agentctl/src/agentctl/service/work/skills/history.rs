@@ -49,6 +49,7 @@ pub(crate) struct Store {
     reviews: Recent<(Option<String>, ReviewTarget)>,
     snapshots: Recent<String>,
     pub(super) uses: Uses,
+    pub(super) background: super::review::Background,
     pub(super) index: super::routing::Index,
 }
 
@@ -70,6 +71,7 @@ impl Store {
             reviews: Recent(VecDeque::new()),
             snapshots: Default::default(),
             index: Default::default(),
+            background: Default::default(),
             uses,
         }
     }
@@ -301,6 +303,8 @@ pub(super) struct History {
     #[serde(default)]
     generated: bool,
     #[serde(default)]
+    pub(super) curation: super::curation::Curation,
+    #[serde(default)]
     pub(super) activity: Activity,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     proof: Option<Proof>,
@@ -386,6 +390,20 @@ impl Revision {
 }
 
 impl History {
+    pub(super) fn changed_at(&self) -> Option<u64> {
+        self.current.at_ms
+    }
+
+    pub(super) fn reviewable(&self) -> bool {
+        self.generated()
+            && !self.curation.pinned
+            && self
+                .previous
+                .iter()
+                .chain([&self.current])
+                .all(|r| matches!(r.action.as_str(), "create" | "patch" | "auto_rollback"))
+    }
+
     pub(super) fn modified(&self) -> Option<std::time::SystemTime> {
         self.current.modified
     }
@@ -580,6 +598,10 @@ impl History {
 
     fn commit(&mut self, next: Revision) {
         self.generated = self.generated() || next.action == "create";
+        self.curation.stale_since = None;
+        if let Some(at) = next.at_ms {
+            self.curation.touch(at);
+        }
         let old = std::mem::replace(&mut self.current, next);
         if old.version != 0 {
             self.previous.push(old);
@@ -599,8 +621,12 @@ impl History {
     }
 
     pub(super) fn expose(&mut self, session: &str, stage: Exposure) -> bool {
+        // A selected excerpt counts for freshness even when it cannot
+        // authorize outcome attribution (that still needs a view or binding).
+        let touched = self.curation.touch(crate::clock::now_ms());
         self.activity
             .expose(session, stage, &mut self.current.exposures)
+            || touched
     }
 
     pub(super) fn manual(&mut self, session: &str) -> bool {
@@ -639,6 +665,7 @@ impl History {
     }
 
     pub(super) fn record(&mut self, success: bool, saved: u64, reason: Option<String>) {
+        self.curation.touch(crate::clock::now_ms());
         self.total.record(success, saved);
         self.current.counts.record(success, saved);
         if success {
