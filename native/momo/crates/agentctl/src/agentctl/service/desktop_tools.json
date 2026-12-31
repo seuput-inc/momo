@@ -293,7 +293,7 @@
           },
           "memory_relief": {
             "type": "boolean",
-            "description": "Only for owner-approved RAM cleanup or urgent lightweight inspection. Use a fresh local item outside Git with worktree false or a one-off throwaway. Grants no permission."
+            "description": "Only for owner-approved RAM cleanup or urgent light checks on fresh local items outside Git (worktree false or throwaway)."
           },
           "throwaway": {
             "type": "boolean",
@@ -315,8 +315,7 @@
                     "minLength": 1,
                     "maxLength": 64
                   },
-                  "maxItems": 16,
-                  "description": "Local skills for the first message."
+                  "maxItems": 16
                 },
                 "mcp": {
                   "type": "array",
@@ -325,8 +324,7 @@
                     "minLength": 1,
                     "maxLength": 80
                   },
-                  "maxItems": 64,
-                  "description": "MCP references in the first message grant no access."
+                  "maxItems": 64
                 },
                 "message": {
                   "type": "string"
@@ -361,12 +359,10 @@
                       "type": "object",
                       "properties": {
                         "branch": {
-                          "type": "string",
-                          "description": "Defaults to momo/agent/<slug>."
+                          "type": "string"
                         },
                         "base": {
-                          "type": "string",
-                          "description": "Same refs and default as worktree.base."
+                          "type": "string"
                         }
                       },
                       "additionalProperties": false
