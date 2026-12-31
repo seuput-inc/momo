@@ -296,6 +296,84 @@ fn answer(id: &str, question: u64, choice: u64, request: &str) -> Value {
 }
 
 #[tokio::test]
+async fn an_owner_question_survives_a_chat_switch_and_only_the_new_chat_gets_the_answer() {
+    let root = Scratch::new();
+    let next = root.0.join("continued.jsonl").display().to_string();
+    let target = next.clone();
+    let mails = Mails::default();
+    let (control, asked, _) = ada(&root, mails.clone(), move |method, args| {
+        (method == "reach" && args["sessionPath"] == target).then(|| json!("bot2"))
+    })
+    .await;
+    let (id, question) = asking(&control).await;
+    let feed = || control.items_query(json!({"protocol":2, "action":"itemsFeed", "device":null}));
+    let before = feed().await.unwrap();
+    let open = before["open"].as_array().unwrap();
+    assert_eq!(open.len(), 1);
+    let row = &open[0];
+    assert_eq!(row["id"], id);
+    assert_eq!(row["status"], "needs_you");
+    assert_eq!(row["question"]["id"], question);
+    assert_eq!(row["question"]["text"], "Approve the release?");
+    assert_eq!(row["question"]["options"], json!(["Approve", "Reject"]));
+
+    // The original tab now holds a different conversation of the same bot.
+    let folder = control.bot_named("Ada").unwrap().folder;
+    let old = row["session"].as_str().unwrap();
+    assert_eq!(
+        control.switched_home(&folder, old, &next, None).as_deref(),
+        Some(next.as_str())
+    );
+    let mut world = bot_world(&folder);
+    world["tabs"][1]["sessionPath"] = json!("/s/other.jsonl");
+    world["tabs"].as_array_mut().unwrap().push(tab(
+        "bot2",
+        json!({"title":"Ada continued", "cwd":folder, "sessionPath":next}),
+    ));
+    world["windowOf"]["bot2"] = json!("w");
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    control.observe_bots();
+    let after = feed().await.unwrap();
+    let open = after["open"].as_array().unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0]["id"], id);
+    assert_eq!(open[0]["session"], next);
+    assert_eq!(open[0]["status"], "needs_you");
+    assert_eq!(open[0]["question"], row["question"]);
+
+    // Retry the answer from the original card. Count every handoff, even a duplicate.
+    let reply = answer(&id, question, 0, "approve");
+    for _ in 0..2 {
+        assert_eq!(
+            control
+                .items_change(Value::Null, reply.clone())
+                .await
+                .unwrap(),
+            json!({})
+        );
+    }
+    let answered = feed().await.unwrap();
+    let item = &answered["open"][0];
+    assert_eq!(item["status"], "working");
+    assert!(item.get("question").is_none());
+    let mail = format!("item-{id}-v{}", item["version"]);
+    assert_eq!(delivered(&mails, &mail), 1);
+    let calls = asked.lock().unwrap();
+    let mut sent = calls.iter().filter(|(method, _)| method == "mail");
+    let (_, args) = sent.next().unwrap();
+    assert_eq!(args["tabId"], "bot2");
+    assert_eq!(args["details"]["itemSession"], next);
+    assert_eq!(args["details"]["id"], mail);
+    assert!(
+        args["content"]
+            .as_str()
+            .unwrap()
+            .contains("The owner answered: Approve")
+    );
+    assert!(sent.next().is_none());
+}
+
+#[tokio::test]
 async fn two_answers_at_once_settle_one_and_a_restart_before_delivery_hands_it_over_once() {
     let root = Scratch::new();
     let files = kept_files(&root);
