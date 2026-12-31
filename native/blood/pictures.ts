@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { type Box, clampView, panView, panWithin } from "../../src/renderer/lib/pinch-view";
+import { type Box, clampView, panView, panWithin, zoomView } from "../../src/renderer/lib/pinch-view";
 import type { Compare } from "./verify";
 
 export function verifyPictures(compare: Compare) {
@@ -46,4 +46,14 @@ export function verifyPictures(compare: Compare) {
 		assert.deepStrictEqual(result.view, panView(view, delta, box));
 		return result;
 	});
+
+	const anchors = starts.flatMap(({ box, view }) =>
+		[
+			{ x: 0, y: 0 },
+			{ x: box.width / 2, y: box.height / 2 },
+			{ x: box.width, y: box.height },
+		].map(at => ({ view, box, at })),
+	);
+	const zooms = anchors.flatMap(anchor => [0.25, 1, 1.125, 2.5, 10].map(factor => ({ ...anchor, factor })));
+	compare("view_zoom", zooms, ({ view, box, at, factor }) => zoomView(view, factor, at, box));
 }
