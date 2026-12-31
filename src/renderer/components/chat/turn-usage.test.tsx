@@ -57,6 +57,45 @@ const textOf = (row: HistoryRow) =>
 		: "";
 
 describe("turnUsageRows", () => {
+	it("weights input categories by each measured prompt, including reads and writes exactly once", () => {
+		const messages = [
+			user("go"),
+			work("a", { usage: { ...usage(12, 20, 60, 8), inputBreakdown: { system: 1, tools: 2, conversation: 1 } } }),
+			result("a"),
+			reply("Done.", { usage: { ...usage(20, 5), inputBreakdown: { system: 0, tools: 0, conversation: 50 } } }),
+		];
+		const rows = buildHistoryRows(messages, "compact");
+		const first = turnUsageRows(messages, rows, false);
+		const turn = [...first.values()][0];
+		expect(turn).toMatchObject({
+			input: 40,
+			output: 25,
+			cacheRead: 60,
+			cacheWrite: 8,
+			inputBreakdown: { system: 20, tools: 40, conversation: 40 },
+		});
+		expect([...turnUsageRows(messages, rows, false, first).values()][0]).toBe(turn);
+		// A corrected allocation with unchanged totals must invalidate a memoized row.
+		messages[1].usage = { ...usage(12, 20, 60, 8), inputBreakdown: { system: 1, tools: 1, conversation: 2 } };
+		expect([...turnUsageRows(messages, rows, false, first).values()][0].inputBreakdown).toEqual({
+			system: 20,
+			tools: 20,
+			conversation: 60,
+		});
+	});
+
+	it("does not assign an unclassified request to the other request's categories", () => {
+		for (const inputBreakdown of [undefined, { system: -1, tools: 1, conversation: 2 }, { system: 1, tools: "1" }]) {
+			const [[, turn]] = shown([
+				user("go"),
+				work("a", { usage: { ...usage(100, 2), inputBreakdown } }),
+				result("a"),
+				reply("Done.", { usage: { ...usage(3, 1), inputBreakdown: { system: 1, tools: 1, conversation: 1 } } }),
+			]);
+			expect(turn.inputBreakdown).toEqual({ system: 1, tools: 1, conversation: 1 });
+		}
+	});
+
 	it("sums every request of the turn under its last reply, with the model that answered", () => {
 		const turns = shown([
 			user("go"),
@@ -273,6 +312,7 @@ describe("TurnMeta", () => {
 		] as typeof models.availableModels;
 		const html = render(<TurnMeta usage={turn} />);
 		expect(parts(html)).toEqual(["model", "tokens"]);
+		expect(html).toContain('aria-label="Turn token breakdown"');
 		expect(html).toContain(">Opus 5.5<");
 		expect(html).toContain("12.4k");
 		expect(html).toContain("1.8k");
@@ -379,6 +419,7 @@ describe("MessageBubble turn line", () => {
 		expect(html).toContain("· High");
 		expect(html).toContain("Thinking level: High");
 		expect(html).toContain("omp-usage-row");
+		expect(html).toContain('aria-label="Request token breakdown"');
 		expect(html).not.toContain("data-turn-meta");
 	});
 });
