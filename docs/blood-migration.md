@@ -550,3 +550,16 @@ cases compare strings without executing commands.
 | Blood | shell_kind · [shellKindOf](../src/shared/shell-quote.ts) | 140 | 34.74 | change backslash byte 92 to 93 |
 | Blood | shell_quote · [shellQuote](../src/shared/shell-quote.ts) | 1,026 | 42.48 | allow comma in place of hyphen |
 | Blood | cpu_share · [machineCpuShare](../src/shared/machine-resources.ts) | 336 | 32.32 | treat zero as a known core count |
+| Blood | preview_hours · [previewMemorySaverHours](../src/shared/preview-memory-saver.ts) | 688 | 32.75 | cap at 167 hours |
+
+The Preview pilot accepts finite numbers and null for a missing value. CPU
+samples use nullable rates and core counts. Shell inputs use valid Unicode
+strings and an empty basename for the host default. No Windows host was run.
+
+After the fourth push, 15 jobs were waiting for heavy checks. The fifth pilot
+used Blood and the Rust utility moves to milestone 18.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 2,588 | 82 | 58,755 |

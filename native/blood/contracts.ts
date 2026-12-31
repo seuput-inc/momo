@@ -1,5 +1,6 @@
 import { githubConclusionPassed } from "../../src/shared/github-checks";
 import { machineCpuShare } from "../../src/shared/machine-resources";
+import { previewMemorySaverHours } from "../../src/shared/preview-memory-saver";
 import { shellKindOf, shellQuote } from "../../src/shared/shell-quote";
 import type { Compare } from "./verify";
 
@@ -65,4 +66,10 @@ export function verifyContracts(compare: Compare) {
 		for (const cpuPercent of rates) samples.push({ cpuCores, cpuPercent });
 	}
 	compare("cpu_share", samples, machineCpuShare);
+
+	const hours = [null, -1000, 1000, 1.4999999999999998];
+	for (let hour = -1; hour <= 169; hour++) {
+		for (const offset of [0, 0.49, 0.5, 0.51]) hours.push(hour + offset);
+	}
+	compare("preview_hours", hours, previewMemorySaverHours);
 }
