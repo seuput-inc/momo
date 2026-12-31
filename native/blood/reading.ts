@@ -1,5 +1,5 @@
 import { chromeLayout, chromeViewer } from "../../src/renderer/lib/chrome-layout";
-import { openFenceStart, renderableTail } from "../../src/renderer/lib/streaming-markdown";
+import { openFenceStart, renderableTail, segmentStreamingMarkdown } from "../../src/renderer/lib/streaming-markdown";
 import type { Compare } from "./verify";
 
 export function verifyReading(compare: Compare) {
@@ -64,4 +64,34 @@ export function verifyReading(compare: Compare) {
 		const open = openFenceStart(text, (start, end) => closed.push({ start, end }));
 		return { open, closed };
 	});
+
+	const documents = new Set(streams);
+	for (const first of ["🧭", "- one", "1. one", "  2) two", "\t* row", "    - x", "123456789. a", "1234567890. b"]) {
+		for (const gap of ["\n", "\n\n", "\n\t\n\n", "\r\n\uFEFF\r\n"]) {
+			for (const next of [
+				"2.",
+				"2. row",
+				"+",
+				"한글",
+				"\tkeep",
+				"  next",
+				"   next",
+				"~~~\n\n~~~",
+				"$$\n\n$$",
+				"$\n\n$",
+				"$$",
+				"\\[x\\]",
+				"\\[x\\\\]",
+				"\\[x\\\\\\]",
+				"  ```ts\n$$\n```",
+			]) {
+				for (const suffix of ["", "\n", "\n\ntail"]) documents.add(first + gap + next + suffix);
+			}
+		}
+	}
+	for (const sample of ["🧭\n\n- a\n\n  \\[x\n\\]\n\nnext", "\n$$\n~~~\n$$\n\n```ts\n\n```\n"]) {
+		let prefix = "";
+		for (const char of sample) documents.add((prefix += char));
+	}
+	compare("stream_blocks", [...documents], segmentStreamingMarkdown);
 }
