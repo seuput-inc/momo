@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.18.74] - 2027-01-01
+
+대화를 시작하거나 MCP 도구를 검색할 때 서버에 도구 목록을 요청하는 횟수를 줄였습니다.
+
+- **MCP 도구** — 모든 백엔드가 같은 기준으로 서버를 검색하고 도구 요약을 재사용합니다. Direct API에서 `momo_find`를 사용할 때는 도구를 선택한 뒤에 해당 서버에서 상세 정보를 불러옵니다.
+- **OMP** — OMP 19.9.1과의 호환성을 확인하고 최소 요구 버전을 19.9.0으로 올렸습니다. 이미지와 음성 생성 설정이 통합됐습니다. 기존에 `generate_image.enabled`, `speechgen.enabled` 또는 도구별 승인 설정을 변경했다면 생성 전에 `media.enabled`와 `tools.approval.media`를 확인하세요.
+
+<!-- en -->
+
+Momo now makes fewer requests for tool lists when you start a chat or search for MCP tools.
+
+- **MCP tools** — All backends now use the same server discovery rules and reuse tool summaries. When you use `momo_find` with Direct API, Momo fetches tool details from the relevant server after you select a tool.
+- **OMP** — We verified compatibility with OMP 19.9.1 and raised the minimum version to 19.9.0. Image and speech generation now share settings. If you customized `generate_image.enabled`, `speechgen.enabled` or per-tool approvals, review `media.enabled` and `tools.approval.media` before generating media.
+
 ## [0.18.73] - 2027-01-01
 
 이제 페어링한 모든 기기와 그 기기의 봇이 별도 승인 없이 서로 메시지를 주고받을 수 있습니다.
