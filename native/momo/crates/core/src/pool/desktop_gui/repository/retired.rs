@@ -38,9 +38,14 @@ async fn temps(ctx: &Ctx, scope: &Scope, pressure: bool) -> R<Sweep> {
                 .map(|d| (d.events.clone(), d.profile.clone()))
         })
         .ok_or_else(crate::pool::no_desktop)?;
-    let (candidates, mut total) =
-        read::blocking(move || crate::disk::temp_cleanup::scan_candidates(&profile, pressure))
-            .await?;
+    let control = crate::agentctl::service::instance(desktop_control::PORT).ok();
+    let (candidates, mut total) = read::blocking(move || {
+        let deleted = control
+            .map(|c| c.deleted_scratch(&profile))
+            .unwrap_or_default();
+        crate::disk::temp_cleanup::scan_candidates(&profile, pressure, &deleted)
+    })
+    .await?;
     if candidates.is_empty() {
         return Ok(total);
     }

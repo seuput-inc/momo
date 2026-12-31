@@ -183,16 +183,86 @@ pub(super) fn pid(id: &str) -> Option<u32> {
     (pid != 0 && id == pid.to_string()).then_some(pid)
 }
 
-pub(super) fn abandoned(slot: &Path) -> bool {
+/// Only the desktop can supply positive local deletion evidence. Recheck it
+/// while holding the same exclusive receipt a resuming lane would need.
+pub type Deletions =
+    std::collections::HashMap<String, std::sync::Arc<dyn Fn() -> bool + Send + Sync>>;
+
+pub(super) enum Release {
+    Closed,
+    Deleted {
+        marker: String,
+        expected: String,
+        confirm: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+    },
+}
+
+impl Release {
+    pub fn marker(&self) -> &str {
+        match self {
+            Self::Closed => CLOSED,
+            Self::Deleted { marker, .. } => marker,
+        }
+    }
+
+    pub fn current(&self, slot: &Path) -> bool {
+        match self {
+            Self::Closed => closed(slot),
+            Self::Deleted {
+                confirm, expected, ..
+            } => confirm() && identity(slot).is_ok_and(|id| id == *expected),
+        }
+    }
+}
+
+fn closed(slot: &Path) -> bool {
+    let path = slot.join(CLOSED);
+    receipt(&path) && identity(slot).is_ok_and(|id| fs::read_to_string(path).is_ok_and(|s| s == id))
+}
+
+pub(super) fn abandoned(slot: &Path, deleted: &Deletions) -> Option<Release> {
+    if !inactive(slot) {
+        return None;
+    }
+    if closed(slot) {
+        return Some(Release::Closed);
+    }
+    if deleted.is_empty() {
+        return None;
+    }
+    let mut found = None;
+    for child in fs::read_dir(slot).ok()? {
+        let child = child.ok()?;
+        if child.file_name() == "work" {
+            continue;
+        }
+        let marker = child.file_name().into_string().ok()?;
+        let confirm = deleted.get(&marker)?;
+        let expected = identity(slot).ok()?;
+        if found.is_some()
+            || !marker
+                .strip_prefix("session-")
+                .is_some_and(|hash| super::super::temp_sweep::hex(hash, 64))
+            || !receipt(&child.path())
+            || fs::read_to_string(child.path()).ok()? != expected
+            || !confirm()
+        {
+            return None;
+        }
+        found = Some(Release::Deleted {
+            marker,
+            expected,
+            confirm: confirm.clone(),
+        });
+    }
+    found
+}
+
+pub(super) fn inactive(slot: &Path) -> bool {
     let Some(pid) = owner(slot) else { return false };
-    // A dead core (even one killed long ago) says nothing about its
-    // conversations. Retry only explicit closes, including at recheck.
-    let closed = slot.join(CLOSED);
     if pid == std::process::id()
         || !fs::symlink_metadata(slot).is_ok_and(|m| m.is_dir() && !linked(&m))
         || keep(slot)
-        || !receipt(&closed)
-        || !identity(slot).is_ok_and(|id| fs::read_to_string(closed).is_ok_and(|s| s == id))
     {
         return false;
     }

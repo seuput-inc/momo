@@ -52,7 +52,7 @@ export const SPILL_ENTRIES = 48;
 export const SPILL_MAX_CHARS = 6_000_000;
 /** A snapshot older than this is not shown as the last known state (a month-old guess is a lie, not a hint). */
 export const SNAPSHOT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
-/** An unchanged value kept (`keep`) is written again once its write is this old, so a value in use never ages out. */
+/** Renew unchanged values after a day so a value in use never ages out. */
 export const REWRITE_AFTER_MS = 24 * 60 * 60 * 1000;
 /** A stored time further ahead of the clock than this means the clock went back: the value is not trusted. */
 export const CLOCK_AHEAD_MS = 60_000;
@@ -71,6 +71,14 @@ interface Stored<T> {
 	v: number;
 	at: number;
 	d: T;
+}
+
+const STORED_PREFIX = `{"v":${SNAPSHOT_VERSION},"at":`;
+const recent = (at: number, current: number) => current - at <= REWRITE_AFTER_MS && at <= current + CLOCK_AHEAD_MS;
+
+/** Parse only the envelope time. Comparing the rest byte for byte avoids parsing a whole transcript. */
+function stamp(raw: string) {
+	return Number(raw.slice(STORED_PREFIX.length, raw.indexOf(",", STORED_PREFIX.length)));
 }
 
 type IndexEntry = [at: number, chars: number];
@@ -134,14 +142,11 @@ function scrubValue(value: unknown, depth: number): unknown {
 	return out;
 }
 
+const currentPrefix = `${PREFIX}${SNAPSHOT_VERSION}.`;
 const keyOf = (kind: SnapshotKind, ns: string, key: string): string =>
-	`${PREFIX}${SNAPSHOT_VERSION}.${kind}.${encodeURIComponent(ns)}.${encodeURIComponent(key)}`;
+	`${currentPrefix}${kind}.${encodeURIComponent(ns)}.${encodeURIComponent(key)}`;
 
-const kindOfKey = (storageKey: string): SnapshotKind | null => {
-	const rest = storageKey.slice(`${PREFIX}${SNAPSHOT_VERSION}.`.length);
-	const kind = rest.slice(0, rest.indexOf("."));
-	return (SNAPSHOT_KINDS as readonly string[]).includes(kind) ? (kind as SnapshotKind) : null;
-};
+const kindOfKey = (key: string) => key.slice(currentPrefix.length, key.indexOf(".", currentPrefix.length));
 
 export interface SnapshotCacheOptions {
 	storage: SnapshotStorage | null;
@@ -175,8 +180,8 @@ export interface SnapshotCache {
 	 */
 	peek(kind: SnapshotKind, ns: string, key: string): string | null;
 	/**
-	 * For a writer whose value did not change: keeps the entry this cache last wrote at this key the newest for
-	 * eviction without serializing it again, and says whether it could. False when this cache did not write it, it is
+	 * For a writer whose value did not change: keeps the entry this cache last wrote or verified the newest for
+	 * eviction without serializing it again, and says whether it could. False when this cache has not verified it, it is
 	 * gone or no longer that write (evicted, or written over by another window), or that write is older than
 	 * {@link REWRITE_AFTER_MS}: the writer then writes it again.
 	 */
@@ -204,8 +209,9 @@ export function createSnapshotCache({
 	schedule = run => whenIdle(run, WRITE_SOON_MS),
 }: SnapshotCacheOptions): SnapshotCache {
 	let index: Index | null = null;
-	/** When this cache last wrote each entry (its stored `at`), until the entry goes. */
-	const written = new Map<string, number>();
+	let indexDirty = false;
+	/** Exact stored strings for keep(), bounded by the same index and character budget as storage. */
+	const written = new Map<string, string>();
 	/** `writeSoon`'s entries by storage key, oldest first, and the cancel of their scheduled batch. */
 	const queued = new Map<string, SnapshotWrite>();
 	let cancelSoon: (() => void) | null = null;
@@ -219,7 +225,7 @@ export function createSnapshotCache({
 		index = {};
 		if (!storage) return index;
 		try {
-			const raw = storage.getItem(INDEX_KEY);
+			const raw = stored(INDEX_KEY);
 			const parsed = raw ? (JSON.parse(raw) as unknown) : null;
 			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
 				index = parsed as Index;
@@ -229,33 +235,30 @@ export function createSnapshotCache({
 			// A corrupt index is rebuilt below.
 		}
 		index = rebuild();
+		indexDirty = Object.keys(index).length > 0;
 		return index;
 	};
 
 	const rebuild = (): Index => {
 		const rebuilt: Index = {};
-		if (!storage) return rebuilt;
-		const own = `${PREFIX}${SNAPSHOT_VERSION}.`;
-		for (let i = 0; i < storage.length; i++) {
-			const storageKey = storage.key(i);
-			if (!storageKey?.startsWith(own) || storageKey === INDEX_KEY) continue;
-			const raw = storage.getItem(storageKey);
-			if (raw === null) continue;
-			let at = 0;
-			try {
-				at = Number((JSON.parse(raw) as Stored<unknown>).at) || 0;
-			} catch {
-				// Unreadable: it sorts as the oldest and goes first.
-			}
-			rebuilt[storageKey] = [at, raw.length];
+		for (const key of storageKeys()) {
+			if (!key.startsWith(currentPrefix) || key === INDEX_KEY) continue;
+			const raw = stored(key);
+			if (raw !== null) rebuilt[key] = [stamp(raw) || 0, raw.length];
 		}
 		return rebuilt;
 	};
 
+	function storageKeys() {
+		// Take a copy before pruning: removal may reorder the keys.
+		return storage ? Array.from({ length: storage.length }, (_, i) => storage.key(i) ?? "") : [];
+	}
+
 	const saveIndex = () => {
-		if (!storage || !index) return;
+		if (!storage || !index || !indexDirty) return;
 		try {
 			storage.setItem(INDEX_KEY, JSON.stringify(index));
+			indexDirty = false;
 		} catch {
 			// The index is advisory: a lost write is rebuilt from the entries on the next cold read.
 		}
@@ -268,6 +271,7 @@ export function createSnapshotCache({
 			// Nothing to do.
 		}
 		delete readIndex()[storageKey];
+		indexDirty = true;
 		written.delete(storageKey);
 		released.delete(storageKey);
 	};
@@ -325,12 +329,13 @@ export function createSnapshotCache({
 		/** What gets stored, by storage key in write order: a key written again moves to the end, its newest place. */
 		const planned = new Map<string, { kind: SnapshotKind; raw: string }>();
 		for (const { kind, ns, key, value } of writes) {
+			const storageKey = keyOf(kind, ns, key);
+			queued.delete(storageKey);
 			const raw = serialize(value, at);
 			if (raw === null || raw.length > ENTRY_MAX_CHARS) {
 				kept = false;
 				continue;
 			}
-			const storageKey = keyOf(kind, ns, key);
 			planned.delete(storageKey);
 			planned.set(storageKey, { kind, raw });
 		}
@@ -379,13 +384,28 @@ export function createSnapshotCache({
 			drop(first[0]);
 		}
 		for (const [storageKey, { raw }] of planned) {
-			let stored = false;
-			for (let attempt = 0; attempt < 2 && !stored; attempt++) {
+			const remember = (text: string) => {
+				entries[storageKey] = [now(), text.length];
+				written.set(storageKey, text);
+			};
+			const previous = stored(storageKey);
+			if (previous) {
+				const time = stamp(previous);
+				if (
+					recent(time, at) &&
+					previous === STORED_PREFIX + time + raw.slice(STORED_PREFIX.length + String(at).length)
+				) {
+					remember(previous);
+					continue;
+				}
+			}
+			indexDirty = true;
+			let saved = false;
+			for (let attempt = 0; attempt < 2 && !saved; attempt++) {
 				try {
 					storage.setItem(storageKey, raw);
-					entries[storageKey] = [now(), raw.length];
-					written.set(storageKey, at);
-					stored = true;
+					remember(raw);
+					saved = true;
 				} catch {
 					// Quota: let the oldest entry go and try once more.
 					const next = oldest()[0];
@@ -393,7 +413,7 @@ export function createSnapshotCache({
 					evict(next);
 				}
 			}
-			if (!stored) kept = false;
+			if (!saved) kept = false;
 		}
 		saveIndex();
 		return kept;
@@ -409,8 +429,10 @@ export function createSnapshotCache({
 	};
 
 	/** A reader of a queued key sees its newest value: the queue is written first. */
-	const settled = (storageKey: string) => {
+	const settled = (kind: SnapshotKind, ns: string, key: string) => {
+		const storageKey = keyOf(kind, ns, key);
 		if (queued.has(storageKey)) flush();
+		return storageKey;
 	};
 
 	const unqueue = (forget: (storageKey: string) => boolean) => {
@@ -421,16 +443,17 @@ export function createSnapshotCache({
 		}
 	};
 
-	const inNamespace = (storageKey: string, ns: string): boolean => {
-		const rest = storageKey.slice(`${PREFIX}${SNAPSHOT_VERSION}.`.length);
-		return rest.slice(rest.indexOf(".")).startsWith(`.${encodeURIComponent(ns)}.`);
+	const clear = (matches: (key: string) => boolean) => {
+		unqueue(matches);
+		for (const key of spilled.keys()) if (matches(key)) spilled.delete(key);
+		for (const key of Object.keys(readIndex())) if (matches(key)) drop(key);
+		saveIndex();
 	};
 
 	return {
 		read<T>(kind: SnapshotKind, ns: string, key: string, maxAgeMs = SNAPSHOT_MAX_AGE_MS): SnapshotRead<T> | null {
 			if (!storage) return null;
-			const storageKey = keyOf(kind, ns, key);
-			settled(storageKey);
+			const storageKey = settled(kind, ns, key);
 			try {
 				const kept = spilled.get(storageKey);
 				const raw = storage.getItem(storageKey) ?? kept ?? null;
@@ -455,16 +478,10 @@ export function createSnapshotCache({
 		},
 
 		write<T>(kind: SnapshotKind, ns: string, key: string, value: T): boolean {
-			// A queued older value of this key must not land over this one later.
-			queued.delete(keyOf(kind, ns, key));
 			return storeBatch([{ kind, ns, key, value }]);
 		},
 
-		writeBatch(writes) {
-			for (const { kind, ns, key } of writes) queued.delete(keyOf(kind, ns, key));
-			return storeBatch(writes);
-		},
-
+		writeBatch: storeBatch,
 		writeSoon(kind, ns, key, value) {
 			if (!storage) return;
 			const storageKey = keyOf(kind, ns, key);
@@ -476,27 +493,17 @@ export function createSnapshotCache({
 		flush,
 
 		peek(kind, ns, key) {
-			const storageKey = keyOf(kind, ns, key);
-			settled(storageKey);
+			const storageKey = settled(kind, ns, key);
 			return stored(storageKey);
 		},
 
 		keep(kind, ns, key) {
 			if (!storage) return false;
-			const storageKey = keyOf(kind, ns, key);
-			settled(storageKey);
-			const at = written.get(storageKey);
+			const storageKey = settled(kind, ns, key);
+			const raw = written.get(storageKey);
 			const entry = readIndex()[storageKey];
-			if (at === undefined || entry === undefined) return false;
-			// Old enough to write again, or written ahead of a clock that went back (`read` would drop it): write again.
 			const current = now();
-			if (current - at > REWRITE_AFTER_MS || at > current + CLOCK_AHEAD_MS) {
-				written.delete(storageKey);
-				return false;
-			}
-			// The stored text opens with this write's own time and has its length: no other write put it there.
-			const raw = stored(storageKey);
-			if (raw === null || raw.length !== entry[1] || !raw.startsWith(`{"v":${SNAPSHOT_VERSION},"at":${at},`)) {
+			if (!raw || !entry || !recent(stamp(raw), current) || raw !== stored(storageKey)) {
 				written.delete(storageKey);
 				return false;
 			}
@@ -514,8 +521,7 @@ export function createSnapshotCache({
 		},
 
 		release(kind, ns, key) {
-			const storageKey = keyOf(kind, ns, key);
-			settled(storageKey);
+			const storageKey = settled(kind, ns, key);
 			spilled.delete(storageKey);
 			if (storageKey in readIndex()) released.add(storageKey);
 		},
@@ -523,28 +529,16 @@ export function createSnapshotCache({
 		spilled: () => ({ entries: spilled.size, chars: spilledChars() }),
 
 		clearNamespace(ns) {
-			unqueue(storageKey => inNamespace(storageKey, ns));
-			for (const storageKey of [...spilled.keys()]) if (inNamespace(storageKey, ns)) spilled.delete(storageKey);
-			for (const storageKey of Object.keys(readIndex())) if (inNamespace(storageKey, ns)) drop(storageKey);
-			saveIndex();
+			const suffix = `.${encodeURIComponent(ns)}.`;
+			clear(key => key.startsWith(suffix, key.indexOf(".", currentPrefix.length)));
 		},
-
-		clearAll() {
-			unqueue(() => true);
-			spilled.clear();
-			for (const storageKey of Object.keys(readIndex())) drop(storageKey);
-			saveIndex();
-		},
+		clearAll: () => clear(() => true),
 
 		pruneStale() {
 			if (!storage) return;
-			const current = `${PREFIX}${SNAPSHOT_VERSION}.`;
-			const doomed: string[] = [];
-			for (let i = 0; i < storage.length; i++) {
-				const storageKey = storage.key(i);
-				if (storageKey?.startsWith(PREFIX) && !storageKey.startsWith(current)) doomed.push(storageKey);
-			}
-			for (const storageKey of doomed) storage.removeItem(storageKey);
+
+			for (const key of storageKeys())
+				if (key.startsWith(PREFIX) && !key.startsWith(currentPrefix)) storage.removeItem(key);
 			const cutoff = now() - SNAPSHOT_MAX_AGE_MS;
 			for (const [storageKey, [at]] of Object.entries(readIndex())) if (at < cutoff) drop(storageKey);
 			saveIndex();
@@ -560,16 +554,15 @@ let stopFlushing: (() => void) | null = null;
 /** The page's one cache over localStorage (null storage: every read misses and every write is refused). */
 export function snapshots(): SnapshotCache {
 	if (shared) return shared;
-	const cache = createSnapshotCache({ storage: localStore() });
-	shared = cache;
-	stopFlushing = flushWhenLeaving(() => cache.flush());
-	return cache;
+	shared = createSnapshotCache({ storage: localStore() });
+	stopFlushing = flushWhenLeaving(shared.flush);
+	return shared;
 }
 
 /** The queued writes go before the page does: a reload, a closed window, or a page the OS may end while hidden. */
 function flushWhenLeaving(flush: () => void): () => void {
-	const target = typeof window === "undefined" ? undefined : window;
-	const doc = typeof document === "undefined" ? undefined : document;
+	const target = globalThis.window;
+	const doc = globalThis.document;
 	if (typeof target?.addEventListener !== "function") return () => {};
 	const onHidden = () => {
 		if (doc?.visibilityState === "hidden") flush();

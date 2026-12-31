@@ -491,15 +491,18 @@ async fn a_restored_ready_worker_releases_only_the_delivered_dispatch_to_its_ope
     .await;
     let mut state = bot_world(&control.bot_named("Ada").unwrap().folder);
     state["parents"] = json!({"work1":{"callerTabId":"bot1"}});
+    // report_opener compares alternate spellings only for absolute paths. /s has no drive on Windows.
+    let opener = root.0.join("bot.jsonl");
+    state["tabs"][1]["sessionPath"] = json!(opener);
     let child = &mut state["tabs"][3];
     child["agentWorker"] = json!(true);
     child["autoClosable"] = json!(true);
-    child["openedBySession"] = json!("/s/bot.jsonl");
+    child["openedBySession"] = json!(opener);
     child["worktree"] = worktree("momo/agent/work1");
     child["lastRun"] = json!({"id":1,"stopReason":"stop","reply":"Complete.\nResult: ok"});
     let world = World::new(&control, state);
     let worker = serde_json::from_value(
-        json!({"session":"/s/work.jsonl","origin":"opened","openedBySession":"/s/bot.jsonl"}),
+        json!({"session":"/s/work.jsonl","origin":"opened","openedBySession":opener}),
     )
     .unwrap();
     control.bots().observe_worker(Some(&bot), "work1", worker);
@@ -534,8 +537,8 @@ async fn a_restored_ready_worker_releases_only_the_delivered_dispatch_to_its_ope
     control.auto_close("bot1").await.unwrap();
     assert_eq!(control.busy_workers(), ["work1"]);
     world.change(|s| {
-        s["tabs"][1]["sessionPath"] = json!("/s/bot.jsonl");
-        s["tabs"][3]["openedBySession"] = json!("/s/bot.jsonl");
+        s["tabs"][1]["sessionPath"] = json!(opener);
+        s["tabs"][3]["openedBySession"] = json!(opener);
     });
     control.auto_close("bot1").await.unwrap();
     assert!(control.busy_workers().is_empty());
@@ -563,7 +566,9 @@ async fn a_restored_ready_worker_releases_only_the_delivered_dispatch_to_its_ope
         control.auto_close("bot1").await.unwrap();
         assert!(control.busy_workers().is_empty());
     }
-    world.change(|s| s["tabs"][1]["sessionPath"] = json!("/s/./bot.jsonl"));
+    let alias = root.0.join(".").join("bot.jsonl");
+    assert_ne!(opener.as_os_str(), alias.as_os_str());
+    world.change(|s| s["tabs"][1]["sessionPath"] = json!(alias));
     control.auto_close("bot1").await.unwrap();
     assert!(control.busy_workers().is_empty(), "same local opener");
     assert_eq!(mails(), before);

@@ -160,6 +160,7 @@ it("changes one scoped summary, without reading history, copying the list, or wr
 	});
 	f.change(null);
 	await settleFeed();
+	expect(f.storage.getItem).not.toHaveBeenCalled();
 	snapshots().flush();
 	expect(listedItemByNumber(useBotsStore.getState().state, undefined, "b", 1)?.version).toBe(2);
 	const after = useBotsStore.getState().state;
@@ -170,7 +171,11 @@ it("changes one scoped summary, without reading history, copying the list, or wr
 		[null, { protocol: 2, action: "itemsFeed" }],
 		[null, { protocol: 2, action: "itemsFeed", since: "local.1" }],
 	]);
-	expect(f.storage.getItem).not.toHaveBeenCalled();
+	// Only the idle flush checks the patch and head against storage. The unchanged head stays newest for free.
+	const head = "omp.snap.1.panel.local.items.v2";
+	const patch = `${head}%3Alocal.1%3Arow-1`;
+	expect(f.storage.getItem.mock.calls.map(([key]) => key)).toEqual([patch, head]);
+	expect(f.storage.setItem.mock.calls.map(([key]) => key)).toEqual([patch, "omp.snap.1.index"]);
 	expect(f.storage.setItem.mock.calls.some(([, value]) => value.includes("Summary 1"))).toBe(true);
 	expect(f.storage.setItem.mock.calls.some(([, value]) => value.includes("Summary 70"))).toBe(false);
 	expect(f.legacy).not.toHaveBeenCalled();
