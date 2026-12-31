@@ -271,7 +271,7 @@ async fn command(
     let asks = if !compact && matches!(request["action"].as_str(), Some("roomPost" | "roomRetry")) {
         // Refused before it is charged.
         control
-            .room_asks_here(&request, peer, name)
+            .room_asks_here(&request)
             .map_err(|e| service::fault_of(&e))?
     } else {
         1

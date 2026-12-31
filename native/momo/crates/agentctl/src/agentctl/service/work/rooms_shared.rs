@@ -547,7 +547,7 @@ impl AgentControl {
         }
         match request["action"].as_str() {
             Some("roomFolderPlan") => {
-                return self.owner_folder_plan(&request, Some((device, device_name)));
+                return self.owner_folder_plan(&request, Some(device));
             }
             Some("roomPost")
                 if request.get("folders").is_some() || request.get("folderPlan").is_some() =>
@@ -588,9 +588,7 @@ impl AgentControl {
             let not_set = self.set_room_model(&request).await?;
             return Ok(json!({ "room": id, NOT_SET: not_set }));
         }
-        let made = self
-            .owner_room(&request, Some((device, device_name)))
-            .await?;
+        let made = self.owner_room(&request, Some(device)).await?;
         if request["action"] == "roomPost" && request.get("folders").is_some() {
             return Ok(
                 json!({"room":id,"messageId":request["messageId"],"folderPlan":request["folderPlan"]}),
@@ -599,9 +597,9 @@ impl AgentControl {
         Ok(json!({ "room": made.unwrap_or(id) }))
     }
 
-    /// How many bots of this computer the post `request` of the paired device `device` asks, each a request on this
-    /// computer's models; none for a post the room has already. Refused as the post itself would be.
-    pub fn room_asks_here(&self, request: &Value, device: &str, device_name: &str) -> R<u64> {
+    /// Count the local bots asked by an owner's post or retry. The authenticated peer pays
+    /// the quota, but is not the author. Member posts use a separate admission path.
+    pub fn room_asks_here(&self, request: &Value) -> R<u64> {
         let id = request["id"].as_str().unwrap_or("");
         let Some(room) = self.rooms().find(id).cloned() else {
             return refuse(GONE, "That group is gone.");
@@ -610,7 +608,6 @@ impl AgentControl {
             let Some(member) = self.retry_member(&room, request)? else {
                 return Ok(0);
             };
-            self.takes_all(std::slice::from_ref(&member), device, device_name)?;
             return Ok(u64::from(member.device.is_none()));
         }
         let text = owner_post(request)?;
@@ -622,7 +619,6 @@ impl AgentControl {
             return Ok(0);
         }
         let asked = self.asked_members(&room, text);
-        self.takes_all(&asked, device, device_name)?;
         Ok(asked
             .iter()
             .filter(|member| member.device.is_none())

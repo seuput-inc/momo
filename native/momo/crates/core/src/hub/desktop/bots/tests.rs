@@ -520,10 +520,6 @@ async fn a_paired_computers_changes_to_a_group_here_are_charged_by_whom_they_ask
     let post = |id: &str| json!({"action":"roomPost","id":room,"text":"Go","messageId":id});
     let kept = || host.rooms().find(&room).unwrap().messages.len();
     host.bots().change(&rex, |bot| bot.all_paired = Some(false));
-    let refused = ask(post("m0")).await;
-    assert_eq!(refused["error"]["code"], "room_bot_reach", "{refused}");
-    assert_eq!(kept(), 0);
-    host.bots().change(&rex, |bot| bot.all_paired = Some(true));
     // What a post cannot hold is refused before it is charged: the day's one request is still there for the next.
     let with = |key: &str, value: Value| {
         let mut request = post("m0");
@@ -584,6 +580,8 @@ async fn a_paired_computers_changes_to_a_group_here_are_charged_by_whom_they_ask
         .put(source)
         .unwrap();
 
+    // Unlike an owner's post, a roomAsk is a new request from the group's host.
+    host.bots().change(&rex, |bot| bot.all_paired = Some(true));
     // Spend the second slot on a folder question while this host is waiting
     // for the group's current listing. The first post still owns its slot.
     devices::instance(wire.id)
@@ -593,7 +591,7 @@ async fn a_paired_computers_changes_to_a_group_here_are_charged_by_whom_they_ask
     host.bots_remote(&json!({"device":wire.peer,"online":false,
         "change":{"version":"1","state":{"bots":[],"items":[]}}}));
     let question = json!({"action":"roomAsk","id":rex,"room":"other","mailId":"pending",
-        "chat":null,"whole":true,"text":"inspect","files":[null],
+        "chat":null,"whole":true,"text":"inspect","files":[null],"fromOwner":true,
         "groupFolders":{"author":"owner","receipts":["receipt"]}});
     let mut send = async |request: Value| {
         wire.request("host.bots.command", json!({"request":request}))

@@ -239,7 +239,7 @@ impl AgentControl {
         let step: wire::Request = serde_json::from_value(request["step"].take())
             .map_err(|_| Fail::other("Invalid group attachment step."))?;
         if request["kind"] == "owner" {
-            let plan = self.owner_folder_plan(&request, Some((device, name)))?;
+            let plan = self.owner_folder_plan(&request, Some(device))?;
             if request["plan"] != plan["plan"] {
                 return fail("The group attachment destination changed.");
             }

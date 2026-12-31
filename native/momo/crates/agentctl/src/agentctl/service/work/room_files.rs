@@ -382,7 +382,9 @@ impl AgentControl {
         {
             return fail("The group attachment sender or recipient changed.");
         }
-        if let Some(device) = &files.sender
+        // Only a member's post has a sending bot. An owner's peer still owns the file receipts.
+        let sender = files.sender.as_deref().filter(|_| files.owner.is_none());
+        if let Some(device) = sender
             && bot.device.is_some()
         {
             self.takes_all(std::slice::from_ref(bot), device, "the sending computer")?;
@@ -392,11 +394,7 @@ impl AgentControl {
             if recipient.id != bot.id || recipient.moving.is_some() {
                 return fail("The group attachment recipient changed.");
             }
-            Self::takes_messages(
-                &recipient,
-                files.sender.as_deref(),
-                Some("the sending computer"),
-            )?;
+            Self::takes_messages(&recipient, sender, Some("the sending computer"))?;
         }
         Ok(Some(files))
     }

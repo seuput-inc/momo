@@ -2376,6 +2376,10 @@ async fn owner_group_folder_checks_the_host_receipt_before_posting_or_forwarding
     std::fs::create_dir(&source).unwrap();
     std::fs::write(source.join("intro.txt"), b"test").unwrap();
     std::fs::write(source.join(".env"), b"excluded").unwrap();
+    win.control.bots().change(&win.ids["Bo"], |bot| {
+        bot.all_paired = Some(false);
+        bot.reach.clear();
+    });
     let mut draft = json!({"action":"roomFolderPlan","id":win.room,"device":"from","messageId":"owner-mac","text":"@Bo instructions"});
     let confirmed = mac.control.bots_command(draft.clone()).await.unwrap();
     assert_eq!(confirmed["remote"], true);
