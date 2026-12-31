@@ -8,7 +8,7 @@ fn number(field: str) -> Option<f64> {
     .Some(n)
 }
 
-fn milliseconds(text: str) -> Option<f64> {
+pub fn milliseconds(text: str) -> Option<f64> {
     let parts = text.split("-")
     let has_days = parts.len() > 1
     let days: Option<f64> = if has_days { number(parts[0]) } else { .Some(0.0) }

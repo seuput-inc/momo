@@ -241,3 +241,10 @@ reference functions and their data. Application and CI entry points stay unchang
 | worktree_folder | 339 | 29.42 | require uppercase GUI in the legacy prefix |
 | project_label | 204 | 29.96 | replace the middle dot with a slash |
 | theme_pair | 729 | 33.67 | invert the theme candidate comparison |
+| ps_rows | 336 | 73.63 | change the RSS multiplier to 1000 |
+
+The label cases supply an origin with a nullable worktree. The theme matrix
+tests all pairs of 27 inputs, including null. The process parser accepts
+decimal PID, parent and RSS fields from synthetic listings and the same CPU
+clock formats as the cpu_time pilot. Both sides encode nonfinite CPU times
+as JSON null. No pilot invokes the Rust build or the process sampler.

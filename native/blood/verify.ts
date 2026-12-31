@@ -9,7 +9,7 @@ import { planShards } from "../../scripts/e2e-shard";
 import { releaseSpecSeconds } from "../../scripts/e2e-shard-costs";
 import { workersFor } from "../../scripts/lock-slots";
 import { parseSince, percentile, slotRows, summarize } from "../../scripts/lock-stats";
-import { cpuTimeMs } from "../../scripts/session-footprint";
+import { cpuTimeMs, parsePs } from "../../scripts/session-footprint";
 import { deal } from "../../scripts/shard-deal";
 import { workerBudget } from "../../scripts/worker-budget";
 import { formatChatDuration } from "../../src/shared/chat/duration";
@@ -527,6 +527,19 @@ compare("theme_pair", themePairs, ({ light, dark }) => ({
 	light: { selection: migrateThemeName(light), resolved: systemThemeFor("light", light) },
 	dark: { selection: migrateThemeName(dark), resolved: systemThemeFor("dark", dark) },
 }));
+
+const psSamples = [];
+for (const gap of [" ", "\t", "  ", "\u3000"]) {
+	for (const clock of ["0", "00:01.50", "01:23:45", "1-01:02:03.04", "59.9995", "bad", ""]) {
+		for (const command of ["", "demo", "한글  🍑", "cmd\t--flag ", "name\r", "line\u2028break"]) {
+			const line = ["", "002", "1", "4096", clock, command].join(gap);
+			psSamples.push(`PID PPID RSS TIME COMMAND\n${line}\n3 2 0 0.01 last\n`, `1 -1 0 2 x\n${line}`);
+		}
+	}
+}
+compare("ps_rows", psSamples, sample =>
+	parsePs(sample).map(row => ({ ...row, cpuMs: Number.isFinite(row.cpuMs) ? row.cpuMs : null })),
+);
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);

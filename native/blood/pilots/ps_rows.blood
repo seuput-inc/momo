@@ -1,0 +1,70 @@
+namespace pilots.ps_rows
+
+@derive(std.Json)
+struct Row {
+    pid: f64,
+    ppid: f64,
+    @std.Json(rename: "rssBytes") rss: f64,
+    @std.Json(rename: "cpuMs") cpu: Option<f64>,
+    command: str,
+}
+
+fn advance(line: str, start: u64, spaces: bool) -> u64 {
+    let at = start
+    while at < line.len() {
+        let ch = std.text.decode_char(line, at)
+        if pilots.js_text.whitespace(ch.c) != spaces { break }
+        at += ch.len
+    }
+    at
+}
+
+fn row(line: str) -> Option<Row> {
+    let numbers = Vec.new<f64>()
+    let start = advance(line, 0, true)
+    for _ in 0..3 {
+        let end = advance(line, start, false)
+        if end == start || end == line.len() { return .None }
+        for i in start..end {
+            if !std.text.is_ascii_digit(line.byte(i)) { return .None }
+        }
+        let .Ok(value) = try std.num.parse_f64(line[start..end]) else { return .None }
+        numbers.push(value)
+        start = advance(line, end, true)
+    }
+    let end = advance(line, start, false)
+    if end == start || end == line.len() { return .None }
+    let cpu = pilots.cpu_time.milliseconds(line[start..end])
+    // The command consumes the remainder, including internal and trailing spaces.
+    let command = line[advance(line, end, true)..line.len()]
+    for c in command.chars() {
+        if c == 13 || c == 0x2028 || c == 0x2029 { return .None }
+    }
+    .Some(Row {
+        pid: numbers[0], ppid: numbers[1], rss: numbers[2] * 1024.0,
+        cpu: cpu, command: command.clone(),
+    })
+}
+
+fn parse(text: str) -> Vec<Row> {
+    let rows = Vec.new<Row>()
+    for line in text.split("\n") {
+        if row(line) is .Some(item) { rows.push(item) }
+    }
+    rows
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Vec<Row>>(parse)?
+}
+
+test "preserve commands and convert time and memory" {
+    let rows = parse(" 12  1\t42  00:02.50   tool  --flag  ")
+    assert rows.len() == 1 && rows[0].command == "tool  --flag  "
+    assert rows[0].rss == 43008.0 && rows[0].cpu == .Some(2500.0)
+}
+
+test "skip malformed columns but keep a command after a bad clock" {
+    let rows = parse("PID PPID RSS TIME COMMAND\n1 -2 3 1:00 x\n1 2 3 1:00\n4 2 3 bad y")
+    assert rows.len() == 1 && rows[0].pid == 4.0 && rows[0].cpu == .None
+}
