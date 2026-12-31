@@ -110,7 +110,7 @@ describe("resources/installer.nsh and the test seams", () => {
 		expect(shipping).toMatch(
 			/!insertmacro _CHECK_APP_RUNNING\n\s+!insertmacro ompSkipRepeatedFailure\n\s+!insertmacro ompKeepOldFolder/,
 		);
-		expect(shipping).toContain('Rename "$INSTDIR" "$ompBackup"');
+		expect(shipping).toContain('!insertmacro ompRename "$INSTDIR" "$ompBackup" "backup"');
 		expect(shipping).toContain("!macro customInstall");
 		for (const needed of [
 			"resources\\momo-bin\\momo-core.exe",
@@ -124,36 +124,34 @@ describe("resources/installer.nsh and the test seams", () => {
 		expect(shipping).not.toContain("resources\\app\\out\\main");
 		// A failed check restores the old folder and its uninstall entry's values and fails the setup.
 		expect(shipping).toMatch(
-			/!macro ompRestoreOldFolder[\s\S]*Rename "\$ompBackup" "\$INSTDIR"[\s\S]*SetErrorLevel 2\n\s+Quit/,
+			/!macro ompRestoreOldFolder[\s\S]*!insertmacro ompPutBack[\s\S]*SetErrorLevel 2\n\s+Quit/,
 		);
 		// `${NAME}` as NSIS writes it, built so it never reads as a template slot.
 		expect(shipping).toContain(`WriteRegStr SHELL_CONTEXT "$${"{"}UNINSTALL_REGISTRY_KEY}" DisplayVersion`);
 	});
 
-	it("only publishes a finished backup and checks it before removing an installation", () => {
+	it("never lets an uninstaller or recursive removal strip a locked install", () => {
 		const keep = shipping.split("!macro ompKeepOldFolder")[1].split("!macroend")[0];
-		expect(keep).not.toContain('CopyFiles /SILENT "$INSTDIR\\*.*" "$ompBackup"');
+		expect(keep).toMatch(/ompCheckBackup "\$ompBackup"\s+!insertmacro ompPutBack/);
 		expect(keep).toMatch(
-			/CopyFiles \/SILENT "\$INSTDIR\\\*\.\*" "\$ompCopy"[\s\S]*?Rename "\$ompCopy" "\$ompBackup"/,
+			/ompRename "\$INSTDIR" "\$ompBackup" "backup"\s+\$\{if\} \$\{Errors\}[\s\S]*?SetErrorLevel 2\s+Quit/,
 		);
-		const restore = keep.split('RMDir /r "$INSTDIR"')[0];
-		expect(restore).toContain('!insertmacro ompCheckBackup "$ompBackup"');
-		expect(keep).toContain('!insertmacro ompCheckBackup "$ompCopy"');
+		expect(shipping).not.toContain('RMDir /r "$INSTDIR"');
+		expect(shipping).not.toContain('CopyFiles /SILENT "$INSTDIR');
+		expect(shipping).not.toContain('CopyFiles /SILENT "$ompBackup');
+		expect(shipping).toContain("backup-incomplete: missing core or preload");
 	});
 
 	it("retains the rollback copy until restoration succeeds", () => {
-		for (const failure of [
-			"earlier backup retained",
-			"keeping the installed app",
-			"previous installation retained in backup",
-		]) {
-			expect(shipping).toContain(failure);
-		}
-		expect(shipping).toMatch(
-			/CopyFiles \/SILENT "\$ompBackup.*" "\$INSTDIR"\n\s+\$\{if\} \$\{Errors\}[\s\S]*?SetErrorLevel 2\n\s+Quit\n\s+\$\{endIf\}\n\s+!insertmacro ompRetireBackup/,
+		const restore = shipping.split("!macro ompPutBack")[1].split("!macroend")[0];
+		expect(restore).toMatch(
+			/ompRename "\$INSTDIR" "\$ompCopy"[\s\S]*previous installation retained in backup[\s\S]*Quit/,
+		);
+		expect(restore).toMatch(
+			/ompRename "\$ompBackup" "\$INSTDIR"[\s\S]*ompRename "\$ompCopy" "\$INSTDIR"[\s\S]*earlier backup retained[\s\S]*Quit/,
 		);
 		expect(shipping).not.toContain('RMDir /r "$ompBackup"');
-		expect(shipping).toMatch(/Rename "\$ompBackup" "\$ompCopy"[\s\S]*?RMDir \/r "\$ompCopy"/);
+		expect(shipping).toMatch(/ompRename "\$ompBackup" "\$ompCopy" "retire"[\s\S]*?RMDir \/r "\$ompCopy"/);
 	});
 
 	it("shows no dialog to an update: every MessageBox is behind `IfNot Silent` and `AndIfNot isUpdated`", () => {
@@ -168,11 +166,11 @@ describe("resources/installer.nsh and the test seams", () => {
 		expect(shipping).toContain("%TEMP%\\momo-setup.log");
 	});
 
-	it("steps out of the install folder before it deletes or renames it (NSIS cannot delete the folder it stands in)", () => {
-		expect(shipping).toMatch(
-			/SetOutPath "\$TEMP"\n\s+RMDir \/r "\$INSTDIR"\n\s+ClearErrors\n\s+Rename "\$ompBackup" "\$INSTDIR"/,
-		);
-		expect(shipping).toMatch(/SetOutPath "\$TEMP"\n\s+ClearErrors\n\s+Rename "\$INSTDIR" "\$ompBackup"/);
+	it("steps out of the install folder before renaming it and checks readable files before launch", () => {
+		expect(shipping).toMatch(/!macro ompPutBack\s+SetOutPath "\$TEMP"/);
+		expect(shipping).toMatch(/SetOutPath "\$TEMP"\s+!insertmacro ompRename "\$INSTDIR" "\$ompBackup"/);
+		expect(shipping).toContain("FileReadByte $R6 $R7");
+		expect(shipping).toMatch(/ompRequireFile .*tauri\.js"[\s\S]*?verified installed files[\s\S]*?ompStartAndVerify/);
 	});
 
 	it("makes the dry run's setup silent however the updater starts it", () => {
@@ -249,10 +247,10 @@ describe("resources/installer.nsh and the test seams", () => {
 		expect(shipping).toContain('SetEnvironmentVariable(t "PSModulePath", p 0)');
 		// During an update, give Momo's 30 s quit chain + core/node stop time to exit cleanly before _CHECK_APP_RUNNING.
 		expect(shipping).toMatch(/!macro ompWaitForAppExit[\s\S]*AddSeconds\(35\)[\s\S]*Stop-Process/);
-		// Retry the atomic folder rename before falling back to copying the whole install folder.
-		expect(shipping).toMatch(
-			/!macro ompKeepOldFolder[\s\S]*\$\{For\} \$ompRetry 1 10[\s\S]*Rename "\$INSTDIR" "\$ompBackup"/,
-		);
+		expect(shipping).toContain("Get-CimInstance Win32_Process -EA Stop");
+		expect(shipping).toMatch(/cannot confirm process exit .*?\s+SetErrorLevel 2\s+Quit/);
+		expect(shipping).toMatch(/PowerShell unavailable; keeping .*?\s+SetErrorLevel 2\s+Quit/);
+		expect(shipping).toMatch(/!macro ompRename SOURCE DEST STEP\s+\$\{For\} \$ompRetry 0 20\s+ClearErrors\s+Rename/);
 		// Explicit user click ("Restart & install") passes --retry-failed so ompSkipRepeatedFailure does not skip it.
 		expect(shipping).toMatch(/!macro ompSkipRepeatedFailure[\s\S]*--retry-failed/);
 		// Throttle FIND_PROCESS during the 120 s startup wait so PowerShell/WMI is not spawned every second.
