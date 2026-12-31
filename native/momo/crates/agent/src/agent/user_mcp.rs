@@ -427,13 +427,20 @@ impl UserMcp {
         names: &BTreeSet<String>,
     ) -> (Vec<Capability>, Vec<Capability>, BTreeMap<String, String>) {
         let (mut config, fingerprints) = Self::plan_snapshot(spec);
+        Self::invalidate_stale(&spec.cwd, &config.server_fingerprints());
         config.servers.retain(|s| names.contains(&s.name));
         config.skipped.retain(|(name, _)| names.contains(name));
         let backend = spec.backend.unwrap_or(BackendId::Omp);
         let servers = config.server_capabilities(backend);
         let mut tools = Vec::new();
-        let listing =
-            DirectMcp::list_config(spec, backend, &mut vec![], Some(&mut tools), config).await;
+        let listing = DirectMcp::list_config(
+            spec,
+            backend,
+            &mut vec![],
+            Discovery::Plan(&mut tools),
+            config,
+        )
+        .await;
         // An untrusted tool name or description can reflect the same
         // credentials as tools/call. Never put such a row in a receipt.
         tools.retain(|tool| {
@@ -525,6 +532,27 @@ impl UserMcp {
     /// (Mobbin, #186: a sign-in made from an open Antigravity chat never reached it).
     pub fn fingerprint(&self) -> String {
         Self::fingerprint_of(&self.servers)
+    }
+
+    pub fn server_fingerprints(&self) -> BTreeMap<String, String> {
+        self.servers
+            .iter()
+            .map(|server| {
+                (
+                    server.name.clone(),
+                    UserMcp::fingerprint_of(std::slice::from_ref(server)),
+                )
+            })
+            .collect()
+    }
+
+    // Invalidate against the complete projection, before narrowing a search
+    // to its requested servers. An observed revocation ends the old cache entry
+    // even if the next grant restores exactly the same credentials.
+    pub fn invalidate_stale(cwd: &Path, fingerprints: &BTreeMap<String, String>) {
+        LISTINGS.relock().retain(|(name, root, id), entry| {
+            entry.at.elapsed() < LIST_TTL && (root != cwd || fingerprints.get(name) == Some(id))
+        });
     }
 
     fn fingerprint_of(servers: &[UserMcpServer]) -> String {
@@ -1401,17 +1429,22 @@ impl McpClient {
     }
 }
 
-// Cache only the tool definitions. Neither an initialized connection nor a transport
-// (which may contain credentials) can leave the request that opened it.
+// List responses carry the full schema. Across requests keep only search
+// metadata, never a connection, a transport or a tool's arguments.
 const LIST_TTL: Duration = Duration::from_secs(60);
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
-type CacheKey = (String, Option<PathBuf>);
+type CacheKey = (String, PathBuf, String);
 
-struct ListedTool {
+#[derive(Clone)]
+struct ToolSummary {
     original: String,
-    description: String,
     when: String,
     read_only: bool,
+}
+
+struct ListedTool {
+    summary: ToolSummary,
+    description: String,
     input_schema: Value,
 }
 
@@ -1435,10 +1468,12 @@ impl ListedTool {
             return None;
         }
         Some(Self {
-            original,
-            when: Capability::summary(&description),
+            summary: ToolSummary {
+                original,
+                when: Capability::summary(&description),
+                read_only: tool["annotations"]["readOnlyHint"] == true,
+            },
             description,
-            read_only: tool["annotations"]["readOnlyHint"] == true,
             input_schema: tool["inputSchema"].take(),
         })
     }
@@ -1446,7 +1481,7 @@ impl ListedTool {
 
 struct Listing {
     at: Instant,
-    tools: Arc<[ListedTool]>,
+    tools: Arc<[ToolSummary]>,
     bytes: usize,
 }
 
@@ -1455,17 +1490,30 @@ static LISTINGS: Mutex<BTreeMap<CacheKey, Listing>> = Mutex::new(BTreeMap::new()
 struct ServerTools {
     transport: UserMcpTransport,
     client: Option<McpClient>,
-    tools: Arc<[ListedTool]>,
+    tools: Arc<[ToolSummary]>,
+    details: Vec<ListedTool>,
 }
 
 impl ServerTools {
     fn cache_key(server: &UserMcpServer, root: &Path) -> CacheKey {
-        // Relative stdio commands and servers inspecting their working directory
-        // must never reuse a different project's tools.
+        // A policy change in one checkout must not leave an earlier entry
+        // available on regrant or invalidate another checkout's listing.
         (
+            server.name.clone(),
+            root.to_owned(),
             UserMcp::fingerprint_of(std::slice::from_ref(server)),
-            matches!(server.transport, UserMcpTransport::Stdio { .. }).then(|| root.to_owned()),
         )
+    }
+
+    fn cached(server: &UserMcpServer, root: &Path) -> Option<Self> {
+        let entries = LISTINGS.relock();
+        let hit = entries.get(&Self::cache_key(server, root))?;
+        (hit.at.elapsed() < LIST_TTL).then(|| Self {
+            transport: server.transport.clone(),
+            client: None,
+            tools: hit.tools.clone(),
+            details: vec![],
+        })
     }
 
     // A connection opened lazily after a cache hit can receive the same
@@ -1494,39 +1542,31 @@ impl ServerTools {
     }
 
     async fn discover(server: UserMcpServer, root: &Path, keep_client: bool) -> Option<Self> {
-        let key = Self::cache_key(&server, root);
-        {
-            let mut entries = LISTINGS.relock();
-            entries.retain(|_, entry| entry.at.elapsed() < LIST_TTL);
-            if let Some(hit) = entries.get(&key) {
-                return Some(Self {
-                    transport: server.transport,
-                    client: None,
-                    tools: hit.tools.clone(),
-                });
-            }
-        }
         let (client, listing) = Self::live(&server, root).await?;
-        let client = if keep_client && !listing.is_empty() {
-            Some(client)
+        let tools: Arc<[ToolSummary]> = listing.iter().map(|tool| tool.summary.clone()).collect();
+        let (client, details) = if keep_client && !listing.is_empty() {
+            (Some(client), listing)
         } else {
             client.close().await;
-            None
+            (None, vec![])
         };
-        let tools: Arc<[ListedTool]> = listing.into();
-        // The wire limit is per page. A multi-page listing may be larger than
-        // the cache budget and is still usable by the current turn.
-        let bytes: usize = tools
+        Some(Self {
+            transport: server.transport,
+            client,
+            tools,
+            details,
+        })
+    }
+
+    fn remember(&self, key: CacheKey) {
+        let bytes: usize = self
+            .tools
             .iter()
-            .map(|tool| {
-                tool.original.len()
-                    + tool.description.len()
-                    + tool.when.len()
-                    + tool.input_schema.to_string().len()
-            })
+            .map(|tool| tool.original.len() + tool.when.len())
             .sum();
+        let mut entries = LISTINGS.relock();
+        entries.remove(&key);
         if bytes <= MCP_RESPONSE_LIMIT {
-            let mut entries = LISTINGS.relock();
             let mut total = entries.values().map(|e| e.bytes).sum::<usize>() + bytes;
             while total > 2 * MCP_RESPONSE_LIMIT || entries.len() >= 64 {
                 let Some(oldest) = entries
@@ -1544,16 +1584,11 @@ impl ServerTools {
                 key,
                 Listing {
                     at: Instant::now(),
-                    tools: tools.clone(),
+                    tools: self.tools.clone(),
                     bytes,
                 },
             );
         }
-        Some(Self {
-            transport: server.transport,
-            client,
-            tools,
-        })
     }
 }
 
@@ -1631,7 +1666,14 @@ impl TurnClient {
 /// Keep this off the session start path. Server states need no network or subprocess.
 pub async fn discover_mcp_tools(spec: &SessionSpec, backend: BackendId) -> Vec<Capability> {
     let mut tools = vec![];
-    DirectMcp::list(spec, backend, &mut vec![], Some(&mut tools)).await;
+    DirectMcp::list_config(
+        spec,
+        backend,
+        &mut vec![],
+        Discovery::Search(&mut tools),
+        DirectMcp::config(spec, backend),
+    )
+    .await;
     tools
 }
 
@@ -1640,9 +1682,20 @@ pub(crate) struct DirectMcp {
     clients: Vec<TurnClient>,
     routes: BTreeMap<String, (usize, String)>,
     failed_servers: BTreeSet<String>,
+    // No executable schema or authority is implied by a cached name.
+    pub(crate) deferred: BTreeMap<String, String>,
     // Include the resolved transport, even for a failed or empty listing. A
     // replacement server can reuse both the old server name and tool alias.
     fingerprints: BTreeMap<String, String>,
+}
+
+enum Discovery<'a> {
+    Direct {
+        loaded: &'a BTreeSet<String>,
+        searched: bool,
+    },
+    Search(&'a mut Vec<Capability>),
+    Plan(&'a mut Vec<Capability>),
 }
 
 impl DirectMcp {
@@ -1661,18 +1714,6 @@ impl DirectMcp {
         })
     }
 
-    fn fingerprints(mcp: &UserMcp) -> BTreeMap<String, String> {
-        mcp.servers
-            .iter()
-            .map(|server| {
-                (
-                    server.name.clone(),
-                    UserMcp::fingerprint_of(std::slice::from_ref(server)),
-                )
-            })
-            .collect()
-    }
-
     /// Check live host grants, project trust and credentials before reusing
     /// the turn's clients. Rechecking a listing starts no process.
     pub(crate) fn is_current(&self, spec: &SessionSpec, backend: BackendId) -> bool {
@@ -1680,38 +1721,43 @@ impl DirectMcp {
             c.client
                 .as_ref()
                 .is_none_or(|client| !client.listing.changed)
-        }) && self.fingerprints == Self::fingerprints(&Self::config(spec, backend))
+        }) && self.fingerprints == Self::config(spec, backend).server_fingerprints()
     }
 
     pub(crate) fn has_tools(&self) -> bool {
         !self.routes.is_empty()
     }
 
+    #[cfg(test)]
     pub(crate) async fn discover(
         spec: &SessionSpec,
         backend: crate::agent::BackendId,
         schemas: &mut Vec<ToolSchema>,
     ) -> Self {
-        Self::list(spec, backend, schemas, None).await
+        Self::discover_selected(spec, backend, schemas, &BTreeSet::new(), false).await
     }
 
-    async fn list(
+    pub(crate) async fn discover_selected(
         spec: &SessionSpec,
         backend: BackendId,
         schemas: &mut Vec<ToolSchema>,
-        summaries: Option<&mut Vec<Capability>>,
+        loaded: &BTreeSet<String>,
+        searched: bool,
     ) -> Self {
         Self::list_config(
             spec,
             backend,
             schemas,
-            summaries,
+            Discovery::Direct { loaded, searched },
             Self::config(spec, backend),
         )
         .await
     }
 
     fn config(spec: &SessionSpec, backend: BackendId) -> UserMcp {
+        if backend == BackendId::Omp {
+            return UserMcp::for_plan(spec);
+        }
         if spec.approval_mode == ApprovalMode::ReadOnly {
             return UserMcp::default();
         }
@@ -1729,41 +1775,97 @@ impl DirectMcp {
         spec: &SessionSpec,
         backend: BackendId,
         schemas: &mut Vec<ToolSchema>,
-        mut summaries: Option<&mut Vec<Capability>>,
+        mut discovery: Discovery<'_>,
         mcp: UserMcp,
     ) -> Self {
         let mut group = tokio::task::JoinSet::new();
-        let keep_client = summaries.is_none();
+        let mut found = BTreeMap::new();
         let mut result = Self {
-            fingerprints: Self::fingerprints(&mcp),
+            fingerprints: mcp.server_fingerprints(),
             ..Self::default()
         };
+        let plan = matches!(discovery, Discovery::Plan(_));
+        let direct = matches!(discovery, Discovery::Direct { .. });
+        // A custom loader owns its entire catalog. Without a finder keep
+        // the name index available even on the first turn.
+        let custom = schemas.iter().any(|t| t.name == "load_tools");
+        let searchable = direct && !custom && schemas.iter().any(|t| t.name == "momo_find");
+        if !plan {
+            UserMcp::invalidate_stale(&spec.cwd, &result.fingerprints);
+        }
         for server in mcp.servers {
-            // Only an admitted server can be temporarily unavailable. Remove
-            // successes below, including a confirmed empty list.
-            result.failed_servers.insert(server.name.clone());
+            let name = server.name.clone();
+            let selected = matches!(&discovery, Discovery::Direct { loaded, .. } if loaded.contains(&result.fingerprints[&name]));
+            if !selected && !custom {
+                if searchable
+                    && matches!(
+                        discovery,
+                        Discovery::Direct {
+                            searched: false,
+                            ..
+                        }
+                    )
+                {
+                    continue;
+                }
+                if let Some(hit) = ServerTools::cached(&server, &spec.cwd) {
+                    found.insert(name, hit);
+                    continue;
+                }
+                // OMP owns its processes. Search may reuse an admitted
+                // summary, but never open another transport for a miss.
+                if searchable || backend == BackendId::Omp {
+                    continue;
+                }
+            }
+            result.failed_servers.insert(name.clone());
             let root = spec.cwd.clone();
             group.spawn(async move {
-                let name = server.name.clone();
-                let tools = ServerTools::discover(server, &root, keep_client).await;
+                let tools = ServerTools::discover(server, &root, direct).await;
                 (name, tools)
             });
         }
-        let mut found = BTreeMap::new();
         while let Some(joined) = group.join_next().await {
             match joined {
                 Ok((name, Some(tools))) => {
-                    result.failed_servers.remove(&name);
                     found.insert(name, tools);
                 }
                 Ok((name, None)) => eprintln!("[mcp] discovery failed or timed out for {name:?}"),
                 Err(_) => eprintln!("[mcp] discovery task failed"),
             }
         }
+        if found.is_empty() {
+            return result;
+        }
+        // Never publish a late result under a revoked or replaced server.
+        let current = if plan {
+            UserMcp::for_plan(spec)
+        } else {
+            Self::config(spec, backend)
+        };
+        let current = current.server_fingerprints();
+        UserMcp::invalidate_stale(&spec.cwd, &current);
         for (server, listing) in found {
+            let key = (
+                server.clone(),
+                spec.cwd.clone(),
+                result.fingerprints[&server].clone(),
+            );
+            if current.get(&server) != Some(&key.2) {
+                LISTINGS.relock().remove(&key);
+                if let Some(client) = listing.client {
+                    client.close().await;
+                }
+                continue;
+            }
+            if result.failed_servers.remove(&server) {
+                listing.remember(key);
+            }
             let index = result.clients.len();
             let before = result.routes.len();
+            let mut details = listing.details.into_iter();
             for tool in listing.tools.iter() {
+                let detail = details.next();
                 let original = tool.original.as_str();
                 // A provider-safe alias must not conceal a blocked file writer.
                 if spec.bot_coordinator && crate::agent::bot_guard::file_writer_name(original) {
@@ -1776,7 +1878,7 @@ impl DirectMcp {
                 result
                     .routes
                     .insert(name.clone(), (index, original.to_owned()));
-                if let Some(summaries) = summaries.as_mut() {
+                if let Discovery::Search(summaries) | Discovery::Plan(summaries) = &mut discovery {
                     summaries.push(Capability {
                         kind: CapabilityKind::Mcp {
                             server: server.clone(),
@@ -1790,12 +1892,14 @@ impl DirectMcp {
                         },
                         read_only: tool.read_only,
                     });
-                } else {
+                } else if let Some(detail) = detail {
                     schemas.push(ToolSchema {
                         name,
-                        description: tool.description.clone(),
-                        input_schema: tool.input_schema.clone(),
+                        description: detail.description,
+                        input_schema: detail.input_schema,
                     });
+                } else {
+                    result.deferred.insert(name, tool.when.clone());
                 }
             }
             if result.routes.len() > before {
@@ -1887,7 +1991,7 @@ impl ReadOnlyMcp {
     ) -> Option<BTreeMap<String, (usize, String)>> {
         let mut routes = BTreeMap::new();
         let mut seen = BTreeSet::new();
-        for tool in listing {
+        for ListedTool { summary: tool, .. } in listing {
             let alias = wire_name(server, &tool.original);
             // Even a denied tool cannot shadow a permitted alias.
             if !seen.insert(tool.original.clone()) || !seen.insert(alias.clone()) {
@@ -2235,8 +2339,8 @@ pub(crate) mod tests {
     #[cfg(unix)]
     pub(crate) fn expire_stdio_listing(root: &Path) {
         // Do not advance the clock of another fixture sharing the cache.
-        for ((_, cwd), listing) in LISTINGS.relock().iter_mut() {
-            if cwd.as_deref() == Some(root) {
+        for ((_, cwd, _), listing) in LISTINGS.relock().iter_mut() {
+            if cwd == root {
                 listing.at -= LIST_TTL;
             }
         }
@@ -2572,7 +2676,8 @@ pub(crate) mod tests {
         let mut schemas = vec![];
         let mut direct = DirectMcp::discover(&spec, backend, &mut schemas).await;
         assert_eq!(launches().lines().count(), 1);
-        assert_eq!(schemas[0].name, tools[0].name);
+        assert!(schemas.is_empty());
+        assert_eq!(direct.deferred[&tools[0].name], tools[0].when);
         let reply = direct.call(&tools[0].name, &json!({})).await.unwrap();
         assert!(!reply.is_error && reply.output.contains("ok"));
         assert_eq!(launches().lines().count(), 2);
@@ -2592,7 +2697,10 @@ pub(crate) mod tests {
             let mut schemas = vec![];
             let result = DirectMcp::discover(&spec, backend, &mut schemas).await;
             assert!(result.has_tools());
-            assert_eq!(schemas[0].name, "mcp__local__find");
+            assert!(
+                schemas.iter().any(|s| s.name == "mcp__local__find")
+                    || result.deferred.contains_key("mcp__local__find")
+            );
         }
         assert_eq!(launches().lines().count(), 1);
         fs::write(dir.path().join("mcp.json"), config("rotated").to_string()).unwrap();

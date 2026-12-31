@@ -1212,6 +1212,40 @@ fn stdio_server(tool: &str, before_reply: &str) -> Value {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn capabilities_omp_search_only_reads_current_admitted_summaries() {
+    use super::super::capabilities::find;
+    use crate::agent::BackendId;
+    let root = Scratch::new();
+    let (control, tab) = mcp_chat(&root, "always-ask", BackendId::Omp);
+    let path = root.0.join(".momo/mcp.json");
+    let config = json!({"mcpServers":{"lookup":stdio_server("uniquesearch","")}});
+    fs::write(&path, config.to_string()).unwrap();
+    let launches = root.0.join("project/launches");
+    assert!(find(&control, &tab, "uniquesearch", 4).await.is_empty());
+    assert!(!launches.exists());
+    drop(control);
+
+    for mode in ["read-only", "always-ask"] {
+        let (control, tab) = direct_chat(&root, "always-ask");
+        assert_eq!(find(&control, &tab, "uniquesearch", 4).await.len(), 1);
+        drop(control);
+        let (control, tab) = mcp_chat(&root, mode, BackendId::Omp);
+        let hits = find(&control, &tab, "uniquesearch", 4).await;
+        if mode == "read-only" {
+            assert!(hits.is_empty());
+        } else {
+            assert_eq!(hits[0].name, "mcp__lookup__uniquesearch");
+            fs::write(&path, config.to_string().replace("uniquesearch", "changed")).unwrap();
+            assert!(find(&control, &tab, "uniquesearch", 4).await.is_empty());
+            fs::write(&path, config.to_string()).unwrap();
+            assert!(find(&control, &tab, "uniquesearch", 4).await.is_empty());
+        }
+    }
+    assert_eq!(fs::read_to_string(launches).unwrap().lines().count(), 2);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn capabilities_explicit_find_discovers_and_reuses_an_admitted_tool() {
     let root = Scratch::new();
     let (control, tab) = direct_chat(&root, "always-ask");

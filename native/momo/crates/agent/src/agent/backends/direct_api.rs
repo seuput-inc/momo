@@ -3189,6 +3189,7 @@ impl AgentAdapter for DirectApiAdapter {
                     (!pressed && !compacting && !reference.pending()).then_some(initial_req);
                 let mut mcp = DirectMcp::default();
                 let mut discovered = false;
+                let mut searched = false;
                 let mut attempt = 0;
                 // A request refused as too large: why, and what to say if it cannot be shortened.
                 let mut refused: Option<(Need, AgentEvent)> = None;
@@ -3217,21 +3218,27 @@ impl AgentAdapter for DirectApiAdapter {
                     }
                     if turn_spec.user_mcp.is_some() && input.permission_scope.is_none() {
                         if mode == ApprovalMode::ReadOnly {
+                            crate::agent::user_mcp::UserMcp::invalidate_stale(
+                                &turn_spec.cwd,
+                                &Default::default(),
+                            );
                             tools.truncate(local_count);
                             mcp = DirectMcp::default();
                             discovered = false;
+                            searched = false;
                         } else if !discovered
                             || local_changed
                             || !mcp.is_current(&turn_spec, backend)
                         {
                             tools.truncate(local_count);
+                            let selected = toolset.selected_servers();
                             tokio::select! {
                                 biased;
                                 _ = &mut cancel_rx => {
                                     runtime.finish_interrupted(&input).await;
                                     break;
                                 },
-                                found = DirectMcp::discover(&turn_spec, backend, &mut tools) => mcp = found,
+                                found = DirectMcp::discover_selected(&turn_spec, backend, &mut tools, &selected, searched) => mcp = found,
                             }
                             if mode != runtime.current_approval_mode()
                                 || grants != runtime.allow_session_grants.load(Ordering::SeqCst)
@@ -3925,7 +3932,7 @@ impl AgentAdapter for DirectApiAdapter {
                             Some(STEERED_TOOL_RESULT.to_owned())
                         } else if scope_denial.is_some() {
                             scope_denial
-                        } else if turn_spec.bot_coordinator
+                        } else if (turn_spec.bot_coordinator || turn_spec.user_mcp.is_some())
                             && call.name.starts_with("mcp__")
                             && !tools.iter().any(|tool| tool.name == call.name)
                         {
@@ -4094,8 +4101,25 @@ impl AgentAdapter for DirectApiAdapter {
                                     },
                                 ))
                                 .await;
+                            if call.name == "momo_find" {
+                                // The host search populated the shared metadata cache by
+                                // the next round. Never infer aliases from model output.
+                                searched = true;
+                                discovered = false;
+                            }
                             if toolset.is_loader(&call.name) {
-                                Some(toolset.load(&call.arguments, &mcp))
+                                let loaded = toolset.load(&call.arguments, &mcp);
+                                if !loaded.is_error
+                                    && call.arguments["names"].as_array().is_some_and(|names| {
+                                        names
+                                            .iter()
+                                            .filter_map(Value::as_str)
+                                            .any(|name| mcp.deferred.contains_key(name))
+                                    })
+                                {
+                                    discovered = false;
+                                }
+                                Some(loaded)
                             } else if call.name == "read_file"
                                 && input.permission_scope.is_none()
                                 && let Some(id) = call.arguments["path"].as_str().and_then(|path| {
@@ -4163,6 +4187,14 @@ impl AgentAdapter for DirectApiAdapter {
                                         Ok(ToolExecutionResult {
                                             output: result.text,
                                             is_error: result.is_error,
+                                        })
+                                    } else if mcp.server_fingerprint(&call.name).is_some()
+                                        && (runtime_bg.current_approval_mode() != mode
+                                            || !mcp.is_current(&turn_spec, backend))
+                                    {
+                                        Ok(ToolExecutionResult {
+                                            is_error: true,
+                                            output: "not_allowed".into(),
                                         })
                                     } else if let Some(result) =
                                         mcp.call(&call.name, &invocation.arguments).await
