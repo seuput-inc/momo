@@ -1,4 +1,4 @@
-import { convexHull, fitCamera } from "../../src/renderer/components/home-repo/graph-geometry";
+import { clusterAt, convexHull, fitCamera, hullPad } from "../../src/renderer/components/home-repo/graph-geometry";
 import type { Compare } from "./verify";
 
 export function verifyGraph(compare: Compare) {
@@ -27,4 +27,16 @@ export function verifyGraph(compare: Compare) {
 		}),
 	);
 	compare("graph_hull", clouds, points => convexHull(points));
+
+	const selections = clouds.map((points, i) => ({
+		hulls: [convexHull(points), convexHull(clouds[(i + 1) % clouds.length]), [{ x: 16, y: 16 }]],
+		scale: [0.015, 0.25, 1, 1.2, 2, 5][i % 6],
+		point: { x: ((i * 13) % 77) - 38, y: ((i * 11) % 51) - 25 },
+	}));
+	for (const scale of [0.015, 0.5, 1, 1.2, 3, 5]) {
+		for (const offset of [-0.001, 0, 0.001]) {
+			selections.push({ hulls: [[], [{ x: 0, y: 0 }]], scale, point: { x: hullPad(scale) / scale + offset, y: 0 } });
+		}
+	}
+	compare("graph_cluster", selections, ({ hulls, scale, point }) => clusterAt(hulls, { x: 0, y: 0, scale }, point));
 }
