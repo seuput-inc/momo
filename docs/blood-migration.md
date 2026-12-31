@@ -729,3 +729,12 @@ SSD space. Rust work moves to milestone 24.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 4,649 | 112 | 82,444 |
+
+## Milestone 24
+
+[Label fixtures](../native/blood/labels.ts) use synthetic values and compare
+translation keys and counts directly. Numeric spans use safe integer counts.
+
+| Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| Blood | window_name · [usageWindowName](../src/renderer/lib/usage-labels.ts) | 102 | 29.57 | require three bytes |
