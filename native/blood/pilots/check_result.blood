@@ -1,8 +1,7 @@
 namespace pilots.check_result
 
 fn passed(raw: str) -> bool {
-    // Unicode lowercase also maps the Kelvin sign to k in "skipped".
-    let key = std.text.ascii_lower_str(raw.replace("K", "k"))
+    let key = pilots.js_text.lower_ascii_token(raw)
     key == "success" || key == "neutral" || key == "skipped"
 }
 

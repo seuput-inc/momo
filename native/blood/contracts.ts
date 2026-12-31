@@ -4,6 +4,7 @@ import { previewMemorySaverHours } from "../../src/shared/preview-memory-saver";
 import { isReplyLanguagePref, parseReplyLanguagePref, REPLY_LANGUAGE_CHOICES } from "../../src/shared/reply-language";
 import { shellKindOf, shellQuote } from "../../src/shared/shell-quote";
 import { commandInput, commandsFor, parseTerminalCommands } from "../../src/shared/terminal-commands";
+import { isUiLanguage, nextUiLanguage, uiLanguageFromLocale } from "../../src/shared/ui-language";
 import type { Compare } from "./verify";
 
 export function verifyContracts(compare: Compare) {
@@ -133,4 +134,13 @@ export function verifyContracts(compare: Compare) {
 		valid: isReplyLanguagePref(value),
 		parsed: parseReplyLanguagePref(value),
 	}));
+
+	const locales = new Set<string>();
+	for (const prefix of ["", "k", "ko", "KO", "Ko", "kO", "Ko", "en", "EN", "ja", "한국어", " ko"]) {
+		for (const suffix of ["", "-KR", "_KR", "-US", "-Latn", " ", "\n", "rea", "😀"]) locales.add(prefix + suffix);
+	}
+	compare("ui_locale", [...locales], raw => {
+		const language = uiLanguageFromLocale(raw);
+		return { valid: isUiLanguage(raw), language, next: nextUiLanguage(language) };
+	});
 }

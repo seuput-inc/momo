@@ -575,3 +575,18 @@ Terminal examples never start a shell or run a command.
 | Blood | command_order · [commandsFor](../src/shared/terminal-commands.ts) | 325 | 33.38 | invert folder match |
 | Blood | command_rows · [parseTerminalCommands](../src/shared/terminal-commands.ts) | 104 | 58.45 | raise row limit to 201 |
 | Blood | reply_pref · [parseReplyLanguagePref and isReplyLanguagePref](../src/shared/reply-language.ts) | 170 | 29.01 | invert choice match |
+| Blood | ui_locale · [uiLanguageFromLocale, isUiLanguage and nextUiLanguage](../src/shared/ui-language.ts) | 108 | 33.20 | switch locale prefix to en |
+
+Command order compares original row indices. The parser accepts arrays of rows
+with string fields and represents missing folders as empty strings. It compares
+labels and commands as UTF-16 units, including cuts through surrogate pairs.
+Language fixtures supply strings. Locale and GitHub conclusion checks share
+the lowercase mapping for the Kelvin sign.
+
+After the fourth push, 15 jobs were waiting for heavy checks. The fifth pilot
+used Blood and the Rust utility moves to milestone 19.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 1,027 | 87 | 59,782 |

@@ -23,3 +23,8 @@ pub fn trim(text: str) -> str {
     if end == 0 { return "" }
     text[start..end].clone()
 }
+
+// Unicode lowercase can map the Kelvin sign to ASCII k in English tokens.
+pub fn lower_ascii_token(raw: str) -> str {
+    std.text.ascii_lower_str(raw.replace("K", "k"))
+}
