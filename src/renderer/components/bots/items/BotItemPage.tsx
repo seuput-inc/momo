@@ -52,7 +52,14 @@ import {
 	useRef,
 	useState,
 } from "react";
-import type { Bot, Item, ItemEvent, ItemLink, ItemQuestion } from "../../../../shared/bots";
+import {
+	type Bot,
+	type Item,
+	type ItemEvent,
+	type ItemLink,
+	type ItemQuestion,
+	linkedWorkerIndex,
+} from "../../../../shared/bots";
 import type { ListedItem } from "../../../../shared/items-v2";
 import { sameSessionPath } from "../../../../shared/session-path-match";
 import { cx, formatClock, formatTimeAgo } from "../../../lib/format";
@@ -436,24 +443,43 @@ function Notice({ hook, alarm = false, children }: { hook: string; alarm?: boole
 	);
 }
 
-/** Only an assignment can identify the holder. Older peers report it on the worker roster. */
+/** The holder keeps its chip while a linked reviewer works. Older peers send the full link history. */
 function detailLinks(item: Item, bot: Bot): ItemLink[] {
-	const links = item.links.filter(link => link.kind !== "session");
-	if (isClosed(item.status) || item.holderSession === null) return links;
-	const holders = bot.workers?.filter(worker => worker.holdsItem && worker.itemId === item.id);
-	const holder = holders?.length === 1 ? holders[0] : undefined;
-	const ref = item.holderSession ?? holder?.session;
-	if (!ref) return links;
+	const roster = bot.workers ?? [];
+	const holders = roster.filter(worker => worker.holdsItem && worker.itemId === item.id);
+	const holder = holders.length === 1 ? holders[0] : undefined;
+	const ref = item.holderSession === undefined ? holder?.session : item.holderSession;
+	if (isClosed(item.status) || !ref) return item.links.filter(link => link.kind !== "session");
 	const worker = holder && (holder.session === ref || holder.tabId === ref) ? holder : undefined;
-	const match = item.links.find(link => link.kind === "session" && (link.ref === ref || link.ref === worker?.tabId));
-	if (match) return item.links.filter(link => link.kind !== "session" || link === match);
-	links.unshift({
-		kind: "session",
-		ref,
-		title: worker?.title,
-		state: worker?.state === "working" ? "working" : "done",
+	const resolve = linkedWorkerIndex(roster);
+	const namesHolder = (link: ItemLink) =>
+		link.kind === "session" && (link.ref === ref || link.ref === worker?.tabId || link.ref === worker?.session);
+	const assignment = item.links.findIndex(namesHolder);
+	const seen = new Set<string>();
+	const visible = item.links.filter((link, index) => {
+		if (link.kind !== "session" || index === assignment) return true;
+		if (namesHolder(link) || (link.state !== "working" && link.state !== "waiting")) return false;
+		const reviewer = resolve(link.ref, item.id).at(-1);
+		if (reviewer?.holdsItem || (reviewer?.itemId && reviewer.itemId !== item.id)) return false;
+		// New hosts already scoped the links. On older ones use the board's branchless
+		// follow-up rule, never an earlier implementation or an unrelated live worker.
+		if (item.holderSession === undefined) {
+			if (!reviewer || !worker || reviewer.branch || reviewer.state === "closed") return false;
+			if (assignment >= 0 ? index < assignment : roster.indexOf(reviewer) < roster.indexOf(worker)) return false;
+		}
+		const session = reviewer?.session ?? link.ref;
+		if (seen.has(session)) return false;
+		seen.add(session);
+		return true;
 	});
-	return links;
+	if (assignment < 0)
+		visible.unshift({
+			kind: "session",
+			ref,
+			title: worker?.title,
+			state: worker?.state === "working" ? "working" : "done",
+		});
+	return visible;
 }
 
 /** One link of the item: a session with its state, a PR with its live state, an address, a file. */

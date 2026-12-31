@@ -519,7 +519,9 @@ impl AgentControl {
                     let item = super::items::board_item(&items, item);
                     let bot = bots.iter().find(|bot| bot.id == item.bot);
                     let mut row = json!(item.v1());
-                    super::items_feed::decorate_board_row(&mut row, &item, bot, &state, now, None);
+                    super::items_feed::decorate_board_row(
+                        &mut row, &item, bot, &state, &items, now, None,
+                    );
                     row
                 })
                 .collect();

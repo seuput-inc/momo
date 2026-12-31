@@ -1284,6 +1284,88 @@ async fn item_scope_detail_prefers_the_holder_and_preserves_history_and_files() 
 }
 
 #[tokio::test]
+async fn active_review_stays_beside_the_holder_on_both_feeds_until_it_finishes() {
+    let root = Scratch::new();
+    let mut world = bot_world("demo");
+    world["tabs"][2]["busy"] = json!(true);
+    world["tabs"][0]["busy"] = json!(true);
+    let (host, _) = rig_files(
+        world.clone(),
+        Caps::default(),
+        &bot_files(&root),
+        main_of(|_, _| None),
+    );
+    own_rows(&host, &root, "Review");
+    host.items()
+        .commit_work(
+            "collision",
+            serde_json::from_value(json!({
+                "generation":2,"requestedBy":"/s/bot.jsonl","effectKey":"open-2",
+                "acceptedTab":"work1","session":"/s/work.jsonl",
+                "revokedWorkers":[{"session":"/s/boss.jsonl","tab":"main0001"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    host.items()
+        .change("collision", |item| {
+            for target in [
+                "/s/old-review.jsonl",
+                "/s/boss.jsonl",
+                "/s/sender.jsonl",
+                "send1",
+            ] {
+                item.links.push(ItemLink {
+                    kind: "session".into(),
+                    target: target.into(),
+                    ..Default::default()
+                });
+            }
+        })
+        .unwrap();
+    let q = json!({"protocol":2,"action":"itemDetail","bot":"b","id":"collision"});
+    let mut local = q.clone();
+    local["device"] = Value::Null;
+    let mut version = None;
+    for (i, status) in ["working", "waiting", "done"].into_iter().enumerate() {
+        if i > 0 {
+            world["tabs"][2]["busy"] = json!(false);
+            world["tabs"][2]["status"] = json!(if i == 1 { "starting" } else { "ready" });
+            world["tabs"][2]["startWait"] = if i == 1 { json!("queued") } else { Value::Null };
+            crate::ports::apply_state(host.host.port(), i as u64, &world.to_string()).unwrap();
+        }
+        let mut refs = vec!["/s/work.jsonl"];
+        if status != "done" {
+            refs.push("/s/sender.jsonl");
+        }
+        let feed = peer_feed(&host, version.as_ref());
+        version = Some(feed["version"].clone());
+        // Changing a tab's runtime state refreshes the seed without a journal write.
+        assert_eq!(feed["open"][0]["sessionLinks"], json!(refs));
+        for item in [
+            &host.items_answer_from(&q).await.unwrap()["item"],
+            &host.items_query(local.clone()).await.unwrap()["item"],
+            &host.bots_state()["items"][0],
+        ] {
+            assert_eq!(item["holderSession"], refs[0]);
+            let links = item["links"].as_array().unwrap();
+            assert_eq!(
+                links
+                    .iter()
+                    .map(|l| l["ref"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                refs
+            );
+            assert_eq!(links[0]["state"], "done");
+            if status != "done" {
+                assert_eq!(links[1]["state"], status);
+            }
+        }
+    }
+    assert_eq!(host.items().get("collision").unwrap().links.len(), 5);
+}
+
+#[tokio::test]
 async fn item_scope_header_requires_a_current_binding_even_with_review_history() {
     let root = Scratch::new();
     let (host, _) = rig_files(

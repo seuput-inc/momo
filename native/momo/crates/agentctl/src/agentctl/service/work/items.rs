@@ -813,9 +813,70 @@ pub(super) fn board_session(item: &ItemRecord) -> Option<&str> {
         .or(work.accepted_tab.as_deref())
 }
 
+/// A cross review (#762) follows the current holder and has no branch of its own.
+/// Keep its link while running or waiting, including when only the tab knows it.
+/// A previous generation may still have a live tab while it shuts down.
+pub(super) fn active_reviews<'a>(
+    state: &HostState,
+    item: &'a ItemRecord,
+    bot: Option<&BotRecord>,
+    store: &Items,
+) -> Vec<(&'a ItemLink, &'static str)> {
+    let Some(work) = item.work.as_ref().filter(|_| board_session(item).is_some()) else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    let mut reviews = Vec::new();
+    let start = item
+        .links
+        .iter()
+        .position(|link| {
+            link.kind == "session"
+                && item.link_device(link) == work.device.as_deref()
+                && work.names(&link.target)
+        })
+        .map_or(0, |index| index + 1);
+    for link in &item.links[start..] {
+        if link.kind != "session" || work.names(&link.target) {
+            continue;
+        }
+        let Some(tab) = item_link_tab(state, item, link) else {
+            continue;
+        };
+        let status = session_state(tab);
+        if !matches!(status, "working" | "waiting")
+            || matches_work(tab, work)
+            || tab.worktree.is_some()
+            || tab.viewing
+            || tab.session_moved
+            || !seen.insert(&tab.tab_id)
+            || check_session_link(store, &item.id, &link.target, Some(tab)).is_err()
+            || store.revoked_worker(
+                tab.device.as_deref(),
+                &tab.tab_id,
+                tab.session_path.as_deref(),
+            )
+            || bot.is_some_and(|bot| {
+                bot.workers.iter().any(|worker| {
+                    worker.branch.is_some()
+                        && super::bots::worker_tab(worker, std::slice::from_ref(tab)).is_some()
+                })
+            })
+        {
+            continue;
+        }
+        reviews.push((link, status));
+    }
+    reviews
+}
+
 /// Build the read-only links for both generations of the board. Keep files,
 /// URLs and PRs in order. A binding may have promoted before its link.
-pub(super) fn board_links(state: &HostState, item: &ItemRecord) -> Vec<ItemLink> {
+pub(super) fn board_links(
+    state: &HostState,
+    item: &ItemRecord,
+    reviews: Vec<(&ItemLink, &'static str)>,
+) -> Vec<ItemLink> {
     let target = board_session(item);
     let mut emitted = false;
     let mut links = Vec::new();
@@ -844,6 +905,12 @@ pub(super) fn board_links(state: &HostState, item: &ItemRecord) -> Vec<ItemLink>
         link.state = Some(link_state(state, item, &link).into());
         links.push(link);
     }
+    links.extend(reviews.into_iter().map(|(link, status)| ItemLink {
+        meter: None,
+        device: None,
+        state: Some(status.into()),
+        ..link.clone()
+    }));
     links
 }
 

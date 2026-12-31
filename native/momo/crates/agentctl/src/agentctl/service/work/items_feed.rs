@@ -26,8 +26,8 @@ use super::bots::{
 };
 use super::item_project::ItemProjects;
 use super::items::{
-    board_item, board_links, board_session, item_sessions, item_store_error, read_facts,
-    session_meter, session_state, work_tab,
+    active_reviews, board_item, board_links, board_session, item_sessions, item_store_error,
+    read_facts, session_meter, session_state, work_tab,
 };
 use crate::agentctl::journal::bots::{BotRecord, WORKERS_KEPT, specialty};
 use crate::agentctl::journal::items::{
@@ -466,7 +466,7 @@ fn dynamic_stamp(state: &HostState, bots: &[BotRecord], rosters: u64, projects: 
             &tab.session_path,
             &tab.device,
             &tab.cwd,
-            tab.viewing,
+            (tab.viewing, tab.session_moved),
             tab.busy,
             tab.worker_startup(),
             session_state(tab),
@@ -618,6 +618,7 @@ fn decorate<'a>(
         item,
         bot,
         projects.state,
+        store,
         now,
         starts.get(&item.id).copied(),
     )
@@ -630,6 +631,7 @@ pub(super) fn decorate_board_row(
     item: &ItemRecord,
     bot: Option<&BotRecord>,
     state: &HostState,
+    store: &Items,
     now: f64,
     pending: Option<&'static str>,
 ) -> f64 {
@@ -645,13 +647,19 @@ pub(super) fn decorate_board_row(
         .is_some_and(|tab| matches!(session_state(tab), "working" | "waiting"));
     let mut any_session_done = false;
     let detail = row.get("sessionLinks").is_none();
+    let reviews = active_reviews(state, item, bot, store);
     if detail {
-        row["links"] = json!(board_links(state, item));
+        row["links"] = json!(board_links(state, item, reviews));
         // The worker roster may not include the holder. Distinguish this
         // host's confirmed binding from an older peer's unfiltered links.
         row["holderSession"] = json!(board_session(item));
     } else {
-        row["sessionLinks"] = json!(board_session(item).into_iter().collect::<Vec<_>>());
+        row["sessionLinks"] = json!(
+            board_session(item)
+                .into_iter()
+                .chain(reviews.into_iter().map(|(link, _)| link.target.as_str()))
+                .collect::<Vec<_>>()
+        );
     }
     let (stale, limit, startup) = read_facts(state, item, bot, |_, status| {
         if matches!(status, "working" | "waiting") {

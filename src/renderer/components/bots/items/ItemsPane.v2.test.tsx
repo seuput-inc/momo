@@ -343,7 +343,7 @@ it.each([
 	["unlinked holder", ["Current"]],
 	["released with stale roster", []],
 	["host assignment", ["Build"]],
-] as const)("shows only the current session from a paired detail with %s", async (assignment, expected) => {
+] as const)("does not mistake an unrelated running worker for a reviewer with %s", async (assignment, expected) => {
 	if (assignment === "released with stale roster") item.holderSession = null;
 	if (assignment === "host assignment") item.holderSession = "tab-build";
 	if (assignment !== "no holder")
@@ -367,6 +367,18 @@ it.each([
 		{ kind: "session", ref: "/live", state: "working", title: "Live" },
 		{ kind: "session", ref: "/other", state: "done", title: "Other" },
 	];
+	remote.workers = [
+		{
+			session: "/live",
+			itemId: "another",
+			title: "Live",
+			cwd: "/other",
+			branch: "other",
+			since: at,
+			state: "working",
+		},
+		...(remote.workers ?? []),
+	];
 	item.events.push({ id: 53, at, actor: "bot", kind: "worker", state: "done", link: "/old", text: "Past report" });
 	publish();
 	await mount();
@@ -376,6 +388,67 @@ it.each([
 	expect(document.querySelector("[data-bot-item-page]")?.textContent).toContain("Design");
 	expect(document.querySelector('[data-bot-item-event="worker"]')?.textContent).toContain("Past report");
 });
+
+it.each(["local", "paired", "legacy", "legacy without holder link"])(
+	"keeps a linked reviewer beside the holder only while active (%s)",
+	async mode => {
+		const legacy = mode.startsWith("legacy");
+		const holder = {
+			session: "/build",
+			itemId: item.id,
+			holdsItem: true as const,
+			title: "Build",
+			cwd: "/build",
+			branch: "feature",
+			since: at,
+			state: "idle" as const,
+		};
+		if (legacy) {
+			remote.workers = [
+				{ session: "/first", title: "First", cwd: "/old", branch: "old", since: at, state: "working" },
+				holder,
+				{
+					session: "/look",
+					tabId: "look-tab",
+					title: "Inspect",
+					cwd: "/elsewhere",
+					branch: null,
+					since: at,
+					state: "working",
+				},
+			];
+		} else item.holderSession = holder.session;
+		for (const state of ["working", "waiting", "done"] as const) {
+			item.version++;
+			item.links = [];
+			if (legacy)
+				item.links.push(
+					{ kind: "session", ref: "/first", state: "working", title: "First" },
+					{ kind: "session", ref: "/previous", state: "done", title: "Previous" },
+				);
+			if (mode !== "legacy without holder link")
+				item.links.push({ kind: "session", ref: holder.session, state: "done", title: holder.title });
+			if (legacy || state !== "done") item.links.push({ kind: "session", ref: "look-tab", state, title: "Inspect" });
+			if (mode === "local") {
+				await act(async () =>
+					root.render(
+						<I18nProvider>
+							<BotItemPage bot={bot} item={item} onBack={() => {}} onStep={() => {}} order={[]} />
+						</I18nProvider>,
+					),
+				);
+			} else {
+				await act(async () => publish());
+				await mount();
+				await click('[data-bot-item-open="i"]');
+			}
+			const sessions = [...document.querySelectorAll('[data-bot-item-link="session"]')];
+			expect(sessions.map(chip => chip.textContent)).toEqual(state === "done" ? ["Build"] : ["Build", "Inspect"]);
+			if (state !== "done") expect(sessions[1].querySelector(`[data-item-glyph="${state}"]`)).not.toBeNull();
+			if (mode !== "local") await click("[data-bot-item-back]");
+		}
+	},
+);
 
 it.each([1, 2])("keeps %i finished reviewer links out of the header without losing activity", async count => {
 	item.links = Array.from({ length: count }, (_, i) => ({
