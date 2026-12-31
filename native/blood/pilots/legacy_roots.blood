@@ -1,0 +1,41 @@
+namespace pilots.legacy_roots
+
+@derive(std.Json)
+struct Roots { bots: Vec<str>, chats: Vec<str> }
+
+pub fn canonical(path: str) -> str {
+    let raw = path.replace("\\", "/")
+    let key = if pilots.drive_path.windows(path) { std.text.ascii_lower_str(raw) } else { raw.clone() }
+    if key.ends_with("/") { return key[0..key.len() - 1].clone() }
+    key
+}
+
+fn expand(path: str, bot: bool) -> Vec<str> {
+    let key = canonical(path)
+    let suffix = if bot { "/.momo/bots" } else { "/momo/chats" }
+    let leaf = if bot { "bots" } else { "work" }
+    let roots: Vec<str> = [path.clone()]
+    if !key.ends_with(suffix) { return roots }
+    let i = key.len() - suffix.len()
+    let home = path[0..i]
+    if home.contains("\n") || home.contains("\r") || home.contains(" ") || home.contains(" ") { return roots }
+    let sep = path[i..i + 1]
+    roots.push(std.text.join([home.clone(), ".omp", leaf], sep))
+    roots
+}
+
+pub fn chats(path: str) -> Vec<str> {
+    expand(path, false)
+}
+
+fn roots(path: str) -> Roots {
+    Roots { bots: expand(path, true), chats: chats(path) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Roots>(roots)?
+}
+
+test "legacy roots do not expand" { assert roots("/.omp/bots").bots.len() == 1 }
+
+test "preserve the home separator" { assert chats("C:\\Momo/chats")[1] == "C:\\.omp\\work" }
