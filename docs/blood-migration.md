@@ -380,6 +380,8 @@ references the one occupied box a query may ignore, even if another box has iden
 [theme-color.ts](../src/renderer/lib/theme-color.ts) with synthetic strings and finite numbers.
 No theme preferences, files or browser state enter the comparison. RGB tuples travel as named
 channels. The parser returns the original exception message alongside a null result on failure.
+Hue covers every three-digit hex code. The compositing cases also pin a quirk of the original
+parser. A dot-only alpha matches its pattern and yields `#NaNNaNNaN` over a valid base.
 
 | Order and source | Comparison | Boundary to preserve |
 | --- | --- | --- |
@@ -395,3 +397,4 @@ channels. The parser returns the original exception message alongside a null res
 | color_hex | 310 | 39.83 | reduce the channel ceiling to 254 |
 | color_mix | 2,072 | 30.83 | cap the red channel blend weight at one |
 | color_hue | 4,364 | 39.27 | wrap only above 360 degrees |
+| color_flatten | 1,834 | 36.56 | split the rgba fields on commas alone |

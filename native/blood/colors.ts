@@ -1,4 +1,4 @@
-import { hexToRgb, hue, mix, rgbToHex } from "../../src/renderer/lib/theme-color";
+import { flatten, hexToRgb, hue, mix, rgbToHex } from "../../src/renderer/lib/theme-color";
 import type { Compare } from "./verify";
 
 function outcome<T>(compute: () => T) {
@@ -51,4 +51,30 @@ export function verifyColors(compare: Compare) {
 
 	const short = Array.from({ length: 4096 }, (_, i) => "#" + i.toString(16).padStart(3, "0"));
 	compare("color_hue", [...short, ...wrapped, ...invalid.slice(0, 12)], hex => outcome(() => hue(hex)));
+
+	const layers = palette.flatMap((base, i) =>
+		["0", ".5", "0.01", "0.25", "0.7", "1.", "1.2"].map(alpha => ({
+			color: `rgba(${i}, ${255 - i}, ${(i * 23) % 300}, ${alpha})`,
+			base,
+		})),
+	);
+	for (const color of [
+		"#123",
+		"#not-hex",
+		"#FaCade",
+		"red",
+		"rgb(0, 1, 2)",
+		"rgba(1,2,3,0.5)",
+		"rgba(-1, 2, 3, 1)",
+		"rgba(0, 1, 2, .)",
+		"rgba(01, 2, 3, 1..2)",
+		"rgba(1, 2, 3, 0.5)",
+		"rgba(1, 2, 3, 0.5)\n",
+		"rgba(1, 2, 3, 1e0)",
+		"rgba(1, 2, 3, )",
+		"rgba(1, 2, 3, ０)",
+	]) {
+		for (const base of ["#111", " #FfAA00 ", "bad"]) layers.push({ color, base });
+	}
+	compare("color_flatten", layers, ({ color, base }) => outcome(() => flatten(color, base)));
 }
