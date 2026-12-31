@@ -46,8 +46,16 @@ export interface LearningActivity {
 	target?: string;
 }
 
-function learningTool(name: string): string | undefined {
-	return /^(?:MCP Tool )?(?:(?:default_api:)?mcp__?momo__?|momo[/:])?(momo_(?:skill|memory|recall))$/.exec(name)?.[1];
+function activityTool(name: string): string | undefined {
+	return /^(?:MCP Tool )?(?:(?:default_api:)?mcp__?momo__?|momo[/:])?(momo_(?:skill|memory|recall|app))$/.exec(
+		name,
+	)?.[1];
+}
+
+export function momoActivityCall(name: string, args: Args) {
+	const device = name === "write" ? xdevWriteTarget(args) : undefined;
+	if (device && !activityTool(device)) return undefined;
+	return momoToolCall(device || name, device ? decodeXdevPayload(args.content) : args, activityTool);
 }
 
 const SKILL_ACTIONS = new Map([
@@ -68,10 +76,8 @@ const MEMORY_ACTIONS = new Set(["read", "add", "update", "delete", "curate"]);
 export function learningActivity(name: string, args: Args): LearningActivity | undefined {
 	const skill = readSkill(name, args);
 	if (skill) return { kind: "skill", labelKey: "tools.learning.skill.use", target: skill.name };
-	const device = name === "write" ? xdevWriteTarget(args) : undefined;
-	if (device && !learningTool(device)) return undefined;
-	const call = momoToolCall(device || name, device ? decodeXdevPayload(args.content) : args, learningTool);
-	if (!call) return undefined;
+	const call = momoActivityCall(name, args);
+	if (!call || call.tool === "momo_app") return undefined;
 	const { tool, args: input } = call;
 	const action = asString(input.action) ?? "";
 	const kind = tool === "momo_skill" ? "skill" : "memory";

@@ -31,7 +31,7 @@ function button(id: Action["id"], label: string, variant: "primary" | "default" 
 }
 
 type Action = {
-	id: "create" | "open" | "signIn" | "remove" | "more" | "openItem";
+	id: "create" | "open" | "signIn" | "remove" | "more" | "openItem" | "test";
 	label: string;
 	variant?: "primary" | "default";
 };
@@ -85,14 +85,30 @@ export function offerSurface(t: Translate, name: string, purpose: string, create
 	);
 }
 
-export function toolSurface(t: Translate, name: string, removed: boolean, signIn: boolean) {
-	const heading = t(removed ? "chat.botCards.tool.removed" : "chat.botCards.tool.added");
-	if (removed) return frame("toolsAdded", heading, name, { tone: "neutral", label: heading }, []);
+export type ConnectionState =
+	"installed" | "signInRequired" | "signingIn" | "connected" | "failed" | "signedIn" | "removed";
+
+export function toolSurface(t: Translate, name: string, state: ConnectionState, oauth = false, detail?: string) {
+	const heading = t(oauth ? "extDialog.oauth" : "chat.botCards.tool.added");
+	if (state === "removed") return frame("toolsAdded", t("chat.botCards.tool.removed"), name, undefined, []);
 	const actions: Action[] = [];
-	const label = t("chat.botCards.tool.signIn");
-	if (signIn) actions.push({ id: "signIn", label, variant: "primary" });
-	actions.push({ id: "remove", label: t("chat.botCards.tool.remove") });
-	return frame("toolsAdded", heading, name, signIn ? { tone: "warning", label } : undefined, actions);
+	if (state === "signInRequired" || (oauth && state === "failed"))
+		actions.push({ id: "signIn", label: t("chat.botCards.tool.signIn"), variant: "primary" });
+	else if (state !== "connected") actions.push({ id: "test", label: t("extDialog.checkConnection") });
+	if (!oauth) actions.push({ id: "remove", label: t("chat.botCards.tool.remove") });
+	const badge =
+		state === "installed"
+			? undefined
+			: ({
+					tone:
+						state === "connected"
+							? "success"
+							: state === "signingIn" || state === "signedIn"
+								? "neutral"
+								: "warning",
+					label: state === "signInRequired" ? t("chat.botCards.tool.signIn") : t(`extDialog.${state}`),
+				} as const);
+	return frame("toolsAdded", heading, name, badge, actions, detail);
 }
 
 export function requestSurface(name: string, device: string, local: boolean) {

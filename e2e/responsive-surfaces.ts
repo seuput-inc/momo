@@ -6,6 +6,7 @@ import { STRESS_PROMPT } from "../src/renderer/dev-harness/fixture";
 import { en } from "../src/renderer/locales/en";
 import { ko } from "../src/renderer/locales/ko";
 import { expectFlatBotRows, openBotTab, spawnBotHome } from "./bot-tab";
+import { momoConfirm } from "./fixture/momo-confirm";
 import {
 	availableSummary,
 	availableVersion,
@@ -3589,6 +3590,17 @@ export const SURFACES: readonly Surface[] = [
 		when: () => false,
 		parity: { session: "cut", inView: "[data-cut-off]" },
 	},
+	...Object.entries(momoConfirm).map(
+		([id, payload]): Surface => ({
+			id,
+			area: "A",
+			title: payload.title,
+			open: (page, _look, view) =>
+				view ? promptShownTab(page, `fixture ${id}`) : request(page, { id, method: "confirm", ...payload }),
+			ready: ".omp-ask-dock [data-momo-confirm] + [data-choice-list]",
+			parity: { session: "work", after: closeOverlay },
+		}),
+	),
 	{
 		id: "card-codex-approval",
 		area: "A",

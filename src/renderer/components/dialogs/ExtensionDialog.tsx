@@ -55,6 +55,7 @@ import { PromptCard, PromptQueueContext, splitTitle, TimeoutFooter, useActiveTab
 import type { FormProblem } from "./prompt/QuestionCard";
 
 const PromptSurface = lazyChunk(() => import("./prompt/PromptSurface"));
+const MomoConfirm = lazyChunk(() => import("./MomoConfirm"));
 const QuestionCard = lazyChunk(() => import("./prompt/QuestionCard").then(m => ({ default: m.QuestionCard })));
 
 const NON_DIALOG_METHODS = new Set(["notify", "setStatus", "setWidget", "setTitle", "set_editor_text", "cancel"]);
@@ -464,10 +465,11 @@ function DialogContent({ request, remaining, arrivedAt }: ActiveDialogProps) {
 					if (value !== undefined) void respond({ value }, true);
 				}
 			};
-			return (
+			const footer = <PromptCancelFooter onCancel={cancel} remaining={remaining} />;
+			const generic = (
 				<PromptCard
 					digitCount={confirm ? 2 : prompt.options.length}
-					footer={<PromptCancelFooter onCancel={cancel} remaining={remaining} />}
+					footer={footer}
 					icon={confirm ? ShieldQuestion : ListChecks}
 					label={label}
 					onCancel={cancel}
@@ -476,6 +478,13 @@ function DialogContent({ request, remaining, arrivedAt }: ActiveDialogProps) {
 					<PromptBody secondary={confirm} text={body} />
 					<PromptSurface kind="choices" onPick={choose} request={prompt} />
 				</PromptCard>
+			);
+			return confirm && label.startsWith(AGENT_CARD_PREFIX) && prompt.message.startsWith("{") ? (
+				<MomoConfirm title={label} message={prompt.message} footer={footer} onCancel={cancel} onChoose={choose}>
+					{generic}
+				</MomoConfirm>
+			) : (
+				generic
 			);
 		}
 		case "input":

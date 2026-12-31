@@ -96,6 +96,11 @@ function isViewSheet(tab: string): tab is (typeof AGENT_VIEW_SHEETS)[number] {
 
 export function applyAgentAppEvent(event: AgentAppEvent): void {
 	switch (event.kind) {
+		case "mcp-sign-in":
+			void import("../stores/mcp-sign-in")
+				.then(m => m.recordSignIn(event))
+				.catch(error => toast({ variant: "error", message: errorDetail(error) }));
+			return;
 		case "pref":
 			applyAgentPref(event.key, event.value);
 			return;

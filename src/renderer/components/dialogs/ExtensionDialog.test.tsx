@@ -50,8 +50,8 @@ Object.defineProperty(document, "oninput", { value: null, writable: true, config
 // Deferred until after the globals above: react-dom-client computes its DOM
 // support flags (canUseDOM, isInputEventSupported) at evaluation time.
 const { createRoot } = await import("react-dom/client");
-// Warm both lazy prompt chunks before exercising their synchronous keyboard contracts.
-await Promise.all([import("./prompt/PromptSurface"), import("./prompt/QuestionCard")]);
+// Warm lazy prompt chunks before exercising their synchronous keyboard contracts.
+await Promise.all([import("./prompt/PromptSurface"), import("./prompt/QuestionCard"), import("./MomoConfirm")]);
 
 interface TestElement {
 	textContent: string | null;
@@ -883,6 +883,126 @@ describe("ExtensionDialog ask", () => {
 });
 
 describe("ExtensionDialog docked prompts", () => {
+	const host = (payload: unknown) => ({
+		type: "extension_ui_request" as const,
+		id: "host",
+		method: "confirm" as const,
+		title: "[Momo] Review this action",
+		message: JSON.stringify(payload),
+	});
+	const reply = {
+		kind: "routineReply",
+		routine: "Daily digest",
+		recipient: "Discord · room 123",
+		scope: "once",
+		body: "Hello [team](https://example.org)\n<details>  **exact**  ",
+	};
+
+	it("asks for exactly one external message, keeping the recipient and complete text literal", async () => {
+		await mount({ withComposerDock: true });
+		await push(host(reply));
+		const card = document.querySelector(".omp-ask-dock [data-momo-confirm='routineReply']");
+		expect(card?.textContent).toContain(reply.routine);
+		expect(card?.textContent).toContain(reply.recipient);
+		expect(card?.querySelector("pre")?.textContent).toBe(reply.body);
+		expect(card?.querySelector("a")).toBeNull();
+		expect(card?.textContent).toContain("approval for each reply");
+		expect(card?.textContent).toContain("duplicates");
+		const send = buttonWithText("Send once");
+		if (!send) throw new Error("missing one-time approval");
+		await click(send);
+		expect(respondExtensionUi).toHaveBeenCalledExactlyOnceWith({
+			type: "extension_ui_response",
+			id: "host",
+			confirmed: true,
+		});
+		expect(submitWorkQuestion).not.toHaveBeenCalled();
+	});
+
+	it("never approves an unknown outbound scope by click or keyboard", async () => {
+		await mount();
+		await push(host({ ...reply, scope: "forever" }));
+		expect(document.body.textContent).toContain("Cannot verify");
+		expect(buttonWithText("Send once")).toBeUndefined();
+		expect(buttonWithText("Approve")).toBeUndefined();
+		await press(document.querySelector("[data-prompt-card]")!, "1");
+		expect(respondExtensionUi).not.toHaveBeenCalled();
+	});
+
+	it("shows the reviewed skill, scope, scan finding, source and original confirmation", async () => {
+		await mount();
+		const message = "This can change the project.";
+		await push(
+			host({
+				momoInstall: {
+					kind: "skill",
+					name: "daily-summary",
+					scope: "project",
+					source: "./daily-summary",
+					review: {
+						risk: "warning",
+						findings: [{ line: 8, rule: "network", risk: "warning", text: "Downloads a file" }],
+					},
+				},
+				message,
+			}),
+		);
+		const card = document.querySelector("[data-momo-confirm='skill']");
+		for (const line of [
+			"daily-summary",
+			"This project",
+			"./daily-summary",
+			"Security scan",
+			"Warning",
+			"Downloads a file",
+			message,
+		])
+			expect(card?.textContent).toContain(line);
+		expect(card?.textContent).not.toContain("momoInstall");
+		const deny = buttonWithText("Deny");
+		if (!deny) throw new Error("missing deny");
+		await click(deny);
+		expect(respondExtensionUi).toHaveBeenCalledExactlyOnceWith({
+			type: "extension_ui_response",
+			id: "host",
+			confirmed: false,
+		});
+	});
+
+	it.each(["mcp", "oauth"])("keeps the host's %s permission text and never assumes a clean scan", async kind => {
+		await mount();
+		await push(
+			host({
+				momoInstall: { kind, name: "docs", scope: "user", transport: "http" },
+				message: "Allows remote requests",
+			}),
+		);
+		const card = document.querySelector(`[data-momo-confirm='${kind}']`);
+		expect(card?.textContent).toContain("docs");
+		expect(card?.textContent).toContain("Allows remote requests");
+		expect(card?.textContent).not.toContain("Passed");
+		if (kind === "mcp") expect(card?.textContent).toContain("No security scan result");
+	});
+
+	it.each([undefined, { risk: "danger", findings: [] }])(
+		"blocks skill installs without a usable scan",
+		async review => {
+			await mount();
+			await push(
+				host({ momoInstall: { kind: "skill", name: "docs", scope: "project", review }, message: "Install?" }),
+			);
+			expect(document.body.textContent).toContain("Cannot verify");
+			expect(buttonWithText("Install")).toBeUndefined();
+		},
+	);
+
+	it("ignores structured message fields on an ordinary extension prompt", async () => {
+		await mount();
+		await push({ ...host(reply), title: "Other extension" });
+		expect(document.querySelector("[data-momo-confirm]")).toBeNull();
+		expect(document.body.textContent).toContain(JSON.stringify(reply));
+	});
+
 	it("shows a confirm above the composer with numbered choices; 1 approves", async () => {
 		await mount({ withComposerDock: true });
 		await act(async () =>

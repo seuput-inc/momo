@@ -80,6 +80,7 @@ import { tinyPdf } from "../tiny-pdf";
 import { bridgeRequest, removeBridgeAddress } from "./bridge";
 import { createCheckoutFake } from "./checkout-peers";
 import { fixtureEnv } from "./fixture-env";
+import { momoConfirm } from "./momo-confirm";
 import { NARRATION_TEXT, STEER_ANSWER, STEER_REASONING, STEER_TEXT } from "./narration";
 import { FIXTURE_MIN_OMP_VERSION, FIXTURE_OMP_VERSION } from "./version";
 
@@ -5866,6 +5867,13 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 				}, 80);
 			};
 			step(0);
+		} else if (message === "fixture card-install" || message === "fixture card-routine-reply") {
+			write({
+				type: "extension_ui_request",
+				id: `agent-card-${randomUUID()}`,
+				method: "confirm",
+				...momoConfirm[message === "fixture card-install" ? "card-install" : "card-routine-reply"],
+			});
 		} else if (message === "fixture codex approval") {
 			const reason = "The project requires approval before publishing a package.";
 			write({
