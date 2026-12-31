@@ -184,7 +184,7 @@ it("can keep the first set of extra permissions empty on the owning computer", a
 	await show(<BotSettings bot={{ ...bot("ada"), allPaired: undefined }} />);
 	await click(query("[data-bot-access-open]"));
 	await click(buttonOf("Save with no devices"));
-	expect(invoke).toHaveBeenCalledWith("bots:command", { action: "update", id: "ada", reach: [] });
+	expect(invoke).toHaveBeenCalledWith("bots:command", { action: "update", id: "ada", device: null, reach: [] });
 });
 
 it("reads legacy requests on the paired web without asking to enable messages or changing grants", async () => {
