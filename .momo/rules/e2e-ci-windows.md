@@ -95,12 +95,12 @@ globs:
 The owner's rule, for every change to this repository. The bundled `skill://momo/references/coordinator.md` carries the same rules for any project. It decides who may hold a merge, and never waives a failing check, the pre-push gate or a release gate.
 
 - **Pre-flight before the hand-over.** The author reads the full diff once as the reviewer would (scope, leftovers, every caller of what changed, the same defect beside it, each acceptance point) and reports the commit with its check results.
-- **Review by risk.** Docs, tests, copy and small contained changes need only the orchestrator's own read. Everything else gets a cross review, and one touching user data, permissions, migrations, concurrency or the release and update paths names the failure to look for.
-- **One round, two at most.** The first review reads the whole diff and reports everything at once. A second one happens only after a blocking finding and reads only the fix and what it touches. There is no third: the orchestrator settles what is left by reading it, or asks the owner when it is a product decision.
-- **Only P0 and real P1 findings are `REQUEST_CHANGES`**: loss of user data, a broken security or permission boundary, a crash, or a core feature that does not work. The finding names the input or state and the wrong result, on a path a person can reach.
+- **Review by risk.** Coordinators never read diffs or review code themselves. Use the author's report and check results. Merge low-risk work (docs, tests, copy and small contained changes) without review once targeted checks pass.
+- **Delegate only high-risk changes.** Name the risk of data loss, a broken security or permission boundary, a crash or a broken core feature. Open a separate worker from the review pool on the same bot item with `model: "review"` and `throwaway: true`.
+- **One round, two at most.** The reviewer reads the whole diff and reports everything at once. Only a blocker warrants a second round, limited to the fix and affected paths. Return unresolved blockers to the author and product decisions to the owner.
+- **Only proven P0 and real P1 findings block.** The reviewer puts `APPROVE` or `CHANGES_REQUESTED` alone on line 1. A blocker names the reachable input or state and the wrong result.
 - **Everything else is non-blocking.** A race that is only theoretical or extremely unlikely, a minor edge case, naming, style and extra tests are notes on an approval, or a follow-up item (`momo_item`) when worth doing. They never hold the merge. An unlikely case that would lose data or cross a permission boundary still blocks when the reviewer can show the steps that reach it.
-- **A small final fix gets no new round.** For about 10–30 lines the orchestrator reads the diff, checks that the touched tests passed and merges at once. A larger fix, or one that changes the approach, uses the second round.
-- **A conflict-free merge of `dev` into an approved branch gets no new review**, only the targeted checks on the result. Review again only where a conflict was resolved or `dev` changed the same code.
+- **After approval**, small final fixes (about 10–30 lines) and conflict-free merges of `dev` need only passing targeted checks on the result. Merge without another review.
 - A reviewer reads the author's check results for the exact commit and reruns only what it doubts. It does not repeat the suites or start a clean build.
 
 ### CI
