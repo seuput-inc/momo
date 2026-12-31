@@ -1,0 +1,27 @@
+namespace pilots.tightest_limit
+
+@derive(Copy, std.Json)
+struct Best { index: u64, fraction: f64 }
+
+fn select(values: Vec<Option<f64>>) -> Option<Best> {
+    let best: Option<Best> = .None
+    for i in 0..values.len() {
+        let .Some(value) = values[i] else { continue }
+        if best is .Some(previous) && previous.fraction >= value { continue }
+        best = .Some(Best { index: i, fraction: value })
+    }
+    best
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Vec<Option<f64>>, Option<Best>>(select)?
+}
+
+test "ties keep the first reported maximum" {
+    assert select([.None, .Some(0.8), .Some(0.8)]) is .Some(best) && best.index == 1
+}
+
+test "zero is still a measurement" {
+    assert select([.None]) is .None
+    assert select([.Some(0.0)]) is .Some(best) && best.fraction == 0.0
+}

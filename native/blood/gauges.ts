@@ -1,3 +1,4 @@
+import { tightestLimit } from "../../src/renderer/lib/usage-reports";
 import { usedShare } from "../../src/renderer/lib/usage-windows";
 import type { Compare } from "./verify";
 
@@ -11,4 +12,19 @@ export function verifyGauges(compare: Compare) {
 				}
 		}
 	compare("used_share", readings, reading => usedShare({ id: "x", label: "x", ...reading }, reading.now));
+
+	const fractions = [null, 0, 0.25, 0.9, 1, 1.1];
+	const series: (number | null)[][] = [[]];
+	for (const a of fractions) for (const b of fractions) for (const c of fractions) series.push([a, b, c]);
+	compare("tightest_limit", series, values => {
+		const limits = values.map((value, i) => ({
+			id: String(i),
+			label: "test",
+			usedFraction: value ?? undefined,
+			used: 99,
+			limit: 100,
+		}));
+		const best = tightestLimit({ limits });
+		return best && { index: Number(best.limit.id), fraction: best.fraction };
+	});
 }

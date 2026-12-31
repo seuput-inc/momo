@@ -711,3 +711,4 @@ reports. No account lookup or network request is involved.
 | Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | Blood | used_share · [usedShare](../src/renderer/lib/usage-windows.ts) | 320 | 39.84 | exclude the exact reset instant |
+| Blood | tightest_limit · [tightestLimit](../src/renderer/lib/usage-reports.ts) | 217 | 32.66 | prefer last tie |
