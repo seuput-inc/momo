@@ -72,6 +72,159 @@ struct ItemEventView {
     link: String,
 }
 
+async fn add_and_open(control: &AgentControl, bot: &str, folder: &str) -> String {
+    let added = control
+        .run(
+            "bot1",
+            "momo_item",
+            json!({ "action": "add", "title": "Build the tool" }),
+            None,
+        )
+        .await;
+    assert!(!added.is_error, "{}", added.text);
+    let item = control.items().find(bot, "#1").unwrap().unwrap().id.clone();
+    let opened = control
+        .run(
+            "bot1",
+            "momo_session_open",
+            json!({ "item": item, "worktree": false, "message": "Build the tool." }),
+            None,
+        )
+        .await;
+    assert!(!opened.is_error, "{}", opened.text);
+    crate::ports::apply_state(control.host.port(), 1, &opened_world(folder).to_string()).unwrap();
+    control.observe_bots();
+    item
+}
+
+#[tokio::test]
+async fn worker_scratch_board_done_after_crash_does_not_certify_the_dispatch() {
+    use crate::agent::{BackendId, worker_scratch};
+    use crate::disk::temp_cleanup::{scan, worker};
+    use std::{
+        fs,
+        time::{Duration, SystemTime},
+    };
+
+    const CHILD: &str = "MOMO_TEST_SCRATCH_BOARD";
+    const SESSION: &str = "/s/work.jsonl";
+    if let Some(profile) = std::env::var_os(CHILD) {
+        // Only the parent owns the fixture. Exit with the worker's lease still held.
+        let root = std::mem::ManuallyDrop::new(Scratch(profile.into()));
+        assert_eq!(
+            fs::canonicalize(std::env::temp_dir()).unwrap(),
+            fs::canonicalize(&root.0).unwrap()
+        );
+        let receiver = Receiver::default();
+        let (control, _, bot) = ada_in(
+            &root,
+            &flow_files(&root),
+            Mails::default(),
+            worker_main(receiver.clone()),
+        )
+        .await;
+        *receiver.lock().unwrap() = Some(control.clone());
+        let folder = control.bot_named("Ada").unwrap().folder;
+        let item = add_and_open(&control, &bot, &folder).await;
+        assert_eq!(
+            control.items().bound_worker(None, Some(SESSION)),
+            Some((item.as_str(), 1))
+        );
+        assert_eq!(control.mailbox.current("work1").as_deref(), Some("d1"));
+        let lease = worker_scratch::Scratch::for_session(None).unwrap();
+        lease
+            .bind(&worker_scratch::session_key(&root.0, BackendId::Omp, None, SESSION).unwrap())
+            .unwrap();
+        fs::write(Path::new(&lease.path()).join("progress"), "draft").unwrap();
+        std::mem::forget(lease);
+        receiver.lock().unwrap().take();
+        return;
+    }
+
+    let root = Scratch::new();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg(std::thread::current().name().unwrap())
+        .env(CHILD, &root.0)
+        .env("TMPDIR", &root.0)
+        .env("TEMP", &root.0)
+        .env("TMP", &root.0)
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    assert!(child.wait().unwrap().success());
+
+    // Restore the bot and its ledger, without the worker or any worker report.
+    let mut world = bot_world(&root.0.join("Ada").to_string_lossy());
+    world["tabs"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|tab| tab["tabId"] != "work1");
+    world["windowOf"].as_object_mut().unwrap().remove("work1");
+    let (control, _) = rig_files(
+        world,
+        Caps::default(),
+        &flow_files(&root),
+        bots_main(Mails::default(), |_, _| None),
+    );
+    control.observe_bots();
+    let bot = control.bot_named("Ada").unwrap();
+    let item = control
+        .items()
+        .find(&bot.id, "#1")
+        .unwrap()
+        .unwrap()
+        .id
+        .clone();
+    assert_eq!(
+        control.items().bound_worker(None, Some(SESSION)),
+        Some((item.as_str(), 1))
+    );
+    let done = control
+        .run(
+            "bot1",
+            "momo_item",
+            json!({"action":"done","item":item}),
+            None,
+        )
+        .await;
+    assert!(!done.is_error, "{}", done.text);
+    assert!(control.items().worker_session_finished(None, SESSION));
+    assert!(!control.items().worker_reported(SESSION, |_, _, _| true));
+
+    let temp = fs::canonicalize(&root.0).unwrap();
+    let slots = temp.join(worker::ROOT);
+    let slot = fs::read_dir(&slots)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(worker::owner(&slot), Some(pid));
+    let key = worker_scratch::session_key(&root.0, BackendId::Omp, None, SESSION).unwrap();
+    let marker = worker_scratch::marker_name(&key);
+    assert_eq!(
+        fs::read_to_string(slot.join(&marker)).unwrap(),
+        worker::identity(&slot).unwrap()
+    );
+    assert!(!control.deleted_scratch(&root.0).contains_key(&marker));
+    assert!(!slot.join(worker::CLOSED).exists());
+
+    // Only the positive control has a host-issued completion receipt.
+    let closed = slots.join(format!("{pid}-{}", "x".repeat(worker::RANDOM)));
+    fs::create_dir_all(closed.join("work")).unwrap();
+    fs::write(
+        closed.join(worker::CLOSED),
+        worker::identity(&closed).unwrap(),
+    )
+    .unwrap();
+    let later = SystemTime::now() + Duration::from_secs(2 * 3600 + 1);
+    let candidates = scan(&root.0, &temp, later, false);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].path(), closed);
+    assert_eq!(fs::read(slot.join("work/progress")).unwrap(), b"draft");
+}
+
 #[tokio::test]
 async fn a_bot_hands_one_item_to_one_worker_and_keeps_the_single_result_across_a_restart() {
     let root = Scratch::new();
@@ -96,33 +249,7 @@ async fn a_bot_hands_one_item_to_one_worker_and_keeps_the_single_result_across_a
     }
 
     // The bot keeps the job as an item and hands it to one worker.
-    let added = control
-        .run(
-            "bot1",
-            "momo_item",
-            json!({ "action": "add", "title": "Build the tool" }),
-            None,
-        )
-        .await;
-    assert!(!added.is_error, "{}", added.text);
-    let item = control
-        .items()
-        .find(&bot, "#1")
-        .unwrap()
-        .unwrap()
-        .id
-        .clone();
-    let opened = control
-        .run(
-            "bot1",
-            "momo_session_open",
-            json!({ "item": item, "worktree": false, "message": "Build the tool." }),
-            None,
-        )
-        .await;
-    assert!(!opened.is_error, "{}", opened.text);
-    crate::ports::apply_state(control.host.port(), 1, &opened_world(&folder).to_string()).unwrap();
-    control.observe_bots();
+    let item = add_and_open(&control, &bot, &folder).await;
     {
         let store = control.items();
         let row = store.get(&item).unwrap();
