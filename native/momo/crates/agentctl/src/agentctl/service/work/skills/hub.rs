@@ -51,6 +51,10 @@ struct Request {
     body: Option<String>,
     enabled: Option<bool>,
     accept_warning: Option<bool>,
+    pinned: Option<bool>,
+    tab_id: Option<String>,
+    session_path: Option<String>,
+    id: Option<String>,
 }
 
 impl AgentControl {
@@ -201,6 +205,17 @@ impl AgentControl {
     }
 
     fn run_hub(&self, request: Request, candidate: Option<source::Candidate>) -> R<Value> {
+        if matches!(request.action.as_str(), "reviewReceipt" | "undoReview") {
+            return self.review_receipt(
+                required("tab", &request.tab_id)?,
+                request.session_path.as_deref(),
+                if request.action == "undoReview" {
+                    Some(required("id", &request.id)?)
+                } else {
+                    None
+                },
+            );
+        }
         if request.action == "list" {
             return self.inventory(&request);
         }
@@ -253,6 +268,14 @@ impl AgentControl {
                 preview["versions"] = json!(store.versions(&key, &skill.history));
                 return Ok(preview);
             }
+            "pin" => store.set_pinned(
+                &target,
+                name,
+                &mut skill,
+                request
+                    .pinned
+                    .ok_or_else(|| Fail::Tool("Missing pinned.".into()))?,
+            )?,
             "toggle" => store.set_enabled(
                 &target,
                 name,
@@ -392,6 +415,7 @@ impl Store {
 mod tests {
     use super::*;
     use source::Candidate;
+
     #[tokio::test]
     async fn local_scan_install_update_rollback_and_promotion_share_revision_checks() {
         let tmp = tempfile::tempdir().unwrap();

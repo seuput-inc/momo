@@ -7,7 +7,7 @@ import { reassertTouch } from "./fixture/touch-emulation";
 import { variants } from "./harness";
 
 // Prompt suggestions on a phone (touch input, Chromium device emulation on the dev harness): the best candidate
-// is the first chip of ONE sideways-scrolling row above the field, never the placeholder; a tap fills the field
+// is the placeholder and the others share one row above the field; a tap fills the field
 // without sending; no key hints; no inline completion requests.
 // MOMO_SUGGEST_TOUCH=<dir> writes the en/ko light captures (the task's /tmp/suggest-touch/).
 
@@ -91,14 +91,14 @@ async function capture(page: Page, name: string): Promise<void> {
 
 for (const lang of variants<Lang>(["en", "ko"], () => true)) {
 	test.describe(`phone · ${lang}`, () => {
-		test("one scrolling row of chips: the best candidate first, no placeholder copy, no key hints", async () => {
+		test("the best candidate in the field and one row of runner-ups without key hints", async () => {
 			const page = await openPhone(lang);
 			try {
-				await expect(chips(page)).toHaveText([...CANDIDATES[lang]]);
-				await expect(field(page)).not.toHaveAttribute("placeholder", CANDIDATES[lang][0]);
+				await expect(chips(page)).toHaveText(CANDIDATES[lang].slice(1));
+				await expect(field(page)).toHaveAttribute("placeholder", CANDIDATES[lang][0]);
 				await expect(page.locator(".omp-next-chips kbd")).toHaveCount(0);
-				// The suggestions are one sideways-scrolling row of their own, above the composer box (never inside it).
-				await expect(suggestionGroup(page)).toHaveCSS("overflow-x", "auto");
+				// The suggestions are one row of their own, above the composer box (never inside it).
+				expect(await suggestionGroup(page).evaluate(row => row.scrollWidth - row.clientWidth)).toBe(0);
 				const group = await suggestionGroup(page).boundingBox();
 				const box = await page.locator(".omp-composer-box").boundingBox();
 				expect((group?.y ?? 0) + (group?.height ?? 0)).toBeLessThanOrEqual((box?.y ?? 0) + 1);
@@ -119,7 +119,10 @@ for (const lang of variants<Lang>(["en", "ko"], () => true)) {
 		test("a tap puts the text in the field with the caret at the end and sends nothing", async () => {
 			const page = await openPhone(lang);
 			try {
-				await chips(page).nth(1).tap();
+				await page.locator("[data-next-accept]").tap();
+				await expect.poll(() => draft(page)).toBe(CANDIDATES[lang][0]);
+				await field(page).fill("");
+				await chips(page).first().tap();
 				await expect.poll(() => draft(page)).toBe(CANDIDATES[lang][1]);
 				await expect(chips(page).first()).toBeHidden();
 				await expect(suggestionGroup(page)).toHaveAttribute("data-away", "true");
@@ -136,7 +139,7 @@ for (const lang of variants<Lang>(["en", "ko"], () => true)) {
 			const page = await openPhone(lang);
 			try {
 				await chips(page).nth(0).dispatchEvent("contextmenu");
-				await expect(suggestionGroup(page).getByRole("button")).toHaveCount(CANDIDATES[lang].length);
+				await expect(suggestionGroup(page).getByRole("button")).toHaveCount(CANDIDATES[lang].length - 1);
 				expect(await draft(page)).toBe("");
 				expect(await unhandled(page)).not.toContain("rpc:prompt");
 				await field(page).fill("a");

@@ -2,6 +2,8 @@
 //! A backend may discover these files, but never selects the write destination.
 mod attribution;
 mod builtin;
+mod curation;
+mod review;
 pub(crate) use builtin::Builtins;
 pub(super) mod episode;
 #[cfg(test)]
@@ -165,6 +167,14 @@ struct PatchBase {
     modified: std::time::SystemTime,
     version: u32,
     digest: String,
+}
+
+fn skill_markdown(name: &str, description: &str, body: &str) -> String {
+    format!(
+        "---\nname: {}\ndescription: {}\n---\n\n{body}\n",
+        json!(name),
+        json!(description)
+    )
 }
 
 fn modified(folder: &Path, rel: &str) -> R<std::time::SystemTime> {
@@ -520,8 +530,9 @@ impl AgentControl {
         for s in local_scopes {
             let target = target(s)?;
             let mut store = self.skills.relock();
+            let mut seen = std::collections::HashMap::new();
             for name in names(&target.folder, s)? {
-                match store.summary(&target.folder, s, &target.key(&name), &name) {
+                match store.summary(&target.folder, s, &target.key(&name), &name, &mut seen) {
                     Ok(Some(summary)) => rows.push(summary),
                     Ok(None) => (),
                     Err(_) => rows.push(
@@ -565,16 +576,26 @@ fn names(folder: &Path, scope: Scope) -> R<Vec<String>> {
 }
 
 impl Store {
-    fn summary(&mut self, folder: &Path, scope: Scope, key: &str, name: &str) -> R<Option<Value>> {
+    fn summary(
+        &mut self,
+        folder: &Path,
+        scope: Scope,
+        key: &str,
+        name: &str,
+        seen: &mut std::collections::HashMap<String, String>,
+    ) -> R<Option<Value>> {
         let Some(body) = bot_files::read_text(folder, &scope.file(name))? else {
             return Ok(None);
         };
-        let mut summary = self
-            .load(key, &body, false)?
-            .describe(name, scope.label(), None);
+        let history = self.load(key, &body, false)?;
+        let mut summary = history.describe(name, scope.label(), None);
+        let doc = routing::Document::parse(&body);
+        history
+            .curation
+            .annotate(seen, name, true, doc.body, &mut summary);
         // Show a one-line index hint, including hand-written skills. The
         // complete original frontmatter is always available through view.
-        if let Some(description) = routing::Document::parse(&body).description {
+        if let Some(description) = doc.description {
             summary["description"] = json!(super::one_line(&description, 500));
         }
         Ok(Some(summary))
@@ -635,11 +656,7 @@ impl Store {
                     return fail("Use a single line description.");
                 }
                 let body = required("body", &args.body)?;
-                format!(
-                    "---\nname: {}\ndescription: {}\n---\n\n{body}\n",
-                    json!(name),
-                    json!(description)
-                )
+                skill_markdown(name, description, body)
             }
             "patch" => {
                 let Some(base) = &args.patch_base else {
