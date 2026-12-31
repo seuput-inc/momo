@@ -1,5 +1,6 @@
 import { inUseReport, tightestLimit } from "../../src/renderer/lib/usage-reports";
-import { usedShare } from "../../src/renderer/lib/usage-windows";
+import { gaugeColumn, gaugeKey, sameGauge, usedShare } from "../../src/renderer/lib/usage-windows";
+import type { UsageLimit } from "../../src/shared/rpc-types";
 import type { Compare } from "./verify";
 
 export function verifyGauges(compare: Compare) {
@@ -51,5 +52,19 @@ export function verifyGauges(compare: Compare) {
 				})),
 				provider,
 			)?.fetchedAt ?? null,
+	);
+
+	const gauges: UsageLimit[] = [];
+	for (const id of ["", "x", "p:", "p:5h", "q:5h", "p:5h:team", "p::team:x", 'a:"b', "한:주:😀"]) {
+		for (const windowId of [undefined, "", "5h", "weekly"]) gauges.push({ id, windowId, label: "test" });
+	}
+	compare(
+		"gauge_identity",
+		gauges.flatMap(a => gauges.map(b => ({ a, b }))),
+		({ a, b }) => ({
+			column: gaugeColumn(a),
+			key: JSON.parse(gaugeKey(a)) as [string, string | null],
+			same: sameGauge(a, b),
+		}),
 	);
 }

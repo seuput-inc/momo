@@ -1,0 +1,36 @@
+namespace pilots.gauge_identity
+
+@derive(std.Json)
+pub struct Gauge { id: str, windowId: Option<str> = .None }
+
+@derive(std.Json)
+struct Pair { a: Gauge, b: Gauge }
+
+@derive(std.Json)
+struct Identity { column: str, key: Vec<Option<str>>, same: bool }
+
+pub fn same(a: Gauge, b: Gauge) -> bool {
+    a.id == b.id && a.windowId == b.windowId
+}
+
+pub fn column(id: str) -> str {
+    if (try id.find(":")) is .Ok(at) { return id[at + 1..id.len()].clone() }
+    id.clone()
+}
+
+fn identify(pair: Pair) -> Identity {
+    Identity { column: column(pair.a.id), key: [.Some(pair.a.id.clone()), pair.a.windowId.clone()],
+        same: same(pair.a, pair.b) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Pair, Identity>(identify)?
+}
+
+test "strip only the provider" {
+    assert column("p:daily:team") == "daily:team" && column("raw") == "raw"
+}
+
+test "missing and empty windows differ" {
+    assert !same(Gauge { id: "p:x" }, Gauge { id: "p:x", windowId: .Some("") })
+}
