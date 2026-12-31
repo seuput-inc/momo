@@ -310,10 +310,26 @@ try {
 			$oldHashes = Get-FileHash $exe, "$installDir\resources\app\out\preload\tauri.js", "$installDir\resources\momo-bin\momo-core.exe"
 		}
 		if ($LiveBaseline -eq 'locked') {
-			# Open the directory itself without FILE_SHARE_DELETE. The holder is outside Momo's shutdown scope.
-			Add-Type -Namespace WinUpdateReal -Name DirectoryLock -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);'
-			$directoryLock = [WinUpdateReal.DirectoryLock]::CreateFile($installDir, 0x80, 3, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero)
-			if ($directoryLock.IsInvalid) { throw 'Could not lock the installation' }
+			# FILE_LIST_DIRECTORY participates in share checks, unlike FILE_READ_ATTRIBUTES alone.
+			# Require an actual sharing violation on a DELETE open (the access needed by rename).
+			Add-Type -Namespace WinUpdateReal -Name DirectoryLock -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(string path, uint access, uint share,
+    IntPtr security, uint disposition, uint flags, IntPtr template);
+public static Microsoft.Win32.SafeHandles.SafeFileHandle Hold(string path) {
+    var handle = CreateFile(path, 1, 3, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+    if (handle.IsInvalid) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    using (var probe = CreateFile(path, 0x10000, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
+        if (!probe.IsInvalid || Marshal.GetLastWin32Error() != 32) {
+            handle.Dispose();
+            throw new InvalidOperationException("Expected ERROR_SHARING_VIOLATION on the installation directory");
+        }
+    }
+    return handle;
+}
+'@
+			$directoryLock = [WinUpdateReal.DirectoryLock]::Hold($installDir)
+			Evidence 'installed directory denies rename with ERROR_SHARING_VIOLATION'
 		}
 		$setup = Start-Process -FilePath $package -ArgumentList $updaterArgs -PassThru
 		$null = $setup.Handle
