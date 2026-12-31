@@ -1,0 +1,37 @@
+namespace pilots.side_order
+
+@derive(std.Json)
+pub struct Update { current: Vec<str>, order: Vec<str> }
+
+pub fn unique(items: Vec<str>) -> Vec<str> {
+    let seen = Set.new<str>()
+    let result = Vec.new<str>()
+    for id in items {
+        if id.is_empty() || seen.contains(id) { continue }
+        seen.insert(id.clone())
+        result.push(id.clone())
+    }
+    result
+}
+
+pub fn changed(current: Vec<str>, next: Vec<str>) -> Option<Vec<str>> {
+    if current == next { return .None }
+    .Some(next.clone())
+}
+
+fn reorder(q: Update) -> Option<Vec<str>> {
+    changed(q.current, unique(q.order))
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Update, Option<Vec<str>>>(reorder)?
+}
+
+test "the first occurrence fixes the position" {
+    assert unique(["b", "a", "", "b", " "]) == ["b", "a", " "]
+}
+
+test "a cleared list differs from an unchanged list" {
+    assert reorder(Update { current: ["a"], order: ["a", "a"] }) is .None
+    assert reorder(Update { current: ["a"], order: [] }) is .Some(_)
+}

@@ -19,4 +19,14 @@ export function verifySidebar(compare: Compare) {
 			...sidebarPatch(state, { op: "set-agent-hidden", path: item, hidden: present }),
 		};
 	});
+
+	const orders = [...lists, [""], ["a", "", "a"], ["A", "한", "A", "a"], ["🚀", " ", "🚀"]];
+	const permutations = lists.flatMap(current => orders.map(order => ({ current, order })));
+	compare(
+		"side_order",
+		permutations,
+		q =>
+			sidebarPatch(readSidebarPrefs({ groupOrder: q.current }), { op: "set-group-order", order: q.order })
+				.groupOrder ?? null,
+	);
 }
