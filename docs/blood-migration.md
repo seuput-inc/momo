@@ -563,3 +563,12 @@ used Blood and the Rust utility moves to milestone 18.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 2,588 | 82 | 58,755 |
+
+## Milestone 18
+
+[Contract fixtures](../native/blood/contracts.ts) compare synthetic inputs only.
+Terminal examples never start a shell or run a command.
+
+| Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| Blood | command_input · [commandInput](../src/shared/terminal-commands.ts) | 320 | 30.45 | strip LF instead of CR |

@@ -2,6 +2,7 @@ import { githubConclusionPassed } from "../../src/shared/github-checks";
 import { machineCpuShare } from "../../src/shared/machine-resources";
 import { previewMemorySaverHours } from "../../src/shared/preview-memory-saver";
 import { shellKindOf, shellQuote } from "../../src/shared/shell-quote";
+import { commandInput } from "../../src/shared/terminal-commands";
 import type { Compare } from "./verify";
 
 export function verifyContracts(compare: Compare) {
@@ -72,4 +73,12 @@ export function verifyContracts(compare: Compare) {
 		for (const offset of [0, 0.49, 0.5, 0.51]) hours.push(hour + offset);
 	}
 	compare("preview_hours", hours, previewMemorySaverHours);
+
+	const lines = new Set<string>();
+	for (const prefix of ["", "a", "  ", "한😀", "x\r"]) {
+		for (const gap of ["", "\r", "\n", "\r\n", "\r\r\n", "\n\r", "\n\n", "\u2028"]) {
+			for (const tail of ["", " ", "b", "b\r", "b\n", "b\r\n", "\r\n\r\n", "\n\n\n"]) lines.add(prefix + gap + tail);
+		}
+	}
+	compare("command_input", [...lines], commandInput);
 }
