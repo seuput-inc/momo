@@ -545,7 +545,8 @@ pub async fn inspect_merged(
     {
         return Ok(Reclaim::Keep("merge_changed"));
     }
-    let cutoff = crate::clock::now_ms().saturating_add(1);
+    // Compared with the times of files, which a manual clock never moves.
+    let cutoff = crate::clock::wall_ms().saturating_add(1);
     judge(git, primary, worktree, cutoff, scope, Inspection::Merged).await
 }
 
@@ -1214,6 +1215,45 @@ pub(super) mod tests {
             "db/schema.sql",
         ] {
             assert!(!tracked_data(name), "{name}");
+        }
+    }
+
+    /// Files carry the system's time, so a clock a test moved says nothing about them. In a process of its own, since
+    /// that clock is every test's.
+    #[tokio::test]
+    async fn a_merged_build_is_judged_by_the_time_its_files_are_written_in() {
+        use crate::git::{repo_at, run::test_support::git, sh};
+        const CHILD: &str = "MOMO_TEST_MERGED_CLOCK_CHILD";
+        const TEST: &str = "a_merged_build_is_judged_by_the_time_its_files_are_written_in";
+        if std::env::var_os(CHILD).is_none() {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            let status = child.args([TEST, "--nocapture"]).env(CHILD, "1").status();
+            assert!(status.unwrap().success());
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let root = crate::fs::disk::spelled(&root.path().canonicalize().unwrap());
+        let (main, tree) = (Path::new(&root).join("main"), Path::new(&root).join("tree"));
+        let (primary, worktree) = (main.to_str().unwrap(), tree.to_str().unwrap());
+        repo_at(&main);
+        let branch = "momo/agent/worker";
+        sh(&main, &["worktree", "add", "-qb", branch, worktree]);
+        std::fs::write(tree.join(".gitignore"), "target/\n").unwrap();
+        std::fs::write(tree.join("Cargo.toml"), "[workspace]\n").unwrap();
+        sh(&tree, &["add", "-A"]);
+        sh(&tree, &["commit", "-qm", "project"]);
+        sh(&main, &["merge", "-q", "--ff-only", branch]);
+        std::fs::create_dir(tree.join("target")).unwrap();
+        let tag = "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n";
+        std::fs::write(tree.join("target/CACHEDIR.TAG"), tag).unwrap();
+        let tip = sh(&tree, &["rev-parse", "HEAD"]);
+        let (git, scope) = (git(), Scope::detached());
+        crate::clock::set_manual(1_000);
+        let judged = inspect_merged(&git, primary, worktree, branch, &tip, &scope).await;
+        crate::clock::set_real();
+        match judged.unwrap() {
+            Reclaim::Ready(judged) => assert_eq!(judged.candidates.len(), 1),
+            Reclaim::Keep(reason) => panic!("kept: {reason}"),
         }
     }
 
