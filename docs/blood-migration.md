@@ -856,3 +856,13 @@ At the start, 16 jobs were waiting for heavy checks and the internal SSD had
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 5,925 | 137 | 102,916 |
+
+## Milestone 29
+
+[Mention fixtures](../native/blood/mentions.ts) use synthetic room text and
+carets at Unicode scalar boundaries. TypeScript supplies the word character
+classification of each UTF-16 unit and lowercase search strings.
+
+| Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| Blood | mention_query · [mentionAt](../src/renderer/components/bots/rooms/room-mentions.ts) | 520 | 46.05 | stop at CR instead of LF |
