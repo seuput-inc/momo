@@ -1,5 +1,6 @@
+import { shownReplyMode } from "../../src/renderer/components/bots/rooms/reply-modes";
 import { holdsBot, roomBots, roomByKey, roomKey, roomMembers, roomUnread, toRoom } from "../../src/renderer/lib/rooms";
-import type { Bot, Room } from "../../src/shared/bots";
+import type { Bot, Room, RoomReplyMode } from "../../src/shared/bots";
 import type { Compare } from "./verify";
 
 export function verifyRooms(compare: Compare) {
@@ -65,4 +66,34 @@ export function verifyRooms(compare: Compare) {
 			})),
 		};
 	});
+
+	const modes: (RoomReplyMode | null)[] = [
+		null,
+		"all",
+		"mentions",
+		"bot:",
+		"bot:a",
+		"bot:가",
+		"bot:🚀",
+		"bot:gone",
+		"bot:b:c",
+	];
+	const ids = ["a", "가", "🚀", "b:c"];
+	const orders: string[][] = [[]];
+	for (const a of ids) {
+		orders.push([a]);
+		for (const b of ids) {
+			orders.push([a, b]);
+			for (const c of ids) orders.push([a, b, c]);
+		}
+	}
+	compare(
+		"room_mode",
+		orders.flatMap(members => modes.map(mode => ({ members, mode }))),
+		r =>
+			shownReplyMode(
+				r.mode,
+				r.members.map(id => ({ id })),
+			),
+	);
 }

@@ -1,0 +1,27 @@
+namespace pilots.room_mode
+
+@derive(std.Json)
+struct Input { members: Vec<str>, mode: Option<str> }
+
+fn shown(q: Input) -> str {
+    if q.mode is .Some(mode) {
+        if !mode.starts_with("bot:") || q.members.contains(mode[4..mode.len()]) {
+            return mode.clone()
+        }
+    }
+    if q.members.len() == 0 { return "bot:" }
+    "bot:${q.members[0]}"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, str>(shown)?
+}
+
+test "missing leader falls back to the first remaining member" {
+    assert shown(Input { members: ["a", "b"], mode: .Some("bot:gone") }) == "bot:a"
+    assert shown(Input { members: [], mode: .None }) == "bot:"
+}
+
+test "non-leader modes survive an empty roster" {
+    assert shown(Input { members: [], mode: .Some("mentions") }) == "mentions"
+}

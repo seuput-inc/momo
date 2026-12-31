@@ -894,3 +894,16 @@ Local targets omit the device field, including when given an empty device ID.
 | Blood | room_unread · [roomUnread](../src/renderer/lib/rooms.ts) | 132 | 44.00 | exclude equality from early return |
 | Blood | room_hold · [holdsBot](../src/renderer/lib/rooms.ts) | 585 | 46.46 | invert device match |
 | Blood | room_roster · [roomBots and roomMembers](../src/renderer/lib/rooms.ts) | 325 | 52.78 | invert live ID match |
+| Blood | room_mode · [shownReplyMode](../src/renderer/components/bots/rooms/reply-modes.ts) | 765 | 48.48 | invert leader prefix guard |
+
+Membership follows the first saved entry for an ID. The roster pilot compares
+live bot indices and displayed rows separately, including members known only
+from a saved roster. Reply modes cover missing leaders and empty groups.
+
+At the start, 17 jobs were waiting for heavy checks and the internal SSD had
+9,846,128 KiB available. Rust work moves to milestone 31.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 1,917 | 147 | 107,351 |
