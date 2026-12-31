@@ -329,6 +329,8 @@ The geometry pilots take synthetic finite CSS pixel measurements. They use the r
 pure functions as references without mounting components, reading preferences or measuring a window.
 The [shared geometry](../src/shared/boot-shell-geometry.json) supplies the reference widths.
 The Blood constants are local to the pilots so the comparison catches changes in the reference.
+Grid comparisons cover both axes at every thousandth from 0.2 through 0.8 plus the fractions
+1/3 and 2/3. The second share keeps the exact decimal spelling of the JS subtraction.
 
 | Order and source | Comparison | Boundary to preserve |
 | --- | --- | --- |
@@ -344,3 +346,4 @@ The Blood constants are local to the pilots so the comparison catches changes in
 | panel_expand | 224 | 39.29 | subtract one pixel before applying the share |
 | pane_room | 192 | 26.89 | widen the divider to six pixels |
 | split_fits | 708 | 26.47 | raise the minimum leaf height to 221 pixels |
+| split_grid | 1,206 | 42.87 | shorten the unsplit track to 1fr |

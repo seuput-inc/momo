@@ -1,4 +1,4 @@
-import { laidOut, paneRoom, splitFits } from "../../src/renderer/components/layout/session-room";
+import { laidOut, paneRoom, splitFits, splitGrid } from "../../src/renderer/components/layout/session-room";
 import { expandedPanelWidth, fitSides, type SideInput } from "../../src/renderer/components/layout/side-widths";
 import {
 	findSplitLeaf,
@@ -255,4 +255,9 @@ export function verifyLayouts(compare: Compare) {
 		visibility.map(({ node, room }) => ({ node: pack(node), room })),
 		({ room }, i) => splitFits(visibility[i].node, room),
 	);
+
+	const gridRatios = new Set([1 / 3, 2 / 3, 0.2, 0.8, 0.375, 0.625]);
+	for (let i = 200; i <= 800; i++) gridRatios.add(i / 1000);
+	const grids = axes.flatMap(axis => Array.from(gridRatios, ratio => ({ axis, ratio })));
+	compare("split_grid", grids, ({ axis, ratio }) => splitGrid(axis, ratio));
 }
