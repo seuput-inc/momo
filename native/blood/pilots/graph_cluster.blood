@@ -8,7 +8,7 @@ struct Query {
 }
 
 // Scale before squaring, as in Math.hypot.
-fn length(x: f64, y: f64) -> f64 {
+pub fn length(x: f64, y: f64) -> f64 {
     let large = x.abs().max(y.abs())
     if large == 0.0 { return 0.0 }
     let ratio = x.abs().min(y.abs()) / large

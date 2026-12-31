@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { type Box, clampView, panView, panWithin, tapView, zoomView } from "../../src/renderer/lib/pinch-view";
+import {
+	type Box,
+	clampView,
+	panView,
+	panWithin,
+	pinchView,
+	tapView,
+	zoomView,
+} from "../../src/renderer/lib/pinch-view";
 import type { Compare } from "./verify";
 
 export function verifyPictures(compare: Compare) {
@@ -31,7 +39,14 @@ export function verifyPictures(compare: Compare) {
 		),
 	);
 	// Clamping can collapse different edges to the same centered starting view.
-	const starts = [...new Map(candidates.map(start => [JSON.stringify(start), start])).values()];
+	// JSON encodes -0 as 0. Give both implementations the same starting coordinates
+	// even when a subpixel pinch returns the input unchanged.
+	const starts = [...new Map(candidates.map(start => [JSON.stringify(start), start])).values()].map(
+		({ box, view }) => ({
+			box,
+			view: { ...view, x: view.x + 0, y: view.y + 0 },
+		}),
+	);
 	const pans = starts.flatMap(start =>
 		[
 			[0, 0],
@@ -64,4 +79,33 @@ export function verifyPictures(compare: Compare) {
 		),
 	];
 	compare("view_tap", taps, ({ view, box, at }) => tapView(view, at, box));
+
+	function fingers(x: number, y: number, dx: number, dy: number) {
+		return { a: { x: x - dx / 2, y: y - dy / 2 }, b: { x: x + dx / 2, y: y + dy / 2 } };
+	}
+	const pinches = starts.flatMap(({ box, view }) => {
+		const x = box.width / 2,
+			y = box.height / 2;
+		// Initial and final spreads, followed by the translation of their midpoint.
+		return [
+			[0, 0, 80, 0, 8, 0],
+			[0, 0.875, 0, 90, 5, 10],
+			[1, 0, 0, 20, -80, 50],
+			[96, 0, 192, 0, 0, 0],
+			[0, 128, 0, 32, 10, -70],
+			[48, 64, 0, 0, 0, 0],
+			[30, 40, -80, 60, 23.75, 10],
+			[64, 64, -32, 32, -10, 40],
+			[60, 80, 47, 31, -3, 7],
+			[120, 0, 120, 0, 500, -450],
+		].map(([dx, dy, ex, ey, tx, ty]) => ({
+			box,
+			view,
+			before: fingers(x, y, dx, dy),
+			after: fingers(x + tx, y + ty, ex, ey),
+		}));
+	});
+	compare("view_pinch", pinches, ({ box, view, before, after }) =>
+		pinchView(view, [before.a, before.b], [after.a, after.b], box),
+	);
 }

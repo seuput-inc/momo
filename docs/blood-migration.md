@@ -429,6 +429,9 @@ It also checks fractional and negative line limits and counts LF characters afte
 [pinch-view.ts](../src/renderer/lib/pinch-view.ts) using synthetic CSS pixel coordinates.
 The comparison uses exact numeric outputs. It needs no images, touch events or running viewer.
 The pilots share one implementation of scale limits and contained picture bounds.
+After clamping, the fixtures deduplicate starting views and convert negative zero in the
+starting coordinates to positive zero on both sides, matching JSON transport. A pinch below
+one pixel returns that starting view unchanged. Results are compared without rounding.
 
 | Order | Reference | What to compare |
 | --- | --- | --- |
@@ -444,3 +447,4 @@ The pilots share one implementation of scale limits and contained picture bounds
 | view_pan | 1,620 | 42.04 | pass all motion to scrolling up to scale 1.25 |
 | view_zoom | 4,860 | 27.27 | floor the starting scale at 1.25 in the ratio |
 | view_tap | 1,028 | 32.49 | reduce the tap multiplier to 2 |
+| view_pinch | 3,240 | 35.66 | ignore starting spreads of exactly one pixel too |
