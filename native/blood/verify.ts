@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { percentile } from "../../scripts/lock-stats";
+import { deal } from "../../scripts/shard-deal";
 import { workerBudget } from "../../scripts/worker-budget";
 
 const local = join(import.meta.dir, ".local");
@@ -56,3 +57,18 @@ for (const length of [0, 1, 2, 3, 4, 10, 50, 100, 101, 257]) {
 }
 samples.push({ sorted: [0, 2, 2, 2, 99], p: 75 });
 compare("percentile", samples, ({ sorted, p }) => percentile(sorted, p));
+
+const plans = [];
+const names = ["z", "a", "한글", "\uE000", "🍑", "a/b", "a/B", "a", "é", "é"];
+for (const total of [1, 2, 3, 5, 12]) {
+	for (const length of [0, 1, 4, 10, 31, 100]) {
+		for (const costs of [[0], [1], [8, 2, 5, 1, 0], [0.1, 0.2, 0.3]]) {
+			const files = Array.from({ length }, (_, i) => ({
+				file: names[i % names.length],
+				seconds: costs[i % costs.length],
+			}));
+			plans.push({ files, total });
+		}
+	}
+}
+compare("shard_deal", plans, ({ files, total }) => deal(files, total));

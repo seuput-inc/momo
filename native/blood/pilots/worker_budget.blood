@@ -1,6 +1,6 @@
 namespace pilots.worker_budget
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 struct Memory {
     cores: u64,
     free: f64,

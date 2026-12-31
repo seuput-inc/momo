@@ -88,3 +88,18 @@ bytes (including fractional estimates), all within JavaScript's safe number rang
 For percentile, pass ascending finite millisecond values in `sorted` and a finite
 percentile `p`. The empty result is zero. The nearest rank clamps to the first
 or last sample outside the normal range. Input sorting stays with the caller.
+
+For shard_deal, pass a positive integer `total` and `files` with valid Unicode
+`file` names and finite nonnegative `seconds`. Use trusted test sizes since output
+includes every shard. Zero shards is outside the comparison domain and returns
+JSON null. The result includes empty shards and preserves duplicate names.
+
+| Pilot | TS matches | Single-line check (ms) | Edit in a disposable copy |
+| --- | ---: | ---: | --- |
+| worker_budget | 224 | 35.00 | floor to ceil |
+| percentile | 131 | 27.90 | ceil to floor |
+| shard_deal | 120 | 33.32 | strict to inclusive load comparison |
+
+Each row is a single wall-time sample after a baseline check of that revision.
+The edited copies only exercise type checking. Native tests and output comparisons
+run on the unchanged sources.
