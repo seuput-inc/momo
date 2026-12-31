@@ -9,6 +9,7 @@ import { parseSince, percentile, slotRows, summarize } from "../../scripts/lock-
 import { cpuTimeMs } from "../../scripts/session-footprint";
 import { deal } from "../../scripts/shard-deal";
 import { workerBudget } from "../../scripts/worker-budget";
+import { changelogSummary } from "../../src/shared/release-summary";
 import { sequenceCases } from "./sequence";
 
 const local = join(import.meta.dir, ".local");
@@ -174,6 +175,18 @@ compare("cpu_time", cpuTimes, text => {
 	const ms = cpuTimeMs(text);
 	return Number.isFinite(ms) ? ms : null;
 });
+
+const notes = ["", "## heading", "\n\n# heading\nbody", "-\nnext", "*\n**bold**", "- - nested"];
+for (const newline of ["\n", "\r\n"]) {
+	for (const heading of ["", "# v2\n\n", "  ## 3\nignored\n \n"]) {
+		for (const marker of ["", "- ", "*\t", "-　", "-flag ", "\uFEFF**"]) {
+			for (const body of ["Momo", "한글", "**bold**", "`foo`", "🍑\u00a0"]) {
+				notes.push(`${heading}${marker}${body}\n second line\n\t\nignored`.replaceAll("\n", newline));
+			}
+		}
+	}
+}
+compare("changelog", notes, changelogSummary);
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);
