@@ -1,4 +1,4 @@
-import { roomByKey, roomKey, toRoom } from "../../src/renderer/lib/rooms";
+import { roomByKey, roomKey, roomUnread, toRoom } from "../../src/renderer/lib/rooms";
 import type { Room } from "../../src/shared/bots";
 import type { Compare } from "./verify";
 
@@ -25,4 +25,8 @@ export function verifyRooms(compare: Compare) {
 		const found = roomByKey(rooms, key);
 		return { key, index: found ? rooms.indexOf(found) : null, target: toRoom(q.target) };
 	});
+
+	const seq = [0, 1, 2, 9, 10, 99, 100, 2 ** 31, 2 ** 32, Number.MAX_SAFE_INTEGER - 1, Number.MAX_SAFE_INTEGER];
+	const reads = seq.flatMap(lastSeq => [undefined, ...seq].map(ownerSeen => ({ lastSeq, ownerSeen })));
+	compare("room_unread", reads, roomUnread);
 }

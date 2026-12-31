@@ -1,0 +1,23 @@
+namespace pilots.room_unread
+
+@derive(Copy, std.Json)
+struct Read { lastSeq: u64, ownerSeen: Option<u64> = .None }
+
+fn unread(r: Read) -> u64 {
+    let seen = r.ownerSeen ?? r.lastSeq
+    if seen >= r.lastSeq { return 0 }
+    r.lastSeq - seen
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Read, u64>(unread)?
+}
+
+test "older rooms without read markers show no unread posts" {
+    assert unread(Read { lastSeq: 9 }) == 0
+    assert unread(Read { lastSeq: 9, ownerSeen: .Some(0) }) == 9
+}
+
+test "a newer read marker cannot underflow" {
+    assert unread(Read { lastSeq: 3, ownerSeen: .Some(4) }) == 0
+}

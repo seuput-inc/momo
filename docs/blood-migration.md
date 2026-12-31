@@ -891,3 +891,4 @@ Local targets omit the device field, including when given an empty device ID.
 | Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | Blood | room_lookup · [roomKey, roomByKey and toRoom](../src/renderer/lib/rooms.ts) | 110 | 69.48 | invert key matching |
+| Blood | room_unread · [roomUnread](../src/renderer/lib/rooms.ts) | 132 | 44.00 | exclude equality from early return |
