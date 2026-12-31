@@ -38,13 +38,12 @@ Put these in every brief to an implementer or a reviewer. A project's own rules 
 ## Review by risk
 
 - In bot chats, use `momo_item set` with `status: "review"` during review, `status: "working"` for further fixes and `status: "merge"` once the work is ready to merge. The label grants no approval.
-- **Low risk** (docs, tests, copy, a small contained change): the coordinator reads the diff. No review session.
-- **Ordinary change**: one review of the whole diff that reports everything at once.
-- **High risk** (user data, security or permissions, migrations, concurrency, release or update paths): one review by a session that did not write it, with the failure to look for named in the brief.
-- **Two rounds at most.** A second round follows only a blocking finding and reads only the fix and the paths it touches. After it the coordinator settles what is left, or asks the user when it is their choice.
-- **What blocks** (`CHANGES_REQUESTED`) includes lost data, a broken security or permission boundary, a crash or a core feature that does not work, with the steps that reach it. Theoretical races, minor edge cases and style are notes or follow-up work and never hold the merge. For a bot item, open the reviewer on the same item. Give the verdict alone on the first line, `APPROVE` on pass or `CHANGES_REQUESTED` on a blocker.
-- **A small final fix** (about 10-30 lines) gets no new round: the coordinator reads it, checks that its targeted tests passed and merges.
-- **A conflict-free merge of the target** into an approved branch needs no new review. Run the targeted checks on the result. Review again only the parts where a conflict was resolved or the target changed the same code.
+- **Never read diffs or review code yourself.** Use the implementer's report and check results to assess risk. Ask the implementer for missing evidence.
+- Merge low-risk work (docs, tests, copy and small contained changes) without review once targeted checks pass.
+- **Delegate only high-risk changes.** Name the risk of data loss, a security or permission breach, a crash or a broken core feature. Open a separate worker from the review pool with `model: "review"` and `throwaway: true` on the same bot item.
+- **One round, two at most.** The reviewer reads the whole diff and reports all findings at once. Only a blocker warrants a second round, limited to the fix and affected paths. Send remaining blockers to the implementer and product decisions to the owner.
+- **Only proven P0 or real P1 findings block.** The reviewer puts `APPROVE` or `CHANGES_REQUESTED` alone on line 1. For a blocker, give the steps that reach the failure and the wrong result. Log other findings as notes or follow-ups.
+- After approval, merge small final fixes (about 10–30 lines) and conflict-free merges of the target without further review once targeted checks pass on the result.
 - None of this waives a failing check or an approval the project or the user requires.
 
 ## When a report arrives

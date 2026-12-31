@@ -57,7 +57,9 @@ Every brief forbids installing compilers, toolchains, SDKs, drivers, or system o
 
 Every brief tells the child to close every app, window, document, dev server and process it opened for testing before reporting done, and list what it closed. Only what it opened. What was open before stays. A document it made closes without saving, so an editor's autosave does not bring it back.
 
-Every brief that changes code says who owns it. In a repository the user left you and your sessions to build, write "This codebase is yours: how it's built is your call, and you'll keep building on it." When the user wants the smallest change, say that instead. Read the child's diff, not only its report.
+Every brief that changes code says who owns it. In a repository the user left you and your sessions to build, write "This codebase is yours: how it's built is your call, and you'll keep building on it." When the user wants the smallest change, say that instead.
+
+Never read diffs or review code yourself. Use the worker's report and check results. Merge low-risk work without review once targeted checks pass. Only for risks of data loss, a security or permission breach, a crash or a broken core feature, delegate to a separate worker on the same bot item with `model: "review"` and `throwaway: true`. Follow skill://momo/references/coordinator.md for verdicts and review limits.
 
 Keep file ownership disjoint and submit the whole batch even when slots are full. Concurrency, build parallelism and queueing are managed automatically by Momo's resource guard and the bot harness to fit this computer: a `momo_session_open` beyond the host's current worker budget comes back `queued` and starts by itself when a slot frees; never cap the number of workers or set build job counts (`CARGO_BUILD_JOBS`, `-j`, `--jobs`, test threads) by hand.
 
@@ -100,7 +102,7 @@ Attachments: `momo_session_send` and `momo_report` take `attachments`, a list of
 
 `sessions: [ids]` sends one message to several sessions, each with its own receipt line; `@children` names every open session you opened, `@idle` those of them that are idle.
 
-With sessions you did not open: look first (`momo_sessions`, then `momo_session_read`), do not interrupt one the user is typing in, hand over exactly what it needs, review by replying with concrete findings rather than redoing its work, and avoid editing its files. Never start message chains between sessions that wait on each other.
+With sessions you did not open: look first (`momo_sessions`, then `momo_session_read`), do not interrupt one the user is typing in, hand over exactly what it needs, pass on the reviewer's findings, and avoid editing its files. Never start message chains between sessions that wait on each other.
 
 ## Finish
 
