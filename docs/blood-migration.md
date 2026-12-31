@@ -189,3 +189,12 @@ window operations or Playwright discovery are involved in the Blood programs.
 | manual_order | 180 | 33.68 | reverse the manual index comparison |
 | hold_places | 168 | 62.27 | invert the placeholder flag |
 | split_placement | 192 | 34.21 | change the split ratio to 0.6 |
+| e2e_plan | 160 | 34.47 | increase estimated seconds per test from three to four |
+
+Manual ordering returns input indices so repeated keys remain distinguishable.
+Held rows exercise the default merge and both removal policies on synthetic
+key, label and departure fields. Split placements use normalized leaves.
+The E2E planner reads only the list reporter fields needed for planning. For
+positive shard counts the verifier compares the exact ordered selector lists,
+mapping missing file and invalid title errors to null on both sides. It does
+not compare the wording of those two exceptions.

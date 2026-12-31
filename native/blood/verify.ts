@@ -3,6 +3,8 @@ import { deepStrictEqual, match } from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
+import type { JSONReportSuite } from "@playwright/test/reporter";
+import { planShards } from "../../scripts/e2e-shard";
 import { releaseSpecSeconds } from "../../scripts/e2e-shard-costs";
 import { workersFor } from "../../scripts/lock-slots";
 import { parseSince, percentile, slotRows, summarize } from "../../scripts/lock-stats";
@@ -305,6 +307,50 @@ for (const side of ["left", "right", "top", "bottom"] as const) {
 compare("split_placement", placements, ({ target, next, side }) =>
 	splitForPlacement(target.view ? target : target.tabId, next.view ? next : next.tabId, side),
 );
+
+// Minimal list-reporter fields read by planShards, with no test discovery.
+const manifests = Array.from({ length: 160 }, (_, seed) => {
+	const spec = (title: string, offset: number) => ({
+		title,
+		tests: Array.from({ length: (seed + offset) % 5 }, (_, i) => ({
+			annotations: [{ type: (seed + i + offset) % 3 === 0 ? "skip" : "note" }],
+		})),
+	});
+	const caption = ["Capture", "captures layout", "captured", "CAPTURE-", "capture_x", "일반"][seed % 6];
+	const group = seed % 17 === 0 ? "bad › group" : `group ${seed % 7}`;
+	const suites = [
+		{
+			file: "deep-audit.e2e.ts",
+			title: "",
+			specs: [spec(caption, 0), spec("single", 1)],
+			suites: [
+				{ title: group, specs: [spec("first", 2)], suites: [{ title: "inner", specs: [spec("capture", 3)] }] },
+			],
+		},
+		{ file: seed % 31 === 0 ? "" : "other.e2e.ts", title: "", specs: [spec("other", 1), spec("extra", 4)] },
+		{
+			file: "all-skipped.e2e.ts",
+			title: "",
+			specs: [{ title: "empty", tests: [{ annotations: [{ type: "skip" }] }] }],
+		},
+	];
+	const measured: Record<string, number> = {};
+	if (seed % 2 === 0) measured["other.e2e.ts"] = seed / 9;
+	if (seed % 3 === 0) measured[`deep-audit.e2e.ts › ${group}`] = 0;
+	return { suites, measured, total: 1 + (seed % 6) };
+});
+compare("e2e_plan", manifests, ({ suites, total, measured }) => {
+	try {
+		return planShards(suites as JSONReportSuite[], total, measured);
+	} catch (error) {
+		if (
+			!(error instanceof Error) ||
+			!/^(Cannot select test title|Missing file for Playwright suite)/.test(error.message)
+		)
+			throw error;
+		return null;
+	}
+});
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);

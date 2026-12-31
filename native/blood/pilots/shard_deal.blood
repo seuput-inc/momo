@@ -1,18 +1,18 @@
 namespace pilots.shard_deal
 
 @derive(std.Json)
-struct Cost {
+pub struct Cost {
     file: str,
     seconds: f64,
 }
 
 @derive(std.Json)
-struct Plan {
+pub struct Plan {
     files: Vec<Cost>,
     total: u64,
 }
 
-fn deal(plan: Plan) -> Option<Vec<Vec<str>>> {
+pub fn deal(plan: Plan) -> Option<Vec<Vec<str>>> {
     if plan.total == 0 { return .None }
 
     // JS compares UTF-16 code units. Cache the keys for both sorts.
