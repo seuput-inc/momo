@@ -1,0 +1,24 @@
+namespace pilots.key_rank
+
+// Counts follow the supplied key bar order. Missing entries rank as zero.
+fn rank(uses: Vec<Option<u64>>) -> Vec<u64> {
+    let indices = [i for i in 0..uses.len()]
+    indices.sort_by { i, j =>
+        let a = uses[i] ?? 0
+        let b = uses[j] ?? 0
+        if a == b { i.cmp(j) } else { b.cmp(a) }
+    }
+    indices
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Vec<Option<u64>>, Vec<u64>>(rank)?
+}
+
+test "ties retain key bar order" {
+    assert rank([.Some(2), .Some(4), .Some(2), .Some(4)]) == [1, 3, 0, 2]
+}
+
+test "missing matches an explicit zero" {
+    assert rank([.None, .Some(0), .Some(1)]) == [2, 0, 1]
+}

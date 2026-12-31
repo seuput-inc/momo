@@ -1,4 +1,4 @@
-import { clampFontScale, fontSizeFor } from "../../src/renderer/lib/terminal-keys";
+import { clampFontScale, fontSizeFor, keysByUse, TERMINAL_KEYS } from "../../src/renderer/lib/terminal-keys";
 import { cellWidth } from "../../src/renderer/lib/terminal-local-echo";
 import type { Compare } from "./verify";
 
@@ -26,5 +26,20 @@ export function verifyTerminal(compare: Compare) {
 	compare("terminal_font", [...percentages], raw => {
 		const value = raw ?? Number.NaN;
 		return { scale: clampFontScale(value), pixels: fontSizeFor(value) };
+	});
+
+	const counts: (number | null)[][] = [TERMINAL_KEYS.map(() => null), TERMINAL_KEYS.map(() => 1)];
+	for (let i = 0; i < TERMINAL_KEYS.length; i++) {
+		counts.push(TERMINAL_KEYS.map((_, j) => (j === i ? 1 : null)));
+		for (const modulus of [2, 3, 5, 7, 11]) {
+			counts.push(TERMINAL_KEYS.map((_, j) => ((i + j) % TERMINAL_KEYS.length) % modulus));
+		}
+	}
+	compare("key_rank", counts, uses => {
+		const recorded: Record<string, number> = {};
+		uses.forEach((count, i) => {
+			if (count !== null) recorded[TERMINAL_KEYS[i].id] = count;
+		});
+		return keysByUse(recorded).map(key => TERMINAL_KEYS.indexOf(key));
 	});
 }
