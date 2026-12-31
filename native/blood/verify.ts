@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { releaseSpecSeconds } from "../../scripts/e2e-shard-costs";
-import { parseSince, percentile, summarize } from "../../scripts/lock-stats";
+import { parseSince, percentile, slotRows, summarize } from "../../scripts/lock-stats";
 import { deal } from "../../scripts/shard-deal";
 import { workerBudget } from "../../scripts/worker-budget";
 import { sequenceCases } from "./sequence";
@@ -76,6 +76,7 @@ for (const total of [1, 2, 3, 5, 12]) {
 }
 compare("shard_deal", plans, ({ files, total }) => deal(files, total));
 
+const defaults = { time: "", command: "", kind: "other", cwd: "", exit: 0 } as const;
 const logs = [];
 for (const count of [0, 1, 2, 5, 10, 37, 260]) {
 	for (const groups of [1, 2, 5, 17, 260]) {
@@ -91,7 +92,6 @@ for (const count of [0, 1, 2, 5, 10, 37, 260]) {
 	}
 }
 compare("lock_summary", logs, entries => {
-	const defaults = { time: "", command: "", kind: "other", cwd: "", exit: 0 } as const;
 	return summarize(
 		entries.map(({ key, ...times }) => ({ ...defaults, owner: key, ...times })),
 		entry => entry.owner,
@@ -132,6 +132,23 @@ compare("since", windows, value => {
 		return { ms: null, error: error.message };
 	}
 });
+
+const kinds = ["build", "playwright", "vitest", "gate", "other"] as const;
+const slots = [undefined, 0, 2, 10, 1, 2];
+const snapshots = Array.from({ length: 144 }, (_, seed) => ({
+	spanMs: (seed + 1) * 1.25,
+	entries: Array.from({ length: seed % 43 }, (_, i) => ({
+		kind: kinds[(seed + i) % kinds.length],
+		slot: slots[(i + seed) % slots.length],
+		heldMs: ((i * 17 + seed) % 101) / 10,
+	})),
+}));
+compare("slot_rows", snapshots, ({ entries, spanMs }) =>
+	slotRows(
+		entries.map((entry, i) => ({ ...defaults, owner: "sample", waitedMs: i, ...entry })),
+		spanMs,
+	),
+);
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);

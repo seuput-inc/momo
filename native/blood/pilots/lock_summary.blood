@@ -2,14 +2,14 @@ namespace pilots.lock_summary
 
 // Synthetic projection of scripts/lock-stats.ts inputs after applying its key callback.
 @derive(std.Json)
-struct Entry {
+pub struct Entry {
     key: str,
     @std.Json(rename: "waitedMs") waited: f64,
     @std.Json(rename: "heldMs") held: f64,
 }
 
 @derive(std.Json)
-struct Row {
+pub struct Row {
     key: str,
     runs: u64,
     @std.Json(rename: "waitTotal") wait_total: f64,
@@ -38,7 +38,7 @@ fn stats(move values: Vec<f64>) -> Stats {
     }
 }
 
-fn summarize(entries: Vec<Entry>) -> Vec<Row> {
+pub fn summarize(entries: Vec<Entry>) -> Vec<Row> {
     let groups = Map.new<str, Vec<(f64, f64)>>()
     for entry in entries {
         groups.push_entry(entry.key.clone(), (entry.waited, entry.held))
