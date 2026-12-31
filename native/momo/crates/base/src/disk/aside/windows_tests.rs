@@ -279,12 +279,18 @@ fn a_link_keeps_the_build_and_is_never_followed() {
     assert!(world.root.join(TARGET).join("CACHEDIR.TAG").exists());
 }
 
-#[cfg(windows)]
+/// The whole pass. macOS runs what asks for no Windows handle, with its own steps.
+#[cfg(any(windows, target_os = "macos"))]
 mod merged {
     use super::*;
-    use crate::disk::facts::tests::{at_stage, open_as_cwd};
-    use crate::disk::facts::{Reclaim, inspect_artifacts, inspect_merged, judge_worker};
+    use crate::disk::facts::tests::at_stage;
+    #[cfg(windows)]
+    use crate::disk::facts::tests::open_as_cwd;
+    use crate::disk::facts::{Reclaim, inspect_merged};
+    #[cfg(windows)]
+    use crate::disk::facts::{inspect_artifacts, judge_worker};
     use crate::git::{repo_at, run::test_support::git, sh};
+    #[cfg(windows)]
     use std::process::{Command, Stdio};
 
     const BRANCH: &str = "momo/agent/worker";
@@ -328,10 +334,16 @@ mod merged {
 
         /// `sweep` where the desktop says yes only the first `allowed` times it is asked.
         async fn sweep_while(&self, allowed: usize) -> Result<usize, String> {
+            self.sweep_asking(|asked| asked <= allowed).await
+        }
+
+        /// `sweep` where `answer` is the desktop's to the first, second and later question. For one build the first
+        /// comes before the move, the second after it and the third right before the deletion.
+        async fn sweep_asking(&self, answer: impl Fn(usize) -> bool) -> Result<usize, String> {
             let asked = std::cell::Cell::new(0);
             let go = || {
                 asked.set(asked.get() + 1);
-                asked.get() <= allowed
+                answer(asked.get())
             };
             let (git, scope) = (git(), Scope::detached());
             let tip = sh(&self.world.tree, &["rev-parse", "HEAD"]);
@@ -361,13 +373,147 @@ mod merged {
         }
 
         fn nothing_beside(&self, why: &str) {
-            for entry in fs::read_dir(&self.world.root).unwrap() {
-                let name = entry.unwrap().file_name();
-                assert!(
-                    !name.to_str().unwrap().starts_with(".momo-"),
-                    "{why}: {name:?}"
-                );
+            let beside = beside(&self.world.root);
+            assert!(beside.is_empty(), "{why}: {beside:?}");
+        }
+
+        /// The old build stands whole beside the checkout, under the name no pass deletes.
+        fn old_one_is_held(&self, why: &str) {
+            let beside = beside(&self.world.root);
+            assert_eq!(beside.len(), 1, "{why}: {beside:?}");
+            let name = beside[0].file_name().unwrap().to_str().unwrap();
+            assert!(name.starts_with(".momo-aside-"), "{why}: {name}");
+            let app = beside[0].join("debug/deps/app.d");
+            assert_eq!(fs::read(app).unwrap(), b"deps", "{why}");
+            assert!(beside[0].join("CACHEDIR.TAG").exists(), "{why}");
+        }
+
+        fn new_one_stays(&self, why: &str) {
+            let app = self.world.target.join("debug/deps/app.d");
+            assert_eq!(fs::read(app).unwrap(), b"new", "{why}");
+            assert!(self.world.target.join("CACHEDIR.TAG").exists(), "{why}");
+        }
+    }
+
+    /// The folders this pass moved out of a checkout below `root`.
+    fn beside(root: &Path) -> Vec<PathBuf> {
+        let entries = fs::read_dir(root).unwrap().map(|entry| entry.unwrap());
+        entries
+            .filter(|entry| entry.file_name().to_str().unwrap().starts_with(".momo-"))
+            .map(|entry| entry.path())
+            .collect()
+    }
+
+    /// A build that began after the old one moved out.
+    fn build_anew(target: &Path) {
+        assert!(!target.exists(), "the old one had moved");
+        build(target);
+        put(target, "debug/deps/app.d", "new");
+    }
+
+    #[tokio::test]
+    async fn a_new_build_under_the_old_name_stays_whatever_becomes_of_the_old_one() {
+        // Nobody uses the checkout: the judged folder goes, and only that one.
+        let first = worker();
+        first.land();
+        let target = first.world.target.clone();
+        at_stage("moved", &first.world.tree, move || build_anew(&target));
+        assert_eq!(first.sweep().await, Ok(1));
+        first.new_one_stays("built after the move");
+        first.nothing_beside("built after the move");
+
+        // It comes with the last word.
+        let last = worker();
+        last.land();
+        let swept = last.sweep_asking(|asked| {
+            if asked == 3 {
+                build_anew(&last.world.target);
             }
+            true
+        });
+        assert_eq!(swept.await, Ok(1));
+        last.new_one_stays("built at the last word");
+        last.nothing_beside("built at the last word");
+
+        // The pass is called off by then: the old one has no way back, and neither is lost.
+        let off = worker();
+        off.land();
+        let target = off.world.target.clone();
+        at_stage("moved", &off.world.tree, move || build_anew(&target));
+        assert_eq!(off.sweep_while(2).await, Err("no".to_owned()));
+        off.new_one_stays("called off");
+        off.old_one_is_held("called off");
+        // A later pass takes the new one, idle by now, and never the held one.
+        assert_eq!(off.sweep().await, Ok(1));
+        assert!(!off.world.target.exists());
+        off.old_one_is_held("a later pass");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_loses_neither_build_when_somebody_builds_anew_after_the_move() {
+        let worker = worker();
+        worker.land();
+        let cwd = std::sync::Arc::new(std::sync::Mutex::new(None));
+        at_stage("moved", &worker.world.tree, {
+            let (cwd, tree) = (cwd.clone(), worker.world.tree.clone());
+            let target = worker.world.target.clone();
+            move || {
+                build_anew(&target);
+                *cwd.lock().unwrap() = Some(open_as_cwd(&tree).unwrap());
+            }
+        });
+        let swept = worker.sweep().await;
+        assert_eq!(swept, Err("used after the move".to_owned()));
+        worker.new_one_stays("in use");
+        worker.old_one_is_held("in use");
+        // Its user goes on: nothing goes in a later pass either.
+        let swept = worker.sweep().await;
+        assert!(!matches!(swept, Ok(1..)), "{swept:?}");
+        worker.new_one_stays("still in use");
+        worker.old_one_is_held("still in use");
+        cwd.lock().unwrap().take().expect("somebody came");
+    }
+
+    /// Somebody reads a file of the build under its other name, after the move and at the last word.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_never_deletes_a_moved_build_with_an_open_file() {
+        use std::io::Read;
+        let open = |root: &Path| {
+            let away = beside(root).pop().expect("the build had moved");
+            File::open(away.join("debug/deps/app.d")).unwrap()
+        };
+        for at in ["after the move", "the last word"] {
+            let worker = worker();
+            worker.land();
+            let reader = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let swept = if at == "after the move" {
+                at_stage("moved", &worker.world.tree, {
+                    let (reader, root) = (reader.clone(), worker.world.root.clone());
+                    move || *reader.lock().unwrap() = Some(open(&root))
+                });
+                worker.sweep().await
+            } else {
+                let come = |asked| {
+                    if asked == 3 {
+                        *reader.lock().unwrap() = Some(open(&worker.world.root));
+                    }
+                    true
+                };
+                worker.sweep_asking(come).await
+            };
+            assert!(!matches!(swept, Ok(1..)), "{at}: {swept:?}");
+            // Windows moves no folder with an open file, so it cannot go back either.
+            worker.old_one_is_held(at);
+            let mut reader = reader.lock().unwrap().take().expect("somebody came");
+            let mut text = String::new();
+            reader.read_to_string(&mut text).unwrap();
+            assert_eq!(text, "deps", "{at}");
+            drop(reader);
+            let later = worker.sweep().await;
+            assert!(!matches!(later, Ok(1..)), "{at}: {later:?}");
+            worker.old_one_is_held(at);
         }
     }
 
@@ -392,6 +538,7 @@ mod merged {
         worker.nothing_beside("done");
     }
 
+    #[cfg(windows)]
     #[tokio::test]
     async fn windows_keeps_a_build_somebody_uses() {
         use std::os::windows::fs::OpenOptionsExt;
@@ -438,6 +585,7 @@ mod merged {
         assert_eq!(worker.sweep().await, Ok(1));
     }
 
+    #[cfg(windows)]
     #[tokio::test]
     async fn windows_keeps_a_build_with_links_tracked_or_personal_files() {
         let worker = worker();
@@ -470,6 +618,7 @@ mod merged {
     }
 
     /// Between the last look and the move, and between the look at the folder and the move itself.
+    #[cfg(windows)]
     #[tokio::test]
     async fn windows_leaves_a_build_somebody_comes_to_right_before_the_move() {
         let worker = worker();
@@ -534,6 +683,7 @@ mod merged {
         assert!(rows[0]["sizeBytes"].as_u64().unwrap() > 0);
     }
 
+    #[cfg(windows)]
     #[tokio::test]
     async fn windows_puts_a_build_back_when_somebody_comes_after_the_move() {
         let worker = worker();
@@ -577,6 +727,7 @@ mod merged {
         assert!(worker.world.root.join("main/.git").exists());
     }
 
+    #[cfg(windows)]
     #[tokio::test]
     async fn windows_finishes_a_decided_deletion_and_no_other_folder() {
         let worker = worker();
@@ -597,6 +748,7 @@ mod merged {
         assert!(other.exists() && held.exists());
     }
 
+    #[cfg(windows)]
     #[tokio::test]
     async fn windows_never_opens_the_way_to_a_whole_checkout_or_an_idle_build() {
         let worker = worker();
