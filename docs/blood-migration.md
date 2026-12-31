@@ -347,3 +347,23 @@ Grid comparisons cover both axes at every thousandth from 0.2 through 0.8 plus t
 | pane_room | 192 | 26.89 | widen the divider to six pixels |
 | split_fits | 708 | 26.47 | raise the minimum leaf height to 221 pixels |
 | split_grid | 1,206 | 42.87 | shorten the unsplit track to 1fr |
+
+## Eleventh milestone
+
+[Graph fixtures](../native/blood/graph.ts) compare the pure geometry in
+[graph-geometry.ts](../src/renderer/components/home-repo/graph-geometry.ts) using synthetic coordinates.
+No documents, canvas, DOM, React or stored graph state are needed. Inputs use finite screen and
+graph coordinates, positive camera scales and ordered outlines. The camera receives the same
+Float32 positions as the original function, serialized as numbers.
+
+| Order and source | Comparison | Boundary to preserve |
+| --- | --- | --- |
+| 1. fitCamera | Centre and zoom | Empty input, a missing final y, default padding and scale bounds. |
+| 2. convexHull | Ordered outline vertices | Retain the reference order for collinear, duplicate and very small sets. |
+| 3. clusterAt | Selected outline index | Zoom-dependent reach, strict outer boundary and equal-distance ties. |
+| 4. labelBox | Four screen coordinates | Keep the label gap on all four sides and fractional dimensions. |
+| 5. LabelSpace | Availability of a sequence of candidate boxes | Touching edges are free. Ignore only the specified box by identity. |
+
+| Entry | Matches | Single-line check (ms) | Edit in disposable copy |
+| --- | ---: | ---: | --- |
+| graph_camera | 256 | 76.52 | raise the default zoom floor to 0.02 |

@@ -1,0 +1,55 @@
+namespace pilots.graph_camera
+
+@derive(Copy, std.Json)
+pub struct Point { x: f64, y: f64 }
+
+@derive(std.Json)
+struct Viewport {
+    positions: Vec<f64>,
+    width: f64,
+    height: f64,
+    room: Point = Point { x: 120.0, y: 88.0 },
+    least: f64 = 0.015,
+}
+
+@derive(Copy, std.Json)
+struct Camera { x: f64, y: f64, scale: f64 }
+
+fn fit(input: Viewport) -> Camera {
+    let coords = input.positions
+    if coords.is_empty() { return Camera { x: 0.0, y: 0.0, scale: 1.0 } }
+    let left = coords[0]
+    let right = left
+    let top = coords.get(1) ?? 0.0
+    let bottom = top
+    let at: u64 = 2
+    while at < coords.len() {
+        let x = coords[at]
+        let y = coords.get(at + 1) ?? 0.0
+        left = left.min(x)
+        right = right.max(x)
+        top = top.min(y)
+        bottom = bottom.max(y)
+        at += 2
+    }
+    let across = (input.width - input.room.x) / (right - left).max(1.0)
+    let down = (input.height - input.room.y) / (bottom - top).max(1.0)
+    Camera {
+        x: (left + right) / 2.0, y: (top + bottom) / 2.0,
+        scale: across.min(down).min(2.0).max(input.least),
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Viewport, Camera>(fit)?
+}
+
+test "empty canvas stays at the origin even with no room" {
+    let result = fit(Viewport { positions: [], width: 0.0, height: 0.0 })
+    assert result.x == 0.0 && result.y == 0.0 && result.scale == 1.0
+}
+
+test "fit the limiting axis and treat an unmatched x as a point on y zero" {
+    let result = fit(Viewport { positions: [-200.0, 20.0, 600.0], width: 520.0, height: 400.0 })
+    assert result.x == 200.0 && result.y == 10.0 && result.scale == 0.5
+}
