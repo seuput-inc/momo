@@ -916,3 +916,4 @@ ID cases include every ASCII byte, device separators and multibyte text.
 | Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | Blood | page_id · [pageTabId](../src/renderer/lib/page-tab-memory.ts) | 270 | 66.16 | change punctuation exemption |
+| Blood | tab_visibility · [opensOffStrip and restoredOnStrip](../src/renderer/lib/tab-snapshot.ts) | 216 | 59.56 | invert hidden guard |
