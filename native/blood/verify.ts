@@ -3,7 +3,7 @@ import { deepStrictEqual, match } from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
-import { percentile } from "../../scripts/lock-stats";
+import { percentile, summarize } from "../../scripts/lock-stats";
 import { deal } from "../../scripts/shard-deal";
 import { workerBudget } from "../../scripts/worker-budget";
 
@@ -72,3 +72,25 @@ for (const total of [1, 2, 3, 5, 12]) {
 	}
 }
 compare("shard_deal", plans, ({ files, total }) => deal(files, total));
+
+const logs = [];
+for (const count of [0, 1, 2, 5, 10, 37, 260]) {
+	for (const groups of [1, 2, 5, 17, 260]) {
+		for (const tie of ["both", "wait", "neither"]) {
+			logs.push(
+				Array.from({ length: count }, (_, i) => ({
+					key: `그룹-${groups - (i % groups)}`,
+					waitedMs: tie === "neither" ? ((i * 13) % 23) / 10 : 0,
+					heldMs: tie === "both" ? 1 : (i * 7) % 17,
+				})),
+			);
+		}
+	}
+}
+compare("lock_summary", logs, entries => {
+	const defaults = { time: "", command: "", kind: "other", cwd: "", exit: 0 } as const;
+	return summarize(
+		entries.map(({ key, ...times }) => ({ ...defaults, owner: key, ...times })),
+		entry => entry.owner,
+	);
+});
