@@ -685,3 +685,4 @@ costs with the renderer. They never read a session or contact a provider.
 | Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | Blood | context_view · [contextUsageView](../src/renderer/lib/context-usage.ts) | 665 | 52.04 | cap percent at 99 |
+| Blood | context_tone · [contextTone](../src/renderer/lib/context-usage.ts) | 145 | 30.28 | warn at 84% of compaction threshold |
