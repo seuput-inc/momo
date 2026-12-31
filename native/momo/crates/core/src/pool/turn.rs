@@ -9,6 +9,12 @@ use super::state::{Ctx, Entry};
 use crate::server::Fault;
 use crate::usage::rotation::{self, Request, RotationPhase, TriedRoute};
 
+#[cfg(test)]
+tokio::task_local! {
+    /// Hold a completed account lookup before it can reserve the switch.
+    pub(super) static ROTATION_GATE: std::sync::Arc<tokio::sync::Notify>;
+}
+
 /// Native boot has no SidecarPool to supply IPC_EVENTS and FRAME_TABLES.
 /// Extension requests still go through the pool's ownership and answer routing.
 pub(super) fn desktop_options(profile: &std::path::Path) -> Value {
@@ -389,6 +395,10 @@ impl TurnTicket {
         })
         .await
         .map_err(Fault::internal)??;
+        #[cfg(test)]
+        if let Ok(gate) = ROTATION_GATE.try_with(Clone::clone) {
+            gate.notified().await;
+        }
         if !ctx.with(|pool| {
             pool.entry(&self.tab).is_some_and(|e| {
                 self.owns(e)
