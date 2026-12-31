@@ -1,0 +1,25 @@
+namespace pilots.others_last
+
+@derive(std.Json)
+struct Entry { actor: str, id: u64 }
+
+fn newest(entries: Vec<Entry>) -> u64 {
+    let last: u64 = 0
+    for entry in entries {
+        if entry.actor != "owner" && entry.id > last { last = entry.id }
+    }
+    last
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Vec<Entry>, u64>(newest)?
+}
+
+test "ignore newer owner comments and older trailing entries" {
+    assert newest([Entry { actor: "bot", id: 3 }, Entry { actor: "owner", id: 4 }, Entry { actor: "bot", id: 1 }]) == 3
+}
+
+test "no visible bot activity" {
+    assert newest([]) == 0
+    assert newest([Entry { actor: "owner", id: 2 }]) == 0
+}

@@ -840,3 +840,4 @@ item IDs and worker links. No sessions are opened or changed.
 | Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | Blood | item_event · [isCommentEvent and isReopen](../src/renderer/components/bots/items/item-model.ts) | 1,200 | 32.22 | invert destination status check |
+| Blood | others_last · [othersLast](../src/shared/item-activity.ts) | 1,111 | 53.42 | reverse ID comparison |
