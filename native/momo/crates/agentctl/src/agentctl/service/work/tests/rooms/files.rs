@@ -336,6 +336,10 @@ async fn a_paired_groups_files_reach_the_bot_only_as_that_devices_uploads() {
     let root = Scratch::new();
     let team = Team::new(&root, &["Ada"]).await;
     let home = team.home("Ada").await;
+    team.control.bots().change(&team.ids["Ada"], |bot| {
+        bot.all_paired = None;
+        bot.reach.clear();
+    });
     let part = |index: u64, last: bool, data: &str| {
         json!({
             "action": "roomFile", "id": team.ids["Ada"], "name": "shot.png", "upload": "upload-1",
@@ -353,6 +357,8 @@ async fn a_paired_groups_files_reach_the_bot_only_as_that_devices_uploads() {
         })
     };
     team.far(ask("far-1", &path)).await;
+    team.change_chat(&home, |chat| chat.busy = true);
+    assert_eq!(team.far_state("far-1").await["over"], false);
     let told = team.mailed(&tab_id(&home));
     assert!(told[0].contains("1 pictures."), "{told:?}");
     // More than a post carries.

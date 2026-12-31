@@ -1196,7 +1196,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Paired device names/ids whose agents may message this bot. [] allows local only."
+            "description": "Device names/ids for files, Home and groups. All peers can message."
           },
           "session": {
             "type": "string",

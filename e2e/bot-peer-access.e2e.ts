@@ -2,20 +2,12 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { startBotHome } from "./bot-tab";
 import { controlToolCaller, exitApp, pressShortcutUntilVisible, readRecords } from "./harness";
 import { connectHost, launchRemote, makeRemoteProfile, type RemoteInstance } from "./remote-harness";
 
-async function review(page: Page) {
-	const settings = page.locator("[data-settings-page]");
-	if (!(await settings.isVisible())) await pressShortcutUntilVisible(page, "ControlOrMeta+Comma", settings);
-	await settings.locator('[data-settings-section="bots"]').click();
-	await settings.getByRole("button", { name: "Set up paired access for existing bots" }).click();
-	return page.getByRole("dialog", { name: "Set up paired access for existing bots" });
-}
-
-test("the first refused paired bot message asks the owner once; only an allowed bot receives a retry", async () => {
+test("paired bots can message existing and new bots until the peer is blocked", async () => {
 	test.setTimeout(300_000);
 	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-bot-peer-access-")));
 	let owner: RemoteInstance | undefined;
@@ -30,7 +22,7 @@ test("the first refused paired bot message asks the owner once; only an allowed 
 		});
 		const fixture = [
 			{ id: "bot-ada", name: "Ada", reach: [] },
-			{ id: "bot-bess", name: "Bess", reach: [] },
+			{ id: "bot-bess", name: "Bess", reach: [], legacyPeerRequest: "Notebook" },
 			{ id: "bot-blocked", name: "Closed", reach: [], allPaired: false },
 			{ id: "bot-list", name: "List", reach: ["another-peer"] },
 		].map(bot => ({ ...bot, folder: path.join(root, bot.id) }));
@@ -43,19 +35,16 @@ test("the first refused paired bot message asks the owner once; only an allowed 
 			JSON.stringify([{ id: "sender", name: "Courier", folder: senderFolder, allPaired: true }]),
 		);
 		owner = await launchRemote(a);
-		const before = await review(owner.page);
-		await expect(before.getByRole("checkbox")).toHaveCount(2);
-		await before.getByRole("checkbox", { name: "Ada · bot-ada" }).check();
-		await before.getByRole("button", { name: "Cancel" }).click();
 		await owner.page.evaluate(() => window.omp.bots.command({ action: "update", id: "bot-list", name: "Renamed" }));
 		await exitApp(owner.app);
 		owner = await launchRemote(a);
 		const local = owner.page;
-		const afterRestart = await review(local);
-		await expect(afterRestart.getByRole("checkbox")).toHaveCount(2);
-		await expect(afterRestart.getByRole("checkbox", { name: "Ada · bot-ada" })).not.toBeChecked();
-		await expect(afterRestart.getByRole("checkbox", { name: "Bess · bot-bess" })).not.toBeChecked();
-		await afterRestart.getByRole("button", { name: "Cancel" }).click();
+		const settings = local.locator("[data-settings-page]");
+		await pressShortcutUntilVisible(local, "ControlOrMeta+Comma", settings);
+		await settings.locator('[data-settings-section="bots"]').click();
+		await expect(settings.locator("[data-settings-bot]")).toHaveCount(fixture.length);
+		await expect(settings.getByRole("button", { name: "Set up paired access for existing bots" })).toHaveCount(0);
+		await expect(local.locator("[data-legacy-peer-request]")).toHaveCount(0);
 		await local.getByRole("button", { name: "Back to session" }).click();
 		const freshFolder = path.join(root, "new");
 		const made = await local.evaluate(
@@ -63,7 +52,7 @@ test("the first refused paired bot message asks the owner once; only an allowed 
 			freshFolder,
 		);
 		const homes = new Map<string, string>();
-		for (const name of ["Ada", "New"]) {
+		for (const name of ["Ada", "Bess", "Closed", "Renamed", "New"]) {
 			const receiver = made.bots.find(bot => bot.name === name);
 			if (!receiver) throw new Error(`No bot named ${name}`);
 			const tabId = await startBotHome(local, receiver.id, "Start the bot home chat");
@@ -110,34 +99,8 @@ test("the first refused paired bot message asks the owner once; only an allowed 
 				)
 				.toBe(1);
 		};
-		const denied = async (bot: string) => {
-			const result = await send(bot, `must not deliver to ${bot}`);
-			expect(result.isError, result.text).toBe(true);
-			return result.text;
-		};
-		const notices = local.locator("[data-legacy-peer-request]");
-		await delivered("New");
-		for (const bot of ["Closed", "Renamed"]) expect(await denied(bot)).toContain("does not take messages");
-		await expect(notices).toHaveCount(0);
-
-		expect(await denied("Ada")).toMatch(/owner can allow/i);
-		const ada = local.locator('[data-legacy-peer-request="bot-ada"]');
-		await expect(ada).toContainText("Ada");
-		await expect(ada).toContainText("Notebook");
-		expect(await denied("Ada")).not.toMatch(/owner can allow/i);
-		await expect(notices).toHaveCount(1);
-		await expect(client.locator("[data-legacy-peer-request]")).toHaveCount(0);
-		await ada.getByRole("button", { name: "Allow paired computers", exact: true }).click();
-		await expect(ada).toHaveCount(0);
-		await delivered("Ada");
-		expect(await fs.readFile(homes.get("Ada") ?? "", "utf8")).not.toContain("must not deliver to Ada");
-
-		expect(await denied("Bess")).toMatch(/owner can allow/i);
-		const bess = local.locator('[data-legacy-peer-request="bot-bess"]');
-		await bess.getByRole("button", { name: "Only me", exact: true }).click();
-		await expect(bess).toHaveCount(0);
-		expect(await denied("Bess")).toContain("does not take messages");
-		await expect(notices).toHaveCount(0);
+		for (const name of homes.keys()) await delivered(name);
+		for (const page of [local, client]) await expect(page.locator("[data-legacy-peer-request]")).toHaveCount(0);
 
 		const id = (await local.evaluate(() => window.omp.remote.getState())).host.peers[0].deviceId;
 		await local.evaluate(id => window.omp.remote.blockPeer(id), id);

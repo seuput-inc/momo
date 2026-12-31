@@ -106,7 +106,7 @@ globs:
 
 ### Bots of a paired host
 - A host's bots and items cross every link with no setting (`host.bots.list`, the `host.bots.changed` event; a change goes back as `host.bots.command`), served and kept by the cores (control-tools › Bots, items and rooms › On every paired computer). The native link only carries them (the core's link client checks the shape of a `host.bots.changed` change, `devices/notices.rs`): it reads a host's copy as its link comes up, passes each change to the core and reads again when one does not apply, tells the link going down (the copy stays, `bots-remote.json`) and forgets a removed host. No device permission beyond pairing: a paired computer is its owner's; an item answer counts against the device's per-device model limit. An older host answers `unsupported` and lists no bots; an older device drops the event.
-- A bot's `reach` permits messages to the bot, not item assignments. Neither an item in the shared board snapshot nor access to its chat grants a remote worker a claim. A managed open refuses a peer without item-fencing support; it does not fall back to an ordinary remote open.
+- All authenticated paired devices may message bots regardless of `reach` (#1408). Neither pairing nor a bot's extra device permissions authorize item assignments. Neither an item in the shared board snapshot nor access to its chat grants a remote worker a claim. A managed open refuses a peer without item-fencing support; it does not fall back to an ordinary remote open.
 
 ### Managed workers on another computer
 

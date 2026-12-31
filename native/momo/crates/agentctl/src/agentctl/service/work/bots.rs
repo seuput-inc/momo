@@ -1967,7 +1967,7 @@ impl AgentControl {
                     }
                 })?;
                 Ok(format!(
-                    "The bot {}: model {}, auto-approve {}, stale after {}, reach {}.",
+                    "The bot {}: model {}, auto-approve {}, stale after {}, additional device access {}.",
                     changed.name,
                     changed.model.as_deref().unwrap_or("omp's default"),
                     if changed.auto_approve { "on" } else { "off" },
@@ -2289,42 +2289,20 @@ impl AgentControl {
         ))
     }
 
-    /// A paired device's `bot:<name>@<this computer>`: the bot's home chat file, refused unless `device` may reach it.
+    /// A paired device's `bot:<name>@<this computer>`: the bot's home chat on its authenticated link.
     pub fn bot_home(
         &self,
         name: &str,
         device: &str,
-        device_name: Option<&str>,
-        from_bot: bool,
+        _device_name: Option<&str>,
+        _from_bot: bool,
     ) -> R<Value> {
         if device.is_empty() {
             return fail("A paired computer must identify itself.");
         }
-        let label = device_name
-            .filter(|name| !name.is_empty())
-            .unwrap_or(device);
-        let mut bots = self.bots();
-        let Some((bot, first)) = bots
-            .message_target(name, from_bot.then_some(label))
-            .map_err(super::super::fail::Fail::other)?
-        else {
-            return fail(format!(
-                "No bot \"{name}\". momo_bot {{\"action\":\"list\"}} lists them."
-            ));
-        };
-        if first {
-            let reason = format!(
-                "The bot {} has no saved choice for messages from paired computers. Its owner can allow them on the bot's computer.",
-                bot.name
-            );
-            drop(bots);
-            self.bots_changed();
-            return fail(reason);
-        }
-        let bot = bot.clone();
-        let profile = bots.profile().map(Path::to_owned);
-        drop(bots);
-        let home = Self::message_home(&bot, Some(device), Some(label))?;
+        let bot = self.bot_named(name)?;
+        let home = Self::message_home(&bot)?;
+        let profile = self.bots().profile().map(Path::to_owned);
         let state = self.host.state();
         // The Home may predate homeHandle. Only recover a handle for this
         // registered conversation, never another chat in the same folder.
@@ -2379,39 +2357,38 @@ impl AgentControl {
         Ok(answer)
     }
 
-    /// Refuses for a bot that takes nothing from `device`, or is paused.
-    pub(in crate::agentctl::service) fn takes_messages(
-        bot: &BotRecord,
-        device: Option<&str>,
-        device_name: Option<&str>,
-    ) -> R<()> {
-        if let Some(device) = device
-            && !takes_from(bot, device)
-        {
-            return fail(format!(
-                "This bot does not take messages from {}",
-                device_name.unwrap_or(device)
-            ));
-        }
+    /// The paired transport authenticates senders. A paused bot still takes no new messages.
+    pub(super) fn takes_messages(bot: &BotRecord) -> R<()> {
         if bot.paused {
             return fail(format!("The bot {} is paused", bot.name));
         }
         Ok(())
     }
 
-    pub(super) fn message_home<'a>(
-        bot: &'a BotRecord,
-        device: Option<&str>,
+    /// Membership and hosted Home operations still require the bot's extra device grant.
+    pub(in crate::agentctl::service) fn check_peer_access(
+        bot: &BotRecord,
+        device: &str,
         device_name: Option<&str>,
-    ) -> R<&'a str> {
-        Self::takes_messages(bot, device, device_name)?;
+    ) -> R<()> {
+        if !takes_from(bot, device) {
+            return fail(format!(
+                "This bot does not allow this operation from {}",
+                device_name.unwrap_or(device)
+            ));
+        }
+        Self::takes_messages(bot)
+    }
+
+    pub(super) fn message_home(bot: &BotRecord) -> R<&str> {
+        Self::takes_messages(bot)?;
         match bot.home.as_deref() {
             Some(home) => Ok(home),
             None => fail(format!("The bot {} has no home chat yet.", bot.name)),
         }
     }
 
-    /// A peer must pass the same reach and visibility checks before any wake or account change.
+    /// A peer must pass the same pause and visibility checks before any wake or account change.
     /// Repair on the owning host. The caller then joins the verified replacement through tab.open.
     pub async fn message_bot_home(
         &self,
@@ -2509,8 +2486,7 @@ impl AgentControl {
     }
 
     /// `bot:<name>` (this computer's bot, else the one paired computer whose bot has that name, as a reply to a bot
-    /// that wrote from there names it) or `bot:<name>@<device>` (a paired computer's, which refuses unless this
-    /// computer is in that bot's reach): the tab of the bot's home chat, a message to which is the ask.
+    /// that wrote from there names it) or `bot:<name>@<device>` (a paired computer's): the tab of the bot's home chat, a message to which is the ask.
     pub async fn bot_target(
         &self,
         caller: &ControlTab,
@@ -2863,6 +2839,9 @@ impl AgentControl {
         device_name: &str,
         create_key: Option<&str>,
     ) -> R<Value> {
+        if device.is_empty() {
+            return fail("A paired computer must identify itself.");
+        }
         let action = request
             .get("action")
             .and_then(Value::as_str)
@@ -2879,7 +2858,7 @@ impl AgentControl {
                 let Some((_, mut post)) = notice(BOTS_ROOM_EVENT, &request) else {
                     return fail("Invalid group post.");
                 };
-                if device.is_empty() || post.get("mailId").is_some() || post.get("said").is_none() {
+                if post.get("mailId").is_some() || post.get("said").is_none() {
                     return fail("Expected a member post outside a question.");
                 }
                 post["device"] = json!(device);
@@ -2887,7 +2866,7 @@ impl AgentControl {
                 return Ok(json!({"room":post["room"]}));
             }
             "roomAsk" => return self.room_ask_here(&request, device, device_name).await,
-            "roomFile" => return self.room_file_here(&request, device, device_name).await,
+            "roomFile" => return self.room_file_here(&request, device).await,
             "roomAskState" => return self.room_ask_state(&request, device).await,
             "roomAskStop" => return self.room_ask_stop(&request, device).await,
             BOT_MODEL => return self.group_model_here(&request).await,
@@ -2895,7 +2874,7 @@ impl AgentControl {
                 return self.bot_across(&action, &request).await;
             }
             action if is_room_action(action) => {
-                return self.room_from(request, device, device_name).await;
+                return self.room_from(request, device).await;
             }
             _ => {}
         }

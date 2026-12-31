@@ -380,7 +380,10 @@ async fn a_paired_groups_question_that_begins_anew_arrives_and_is_charged_once()
     let make = json!({"action":"create","name":"Rex"});
     host.bots_command(make).await.unwrap();
     let rex = host.bots().all()[0].id.clone();
-    host.bots().change(&rex, |bot| bot.all_paired = Some(true));
+    host.bots().change(&rex, |bot| {
+        bot.all_paired = Some(false);
+        bot.reach = vec!["other".into()];
+    });
     // The paired computer: its core asks over the link.
     let device = core(PORT - 1, device_dir.path());
     static LINK: tokio::sync::Mutex<Option<Loopback>> = tokio::sync::Mutex::const_new(None);
@@ -511,6 +514,36 @@ async fn a_paired_computers_changes_to_a_group_here_are_charged_by_whom_they_ask
     let make = json!({"action":"create","name":"Rex"});
     host.bots_command(make).await.unwrap();
     let rex = host.bots().all()[0].id.clone();
+    host.bots().change(&rex, |bot| {
+        bot.home = Some("/s/rex.jsonl".into());
+        bot.all_paired = Some(false);
+        bot.reach.clear();
+    });
+    // A device field in a payload cannot substitute for the registered connection.
+    let home = json!({"name":"Rex","fromBot":true,"device":wire.peer});
+    for (method, payload) in [
+        ("host.bots.home", home.clone()),
+        (
+            "host.bots.command",
+            json!({"request":{"action":"roomPost","device":wire.peer,"text":"Go"}}),
+        ),
+    ] {
+        let unknown = super::request(
+            events.clone(),
+            "unpaired".into(),
+            method.into(),
+            payload,
+            devices::routes::WireRequest {
+                link: 0,
+                key: "unknown".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(unknown.code, "cancelled");
+    }
+    let paired = wire.request("host.bots.home", home).await;
+    assert_eq!(paired["result"]["path"], "/s/rex.jsonl", "{paired}");
     let mut ask = async |request: Value| {
         wire.request("host.bots.command", json!({ "request": request }))
             .await
@@ -519,11 +552,6 @@ async fn a_paired_computers_changes_to_a_group_here_are_charged_by_whom_they_ask
     let room = made["result"]["room"].as_str().expect("a room").to_owned();
     let post = |id: &str| json!({"action":"roomPost","id":room,"text":"Go","messageId":id});
     let kept = || host.rooms().find(&room).unwrap().messages.len();
-    host.bots().change(&rex, |bot| bot.all_paired = Some(false));
-    let refused = ask(post("m0")).await;
-    assert_eq!(refused["error"]["code"], "room_bot_reach", "{refused}");
-    assert_eq!(kept(), 0);
-    host.bots().change(&rex, |bot| bot.all_paired = Some(true));
     // What a post cannot hold is refused before it is charged: the day's one request is still there for the next.
     let with = |key: &str, value: Value| {
         let mut request = post("m0");
@@ -593,7 +621,7 @@ async fn a_paired_computers_changes_to_a_group_here_are_charged_by_whom_they_ask
     host.bots_remote(&json!({"device":wire.peer,"online":false,
         "change":{"version":"1","state":{"bots":[],"items":[]}}}));
     let question = json!({"action":"roomAsk","id":rex,"room":"other","mailId":"pending",
-        "chat":null,"whole":true,"text":"inspect","files":[null],
+        "chat":null,"whole":true,"text":"inspect","files":[null],"fromOwner":true,
         "groupFolders":{"author":"owner","receipts":["receipt"]}});
     let mut send = async |request: Value| {
         wire.request("host.bots.command", json!({"request":request}))
@@ -623,22 +651,22 @@ async fn a_paired_computers_changes_to_a_group_here_are_charged_by_whom_they_ask
     assert_eq!(send(next).await["error"]["code"], "remote_limit_reached");
     let again = send(question.clone()).await;
     assert_eq!(again["error"]["code"], "room_wait_for_roster", "{again}");
-    host.bots().change(&rex, |bot| bot.all_paired = Some(false));
+    host.bots().change(&rex, |bot| bot.paused = true);
     let denied = send(question.clone()).await;
     assert_eq!(denied["error"]["code"], "tool_error", "{denied}");
     assert!(
         denied["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("does not take messages")
+            .contains("paused")
     );
     assert_eq!(send(question).await["error"]["code"], "quota_duplicate");
 }
 
 /// The files a bot names in a group (`~bots::<id>`) are read on its own computer, by a page there and by a paired
-/// computer it takes messages from, whatever tabs either shows. Nothing is listed or changed through that name.
+/// computer with access to its files, whatever tabs either shows. Nothing is listed or changed through that name.
 #[tokio::test]
-async fn the_files_a_bot_names_are_read_on_its_computer_by_whom_it_takes_messages_from() {
+async fn reading_files_named_by_a_bot_still_requires_device_access() {
     use crate::agentctl::service::a2ui::snapshot_images;
     use crate::agentctl::service::desktop::PORT;
     use crate::fs::workspace::{FILE_PREVIEW, READ_IMAGE};
@@ -650,7 +678,7 @@ async fn the_files_a_bot_names_are_read_on_its_computer_by_whom_it_takes_message
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "hub::desktop::bots::tests::the_files_a_bot_names_are_read_on_its_computer_by_whom_it_takes_messages_from",
+                "hub::desktop::bots::tests::reading_files_named_by_a_bot_still_requires_device_access",
             ])
             .env(CHILD, "1")
             .env("MOMO_TEST_MOMO_HOME", dir.path())

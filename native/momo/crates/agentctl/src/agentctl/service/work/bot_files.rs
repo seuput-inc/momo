@@ -27,7 +27,7 @@ const SOURCES_MAX: usize = 20;
 
 impl AgentControl {
     /// The folder of the bot with the id `id` on this computer, which the files it names are read from. For the paired
-    /// computer `device` only while the bot takes messages from it.
+    /// computer `device` only while the bot grants file access to it.
     pub fn bot_folder(&self, id: &str, device: Option<&str>) -> Option<String> {
         let bots = self.bots();
         // `find` also takes a name; whoever asks has the id.

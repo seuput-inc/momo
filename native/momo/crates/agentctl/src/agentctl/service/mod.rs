@@ -2719,7 +2719,7 @@ async fn call_method(call: Call) -> Result<Reply, Fault> {
                 reply(control.items_query(request).await)
             }
         }
-        // A paired device asks for a bot's home chat by name (`host.bots.home`): refused unless that device may reach it.
+        // A paired device asks for a bot's home chat by name (`host.bots.home`).
         "botHome" => reply(
             control
                 .message_bot_home(
