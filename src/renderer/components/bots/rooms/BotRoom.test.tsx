@@ -2194,7 +2194,8 @@ const surface = (components: unknown[], surfaceId = "report") => ({
 });
 
 describe("a bot's inline cards", () => {
-	const order = () => $$(".omp-room-text p, [data-a2ui-surface]").map(node => node.textContent);
+	const order = () =>
+		$$(".omp-room-text p:not([data-a2ui-surface] p), [data-a2ui-surface]").map(node => node.textContent);
 	const label = (text: string) => ({ id: "root", component: "Text", text });
 	const first = surface([label("First")], "one");
 	const second = surface([label("Second")], "two");
@@ -2285,11 +2286,12 @@ describe("a bot's inline cards", () => {
 		};
 		const messages = [structuredClone(report), next];
 		await draw(<BotRoom room={{ ...made, messages, lastSeq: 2 }} />);
-		expect($$('[data-a2ui-surface="report"]')).toHaveLength(2);
+		expect($$('[data-a2ui-surface="report"]')).toHaveLength(1);
 		expect($('[data-bot-room-post="1"] tbody td')?.textContent).toBe("Ada");
 		expect($('[data-bot-room-post="2"] [data-folded]')).not.toBeNull();
-		expect($('[data-bot-room-post="2"] [data-a2ui-surface]')?.textContent).toContain("Ready");
 		expect($("[data-bot-room-aside] [data-a2ui-surface]")).toBeNull();
+		await click($("[data-bot-room-fold]"));
+		expect($("[data-bot-room-aside] [data-a2ui-surface]")?.textContent).toContain("Ready");
 
 		// A final receipt can append data to the same post while the next member's surface has the same id.
 		const updated = {
@@ -2303,6 +2305,25 @@ describe("a bot's inline cards", () => {
 		expect($$("tbody td").map(cell => cell.textContent)).toEqual(["Mina"]);
 		expect($$('[data-a2ui-surface="report"]')).toHaveLength(2);
 		expect($('[data-bot-room-post="2"] [data-a2ui-surface]')?.textContent).toContain("Ready");
+	});
+
+	it("uses one toggle per hand-off, even for cards alone, and preserves inline order on updates", async () => {
+		const turns = [turn("rex", "replied")];
+		const note = { ...post(1, "ada", "ABC", turns), uiMessages: [first, second], uiOffsets: [1, 2] };
+		const other = { ...post(2, "ada", "", turns), uiMessages: [first] };
+		const show = (message: RoomMessage) => draw(<BotRoom room={room({ messages: [message, other] })} />);
+		await show(note);
+		expect($$("[data-bot-room-fold]")).toHaveLength(2);
+		expect($('[data-bot-room-post="2"] [data-folded]')?.textContent).toBe("Shared a card");
+		expect($$("[data-a2ui-surface]")).toHaveLength(0);
+		await click($("[data-bot-room-fold]"));
+		expect(order().slice(0, 5)).toEqual(["A", "First", "B", "Second", "C"]);
+		await show({ ...note, text: "ABCD", uiOffsets: [1, 3] });
+		expect(order().slice(0, 5)).toEqual(["A", "First", "BC", "Second", "D"]);
+		await click($("[data-bot-room-fold]"));
+		expect($$("[data-a2ui-surface]")).toHaveLength(0);
+		await click($('[data-bot-room-post="2"] [data-bot-room-fold]'));
+		expect($$("[data-a2ui-surface]").map(card => card.textContent)).toEqual(["First"]);
 	});
 
 	it("shows a saved button as unavailable and never answers a session from the transcript", async () => {
@@ -2386,6 +2407,90 @@ describe("the files a bot writes of", () => {
 	const pictures = (seq: number) =>
 		$$(`[data-bot-room-post="${seq}"] img[src="${SHOT}"]`).map(image => image.getAttribute("alt"));
 
+	it("keeps pictures on both a plain ask and a single decision with matching words in the room", async () => {
+		const made = mixed([], { device: "group-host" });
+		const text = "Keep this?";
+		const options = ["Yes", "No"];
+		const own = { name: "first.png", url: `momo-image:${"a".repeat(64)}` };
+		const other = { name: "second.png", url: `momo-image:${"b".repeat(64)}` };
+		const question = {
+			id: 17,
+			text,
+			options,
+			images: [own],
+			decisions: [{ question: text, options, images: [other] }],
+		};
+		const row = { ...item(1, "win", "needs_you"), device: "peer-win", question };
+		useBotsStore.setState({ state: { ...answer, items: [row] } });
+		await draw(<BotRoom room={made} />);
+		await click($("[data-bot-questions-bar]"));
+		await act(() => vi.dynamicImportSettled());
+		await settle();
+		expect($$("[data-bot-question-card] img").map(node => node.getAttribute("alt"))).toEqual([
+			"first.png",
+			"second.png",
+		]);
+		expect($("[data-answer-step]")?.textContent).not.toContain(text);
+		expect(readBy()).toEqual({ [own.url]: "~bots:peer-win:win", [other.url]: "~bots:peer-win:win" });
+	});
+
+	it("defers hand-off pictures and reads uploaded image components from the room only", async () => {
+		const uiMessages = [
+			surface([{ id: "root", component: "Image", url: "r1/u1/shot.png" }], "shot"),
+			surface([{ id: "root", component: "Gallery", images: [{ url: "r1/u1/tile.png" }] }], "album"),
+			surface([{ id: "root", component: "ImageCompare", before: "r1/u1/old.png", after: "r1/u1/new.png" }], "pair"),
+			surface([{ id: "root", component: "File", path: "C:/cards/deck.pdf" }], "file"),
+		];
+		const note = {
+			...post(1, "win", "@Ada review ![note](notes.png)", [turn("ada", "replied")]),
+			uiMessages,
+			uiInRoom: true as const,
+		};
+		const made = mixed([note], { device: "room-host" });
+		await draw(<BotRoom room={made} />);
+		await settle();
+		expect(reads).toEqual([]);
+		expect($$("[data-bot-room-fold]")).toHaveLength(1);
+		await click($("[data-bot-room-fold]"));
+		await act(() => vi.dynamicImportSettled());
+		await settle();
+		expect($$("[data-a2ui-surface]")).toHaveLength(4);
+		expect(readBy()).toEqual({
+			"r1/u1/shot.png": "~rooms:room-host",
+			"r1/u1/tile.png": "~rooms:room-host",
+			"r1/u1/old.png": "~rooms:room-host",
+			"r1/u1/new.png": "~rooms:room-host",
+			"notes.png": "~bots:peer-win:win",
+			"C:/cards/deck.pdf": "~bots:peer-win:win",
+		});
+		await click($("[data-bot-room-fold]"));
+		expect($("[data-a2ui-surface]")).toBeNull();
+		expect(pictures(1)).toEqual([]);
+	});
+
+	it("labels both directions of explicit external messages and never resolves their references on a member's host", async () => {
+		const notes = (["incoming", "outgoing"] as const).map((direction, index) => ({
+			...post(index + 1, "win", "@Ada forwarded\nsee ![copy](notes.png)\nlast line"),
+			relay: { direction, peer: "Guest" },
+		}));
+		const group = mixed(notes);
+		await draw(<BotRoom room={group} />);
+		await settle();
+		expect($$("[data-bot-room-relay]").map(label => label.textContent)).toEqual([
+			"External · From Guest",
+			"External · To Guest",
+		]);
+		expect(roomPreview(group, [win], translate)).toContain("Win · External · To Guest");
+		expect(roomPreview({ ...group, messages: notes.slice(0, 1) }, [win], translate)).toContain(
+			"Win · External · From Guest",
+		);
+		expect($("[data-bot-room-to], [data-room-mention]")).toBeNull();
+		expect($$("[data-bot-room-fold]")).toHaveLength(2);
+		await click($("[data-bot-room-fold]"));
+		await settle();
+		expect(reads).toEqual([]);
+	});
+
 	it("are read on the computer each bot is on, though the group holds bots of two", async () => {
 		const made = mixed([
 			post(1, "win", "![slash](C:/Users/admin/AppData/Local/Temp/shots/shot.png)"),
@@ -2395,6 +2500,10 @@ describe("the files a bot writes of", () => {
 			post(4, "win", "@Ada ![asked](C:/Users/admin/asked.png)", [turn("ada", "replied")]),
 		]);
 		await draw(<BotRoom room={made} />);
+		await settle();
+		expect(pictures(4)).toEqual([]);
+		expect(readBy()["C:/Users/admin/asked.png"]).toBeUndefined();
+		await click($('[data-bot-room-post="4"] [data-bot-room-fold]'));
 		await settle();
 		expect(reads.toSorted()).toEqual(
 			[

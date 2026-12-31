@@ -3,12 +3,14 @@ import { type ItemsV2Request, parseItemsV2Reply } from "../../shared/items-v2";
 import { cachedItemsReply } from "./cached-items";
 
 const at = "2026-01-02T00:00:00Z";
+const images = [{ name: "sample.png", url: `momo-image:${"a".repeat(64)}` }];
 const question = {
 	text: "Which?",
 	options: ["a", "b"],
 	id: 4,
 	recommended: 1,
-	decisions: [{ question: "One", options: ["a"], recommended: 0, multi: true }],
+	images,
+	decisions: [{ question: "One", options: ["a"], recommended: 0, multi: true, images }],
 };
 const row = {
 	usageTotal: 42,
@@ -139,6 +141,8 @@ const room = {
 			attachments: [{ name: "a", path: "/a", mimeType: "text/plain", size: 1 }],
 			uiMessages: [{ version: "1.0", deleteSurface: { surfaceId: "summary" } }],
 			uiOffsets: [1],
+			uiInRoom: true,
+			relay: { direction: "incoming", peer: "Guest" },
 		},
 	],
 };

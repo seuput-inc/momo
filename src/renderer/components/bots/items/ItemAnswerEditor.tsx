@@ -60,10 +60,8 @@ export function AnswerStep({
 	const several = decisions.length > 1;
 	const decision = decisions[step];
 	const showPrompt = !!decision?.question && (several || decision.question !== question.text);
-	const shown = useMemo(
-		() => shownQuestion(question, step, showPrompt ? decision : undefined),
-		[question, step, showPrompt, decision],
-	);
+	// Suppress repeated words only. Even a single decision can carry pictures of its own.
+	const shown = useMemo(() => shownQuestion(question, step, question.decisions?.[step]), [question, step]);
 
 	// A new step starts at its top with its first control focused; the strip's arrow keys keep the focus they have.
 	useLayoutEffect(() => {

@@ -1,11 +1,12 @@
 /** A group's faces, who of it answers, what all of it has at hand and its one-line preview: what the sidebar's group rows and the group's tab draw, kept apart from the room's view. */
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { Bot, Room } from "../../../../shared/bots";
+import type { Bot, Room, RoomMessage } from "../../../../shared/bots";
 import type { ListedBotsState } from "../../../../shared/items-v2";
 import { findSessionTab } from "../../../../shared/session-path-match";
 import type { SessionSummary } from "../../../../shared/session-summary";
 import { cx } from "../../../lib/format";
+import type { useT } from "../../../lib/i18n";
 import { holdsBot, type RoomRef, roomBots } from "../../../lib/rooms";
 import { listedBotItems, useBotsStore } from "../../../stores/bots";
 import { tabSummary, type useHostedSessionsStore } from "../../../stores/hosted-sessions";
@@ -151,14 +152,19 @@ export function roomWorking(state: ListedBotsState, room: Room | undefined, work
 	);
 }
 
+export function relayLabel(relay: NonNullable<RoomMessage["relay"]>, t: ReturnType<typeof useT>) {
+	return t(`bots.groups.relay.${relay.direction}`, { name: relay.peer });
+}
+
 /** A group row's second line: its newest post, who wrote it (Orca's `BotGroupLatestSchema`), or that it has none. */
-export function roomPreview(room: Room, bots: readonly Bot[], t: (key: string) => string): string {
+export function roomPreview(room: Room, bots: readonly Bot[], t: ReturnType<typeof useT>): string {
 	const latest = room.messages.at(-1);
 	if (!latest) return t("bots.groups.noPosts");
 	const who =
 		latest.author === "owner"
 			? t("bots.items.activity.you")
 			: (bots.find(bot => bot.id === latest.author && holdsBot(room, bot))?.name ?? latest.name);
+	const heading = latest.relay ? `${who} · ${relayLabel(latest.relay, t)}` : who;
 	const preview = latest.text || (latest.uiMessages?.length ? t("bots.groups.sharedCard") : "");
-	return `${who}: ${preview.replace(/\s+/g, " ").slice(0, 120)}`;
+	return `${heading}: ${preview.replace(/\s+/g, " ").slice(0, 120)}`;
 }

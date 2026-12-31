@@ -359,6 +359,8 @@ export const botItemsEn: Record<string, string> = {
 	"bots.groups.mention": "Mention a member",
 	"bots.groups.mentionOne": "Mention {name}",
 	"bots.groups.to": "to",
+	"bots.groups.relay.incoming": "External · From {name}",
+	"bots.groups.relay.outgoing": "External · To {name}",
 	"bots.groups.more": "Show more",
 	"bots.groups.less": "Show less",
 	"bots.groups.model": "Model for every bot in {name}",

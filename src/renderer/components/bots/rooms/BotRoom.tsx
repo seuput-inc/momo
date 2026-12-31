@@ -9,14 +9,14 @@
  *   (thinking, a tool by name, writing) and the text as it writes it (`room-live.ts`), each with a Stop of its own. A
  *   turn that ended without a post says why under the post that asked it.
  * - What a bot writes to other bots says to whom (`Ada → Rex` with Rex's face, `room-recipients.ts`, `RoomTo.tsx`),
- *   under a rule: one line while it writes, then folded when it is long (`RoomFold`). Work among bots stays apart from
- *   what the owner is told, which is always whole, also a member's answer to the owner that its leader gets too. The `@names` in any post are chips (`room-marks.tsx`); a click on
- *   one, or on a name behind the arrow, puts it in the box.
+ *   under a rule: one line while it writes, then folded when long or carrying pictures or cards (`RoomFold`).
+ *   Replies to the owner are always whole, including a member's answer that its leader gets too. A click on
+ *   an `@name` chip (`room-marks.tsx`) or on a name behind the arrow puts it in the box.
  * - The members' item questions are answered above the box (`RoomAsks`). A blocking session prompt takes precedence,
  *   opening the chat on its host if it cannot be answered here.
  * - The box (`RoomBox`) has a bot chat's work rail and its one Send button, Stop for all of them while anyone answers.
  * - A post's files are the cards a prompt's are (`FileCard`): pictures, playing videos, turning 3D models, the rest.
- *   A bot's words and its inline cards read files on the computer that bot is on (`BotFilesScope`).
+ *   A bot's files use its own computer (`BotFilesScope`), except pictures saved on the room's computer.
  */
 import { defaultRangeExtractor, type Range, useVirtualizer } from "@tanstack/react-virtual";
 import { Square, UsersRound } from "lucide-react";
@@ -57,6 +57,7 @@ import {
 	WorkingArc,
 } from "../../common";
 import { A2uiSurface } from "../../common/A2uiSurface";
+import { DocumentMarkdown } from "../../home-repo/DocumentMarkdown";
 import { FileCard } from "../../tools/media/FileCard";
 import { BotAvatar } from "../BotAvatar";
 import { toastFailure } from "../bot-kit";
@@ -69,7 +70,7 @@ import { RoomFold, RoomWriting } from "./RoomFold";
 import { HEAD_NAME, RoomTo } from "./RoomTo";
 import { shownReplyMode } from "./reply-modes";
 import { postRoomDraft, type RoomDraftFile, removeRoomFile, setRoomMention, useRoomDrafts } from "./room-drafts";
-import { openRoomTurns, roomAnswering, useRoomAway } from "./room-faces";
+import { openRoomTurns, relayLabel, roomAnswering, useRoomAway } from "./room-faces";
 import { useLiveRoom, useWatchedRoom } from "./room-live";
 import { RoomMention, useMentionMarks } from "./room-marks";
 import { type OpenAsk, useOpened } from "./room-opened";
@@ -606,7 +607,7 @@ function RoomHistory({
 	const count = messages.length;
 	const virtual = count > 24;
 	const history = useRef<HTMLDivElement>(null);
-	const [folds] = useState(() => new Map<string, Map<number, boolean>>());
+	const [folds] = useState(() => new Map<string, boolean>());
 	// A turn update replaces its post object. Keep choices until the post leaves history.
 	useEffect(() => {
 		if (!folds.size) return;
@@ -741,6 +742,91 @@ function OwnerPost({
 /** The ends of a turn a post names. One that had nothing to add (`passed`) is not told (owner, #1041). */
 const TURN_KEY = { stopped: "stopped", failed: "failed" } as const;
 
+/** Keep the preview's text and mention chips without mounting images, figures or players. */
+function wordsOnly(marks?: MarkdownMarks): MarkdownMarks {
+	return {
+		...marks,
+		key: `room-words:${marks?.key ?? ""}`,
+		components: {
+			...marks?.components,
+			p: "p",
+			img: ({ alt }) => alt ?? null,
+			audio: () => null,
+			video: () => null,
+			pre: "pre",
+		},
+	};
+}
+
+/** One post, including every surface in its original position. Saved cards cannot answer a live form. */
+function PostBody({
+	message,
+	marks,
+	device,
+	fold,
+	remember,
+	startOpen,
+}: {
+	message: RoomMessage;
+	marks: MarkdownMarks;
+	device?: string;
+	fold: boolean;
+	remember: (open: boolean) => void;
+	startOpen: boolean;
+}) {
+	const t = useT();
+	// Relay words were addressed outside this room. Never resolve their paths on a member's computer.
+	const parts = message.relay ? [] : roomParts(message);
+	const body = message.relay ? (
+		<DocumentMarkdown content={message.text} marks={wordsOnly()} />
+	) : (
+		parts.map(({ at, text, cards }, index) => {
+			const surface = cards && (
+				<PanelErrorBoundary>
+					<A2uiSurface className="mt-1.5" inert messages={cards} />
+				</PanelErrorBoundary>
+			);
+			return (
+				<Fragment key={at}>
+					{text.trim() && (
+						<div className={index ? "omp-room-text mt-2" : "omp-room-text"}>
+							<MarkdownRenderer content={text} marks={marks} />
+						</div>
+					)}
+					{surface && message.uiInRoom ? (
+						<RoomFilesScope device={device} imagesOnly>
+							{surface}
+						</RoomFilesScope>
+					) : (
+						surface
+					)}
+				</Fragment>
+			);
+		})
+	);
+	if (!fold) return body;
+	const attached =
+		!message.relay && (parts.some(part => part.cards) || /!\[|<(?:img|audio|video)\b/i.test(message.text));
+	return (
+		<RoomFold
+			startOpen={startOpen}
+			text={message.text}
+			remember={remember}
+			preview={
+				attached ? (
+					message.text.trim() ? (
+						<DocumentMarkdown content={message.text} marks={wordsOnly(marks)} />
+					) : (
+						t("bots.groups.sharedCard")
+					)
+				) : undefined
+			}
+		>
+			{body}
+		</RoomFold>
+	);
+}
+
 /** One of up to 200 posts. A room update draws only the posts that changed. */
 const RoomPost = memo(
 	function RoomPost({
@@ -754,7 +840,7 @@ const RoomPost = memo(
 		startOpen,
 	}: {
 		roomId: string;
-		folds: Map<string, Map<number, boolean>>;
+		folds: Map<string, boolean>;
 		message: RoomMessage;
 		members: readonly Member[];
 		marks: MarkdownMarks;
@@ -770,8 +856,9 @@ const RoomPost = memo(
 		const name = (turn: RoomTurn) => members.find(member => member.id === turn.bot)?.name ?? turn.name;
 		const ended = message.turns.filter(turn => turn.state in TURN_KEY);
 		const owner = message.author === "owner";
-		const asked = askedBy(message, members);
-		const fold = amongBots(message, members, asked);
+		const relay = message.relay && relayLabel(message.relay, t);
+		const asked = message.relay ? null : askedBy(message, members);
+		const fold = !asked || amongBots(message, members, asked);
 		return (
 			<article
 				className="flex flex-col gap-1.5"
@@ -799,7 +886,16 @@ const RoomPost = memo(
 						<div className="min-w-0 flex-1">
 							<p className="flex items-baseline gap-1.5 text-sc-sm">
 								<span className={`${HEAD_NAME} truncate font-semibold`}>{bot?.name ?? message.name}</span>
-								<RoomTo to={asked} />
+								{message.relay && (
+									<span
+										className={`${HEAD_NAME} truncate text-(--sc-text-muted)`}
+										data-bot-room-relay={message.relay.direction}
+										title={relay}
+									>
+										{relay}
+									</span>
+								)}
+								{asked && <RoomTo to={asked} />}
 								<span
 									className="shrink-0 whitespace-nowrap text-sc-xs text-(--sc-text-subtle)"
 									title={formatClock(message.at)}
@@ -808,38 +904,14 @@ const RoomPost = memo(
 								</span>
 							</p>
 							<BotFilesScope bot={message.author} device={authorOn}>
-								{roomParts(message).map(({ at, text, cards }, index) => {
-									const words = text.trim() && (
-										<div className={index ? "omp-room-text mt-2" : "omp-room-text"}>
-											<MarkdownRenderer content={text} marks={marks} />
-										</div>
-									);
-									return (
-										<Fragment key={at}>
-											{words && fold ? (
-												<RoomFold
-													startOpen={folds.get(message.id)?.get(at) ?? startOpen}
-													text={text}
-													remember={open => {
-														const parts = folds.get(message.id) ?? new Map<number, boolean>();
-														parts.set(at, open);
-														folds.set(message.id, parts);
-													}}
-												>
-													{words}
-												</RoomFold>
-											) : (
-												words
-											)}
-											{/* Only the hand-off text folds. A saved post never answers a live form. */}
-											{cards && (
-												<PanelErrorBoundary>
-													<A2uiSurface className="mt-1.5" inert messages={cards} />
-												</PanelErrorBoundary>
-											)}
-										</Fragment>
-									);
-								})}
+								<PostBody
+									message={message}
+									marks={marks}
+									device={device}
+									fold={fold}
+									startOpen={folds.get(message.id) ?? startOpen}
+									remember={open => folds.set(message.id, open)}
+								/>
 							</BotFilesScope>
 						</div>
 					</div>

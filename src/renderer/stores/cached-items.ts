@@ -75,12 +75,14 @@ const texts = list(text);
 const meta: Fields = { protocol: is(2), legacy: maybeTrue };
 const cursor = orNull(shape({ at: int, number: positive }));
 const usage: Fields = { usageTotal: maybeNat };
+const images = maybe(list(shape({ name: text, url: text })));
 const question = shape({
 	text,
 	options: texts,
 	id: maybe(positive),
 	recommended: maybeNat,
-	decisions: maybe(list(shape({ question: text, options: texts, recommended: maybeNat, multi: maybeFlag }))),
+	images,
+	decisions: maybe(list(shape({ question: text, options: texts, recommended: maybeNat, multi: maybeFlag, images }))),
 });
 const startup = maybe(is(...WORKER_STARTS));
 const row: Fields = {
@@ -210,6 +212,8 @@ const room = shape({
 			text,
 			uiMessages: maybe(Array.isArray),
 			uiOffsets: maybe(list(nat)),
+			uiInRoom: maybeTrue,
+			relay: maybe(shape({ direction: is("incoming", "outgoing"), peer: text })),
 			turns: list(
 				shape({
 					bot: text,
