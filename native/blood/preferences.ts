@@ -1,4 +1,9 @@
-import { readSidebarPrefs, SIDEBAR_ENTRY_FIELDS, sidebarPatch } from "../../src/shared/sidebar-prefs";
+import {
+	readSidebarPrefs,
+	SIDEBAR_ENTRY_FIELDS,
+	sidebarPatch,
+	withoutWorkspaceLastUsed,
+} from "../../src/shared/sidebar-prefs";
 import type { Compare } from "./verify";
 
 function rows(map?: Record<string, string>) {
@@ -76,4 +81,25 @@ export function verifyPreferences(compare: Compare) {
 			).workspaceLastUsed!,
 		),
 	);
+
+	const stored = [
+		{ key: "/Repo", at: 2 },
+		{ key: "/repo", at: 1 },
+		{ key: "", at: 7 },
+		{ key: "/bad", at: 0 },
+		{ key: "/other", at: -1 },
+		{ key: "/REPO", at: 9 },
+		{ key: "/한", at: 5 },
+	];
+	const removals = Array.from({ length: stored.length + 1 }, (_, i) => stored.slice(0, i)).flatMap(current =>
+		["/repo", "/Repo", "/한", "/bad", "", "/missing"].flatMap(folder =>
+			[true, false].map(fold => ({ current, folder, fold })),
+		),
+	);
+	compare("workspace_remove", removals, q => {
+		const result = withoutWorkspaceLastUsed({ workspaceLastUsed: times(q.current) }, q.folder, (a, b) =>
+			q.fold ? a.toLowerCase() === b.toLowerCase() : a === b,
+		);
+		return { changed: result.changed, kept: recent(result.next.workspaceLastUsed) };
+	});
 }

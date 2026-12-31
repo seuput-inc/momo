@@ -971,3 +971,16 @@ for synthetic nonnumeric keys. A null result denotes an omitted patch field.
 | Blood | side_rename · [rename-project-group](../src/shared/sidebar-prefs.ts) | 192 | 37.74 | invert source match |
 | Blood | side_entry · [set-entry](../src/shared/sidebar-prefs.ts) | 652 | 36.84 | lower entry cap |
 | Blood | workspace_touch · [touch-workspace](../src/shared/sidebar-prefs.ts) | 168 | 44.65 | advance two ticks |
+| Blood | workspace_remove · [withoutWorkspaceLastUsed](../src/shared/sidebar-prefs.ts) | 96 | 33.07 | allow zero timestamps |
+
+Workspace fixtures use safe integer timestamps and compare exact paths and
+ASCII case variants. They cover tied timestamps, the 100-workspace cap and
+removing multiple spellings while ignoring invalid entries.
+
+At the start, 14 jobs were waiting for heavy checks and the internal SSD had
+8,560,020 KiB available. Rust work moves to milestone 34.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 1,236 | 162 | 126,495 |
