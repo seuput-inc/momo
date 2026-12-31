@@ -1,4 +1,11 @@
-import { answerOf, answerWords } from "../../src/renderer/components/bots/items/item-model";
+import {
+	answerOf,
+	answerWords,
+	type DecisionAnswer,
+	picksOf,
+	togglePick,
+	writtenOf,
+} from "../../src/renderer/components/bots/items/item-model";
 import type { Compare } from "./verify";
 
 type Answer = { picks: string[]; text: string };
@@ -11,4 +18,14 @@ export function verifyAnswers(compare: Compare) {
 	for (const picks of [[], [""], ["A"], ["B, C"], ["가", "A"], ["A", "A"], [" ", "", "🚀"]])
 		for (const text of texts) samples.push({ picks, text });
 	compare("answer_words", samples, a => answerWords(original(a)));
+
+	function normalized(answer: DecisionAnswer): Answer {
+		return { picks: picksOf(answer), text: writtenOf(answer) };
+	}
+	const options = ["A", "B, C", "가", "🚀"];
+	const changes = samples.flatMap(answer => [true, false].map(multi => ({ answer, multi })));
+	const toggles = changes.flatMap(change => options.map(option => ({ ...change, option })));
+	compare("answer_toggle", toggles, ({ multi, answer, option }) =>
+		normalized(togglePick({ question: "Q", options, multi }, original(answer), option)),
+	);
 }

@@ -789,3 +789,4 @@ union as picks and written text. They use synthetic questions only.
 | Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | Blood | answer_words · [answerWords](../src/renderer/components/bots/items/item-model.ts) | 56 | 35.61 | invert empty label check |
+| Blood | answer_toggle · [togglePick](../src/renderer/components/bots/items/item-model.ts) | 448 | 32.14 | invert new option guard |

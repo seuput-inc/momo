@@ -1,0 +1,34 @@
+namespace pilots.answer_toggle
+
+@derive(std.Json)
+struct Toggle { answer: pilots.answer_words.Answer, multi: bool, option: str }
+
+fn toggle(t: Toggle) -> pilots.answer_words.Answer {
+    let picks = Vec.new<str>()
+    let found = false
+    for label in t.answer.picks {
+        if label == t.option { found = true } else { picks.push(label.clone()) }
+    }
+    if !found {
+        if !t.multi { picks = Vec.new<str>() }
+        picks.push(t.option.clone())
+    }
+    let text = if t.multi { t.answer.text.clone() } else { "" }
+    pilots.answer_words.Answer { picks, text }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Toggle, pilots.answer_words.Answer>(toggle)?
+}
+
+test "multi removes every matching label and preserves text" {
+    let answer = pilots.answer_words.Answer { picks: ["A", "B", "A"], text: "note" }
+    let next = toggle(Toggle { answer, multi: true, option: "A" })
+    assert next.picks == ["B"] && next.text == "note"
+}
+
+test "single replaces the prior choice and clears text" {
+    let answer = pilots.answer_words.Answer { picks: ["A"], text: "note" }
+    let next = toggle(Toggle { answer, multi: false, option: "B" })
+    assert next.picks == ["B"] && next.text == ""
+}
