@@ -11,7 +11,9 @@ export async function verifyFormats(compare: Compare) {
 	mock.module("../../src/renderer/lib/i18n", () => ({ getCurrentLanguage: unused, translate: unused }));
 	mock.module("../../src/renderer/lib/prompt-images", () => ({ BLOB_REF_PREFIX: "", imageBytes: unused }));
 	try {
-		const { formatSpanCompact, basename, dirname, formatPlayTime } = await import("../../src/renderer/lib/format");
+		const { formatSpanCompact, headLines, basename, dirname, formatPlayTime } = await import(
+			"../../src/renderer/lib/format"
+		);
 		const durations = [-1, 0, 1, 59, 60, 61, 3599, 3600, 3660, 86399, 86400, 90000, 172800, 604800, 1209600].flatMap(
 			s => [-501, -500, -1, 0, 499.99, 500, 501, 999, 1000].map(offset => s * 1000 + offset),
 		);
@@ -29,6 +31,19 @@ export async function verifyFormats(compare: Compare) {
 			}
 		}
 		compare("path_parts", [...paths], path => ({ base: basename(path), dir: dirname(path) }));
+
+		const previews = ["", "\n", "\r\n", "a\n\nb\n", "한글\n🧭\r\n", "\0a", "x\u2028y", "🧭"].flatMap(prefix =>
+			["", "\n\n", "\n끝", "xyz\r"].flatMap(suffix =>
+				[-4, -1.5, -0.5, 0, 1, 1.9, 2, 3, 100].map(max => ({ text: prefix + suffix, max })),
+			),
+		);
+		for (const tail of ["", "x", "xx", "🚀\n끝\n", "\n\nz"])
+			previews.push({ text: "a".repeat(19999) + tail, max: 2 });
+		compare("head_lines", previews, ({ text, max }) => {
+			const { head, omitted } = headLines(text, max);
+			// The cap can leave an unpaired surrogate which UTF-8 cannot encode.
+			return { head: Array.from({ length: head.length }, (_, i) => head.charCodeAt(i)), omitted };
+		});
 	} finally {
 		mock.restore();
 	}

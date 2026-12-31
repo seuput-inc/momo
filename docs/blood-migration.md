@@ -404,6 +404,8 @@ parser. A dot-only alpha matches its pattern and yields `#NaNNaNNaN` over a vali
 [Formatting fixtures](../native/blood/formats.ts) use synthetic durations, paths, text and tasks.
 The verifier calls the original exported functions without starting the app or accessing real
 session data. Duration inputs are finite milliseconds within the JS safe integer range.
+The preview comparison uses UTF-16 units so a cut inside an emoji preserves the exact JS output.
+It also checks fractional and negative line limits and counts LF characters after the cap.
 
 | Order and source | Comparison | Boundary to preserve |
 | --- | --- | --- |
@@ -418,3 +420,4 @@ session data. Duration inputs are finite milliseconds within the JS safe integer
 | compact_span | 279 | 48.69 | keep hours through the first full day |
 | play_time | 282 | 46.78 | defer hour display until minute 61 |
 | path_parts | 361 | 31.49 | drop the root marker for a single leading separator |
+| head_lines | 293 | 56.12 | lower the preview cap to 19,999 UTF-16 units |
