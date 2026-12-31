@@ -496,6 +496,90 @@ fn abandoned_slot(profile: &Path) -> PathBuf {
 }
 
 #[test]
+fn worker_scratch_keep_blocks_idle_and_pressure_sweeps_even_after_selection() {
+    for pressure in [false, true] {
+        for location in ["work/KEEP.txt", "KEEP.txt"] {
+            let temp = tempfile::tempdir().unwrap();
+            let profile = temp.path();
+            let slot = abandoned_slot(profile);
+            fs::write(slot.join("work/progress"), "draft").unwrap();
+            let selected = scan(profile, profile, later(), pressure).pop().unwrap();
+            let report = selected.retire_report(
+                &|| {
+                    fs::write(slot.join(location), "retain").unwrap();
+                    true
+                },
+                #[cfg(target_os = "macos")]
+                test_digest,
+            );
+            assert_eq!(report.count, 0);
+            assert_eq!(report.kept.get("worker_keep"), Some(&1));
+            assert!(scan(profile, profile, later(), pressure).is_empty());
+            assert_eq!(
+                fs::read_to_string(slot.join("work/progress")).unwrap(),
+                "draft"
+            );
+            assert_eq!(fs::read_to_string(slot.join(location)).unwrap(), "retain");
+        }
+    }
+}
+
+#[test]
+fn worker_scratch_interrupted_cleanup_keeps_unidentified_remnants_on_restart() {
+    // Model the state left behind, without assuming how the other file disappeared.
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path();
+    let root = private_root(profile);
+    let pid = exited_owner();
+    let mut remnants = Vec::new();
+    for (code, receipt, keep) in [
+        ("u", Some(format!("session-{}", "a".repeat(64))), None),
+        ("l", None, None),
+        ("c", Some("closed".into()), None),
+        ("k", Some(worker::CLOSED.into()), Some("KEEP.txt")),
+        ("w", Some(worker::CLOSED.into()), Some("work/KEEP.txt")),
+        ("f", Some(worker::CLOSED.into()), None),
+    ] {
+        let slot = root.join(format!("{pid}-{}", code.repeat(worker::RANDOM)));
+        fs::create_dir_all(slot.join("work")).unwrap();
+        if let Some(receipt) = receipt {
+            fs::write(slot.join(receipt), worker::identity(&slot).unwrap()).unwrap();
+        }
+        let lost = slot.join("work/first");
+        fs::write(&lost, "first").unwrap();
+        fs::write(slot.join("work/second"), "remaining").unwrap();
+        fs::remove_file(lost).unwrap();
+        if let Some(keep) = keep {
+            fs::write(slot.join(keep), "retain").unwrap();
+        }
+        remnants.push((slot, code == "f", keep));
+    }
+    for (now, pressure, expired) in [
+        (SystemTime::now(), false, false),
+        (later(), false, true),
+        (later(), true, true),
+    ] {
+        for candidate in scan(profile, profile, now, pressure) {
+            candidate.retire();
+        }
+        for (slot, finished, keep) in &remnants {
+            if *finished && expired {
+                assert!(!slot.exists());
+                continue;
+            }
+            assert_eq!(
+                fs::read_to_string(slot.join("work/second")).as_deref().ok(),
+                Some("remaining"),
+                "{slot:?}, pressure={pressure}"
+            );
+            if let Some(keep) = keep {
+                assert_eq!(fs::read(slot.join(keep)).unwrap(), b"retain");
+            }
+        }
+    }
+}
+
+#[test]
 fn worker_scratch_restart_does_not_prove_an_unidentified_session_finished() {
     let temp = tempfile::tempdir().unwrap();
     let profile = temp.path();
