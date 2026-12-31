@@ -188,3 +188,4 @@ window operations or Playwright discovery are involved in the Blood programs.
 | git_status | 114 | 28.43 | replace DD with MM in the conflict test |
 | manual_order | 180 | 33.68 | reverse the manual index comparison |
 | hold_places | 168 | 62.27 | invert the placeholder flag |
+| split_placement | 192 | 34.21 | change the split ratio to 0.6 |

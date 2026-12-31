@@ -13,6 +13,7 @@ import { fillText } from "../../src/shared/fill-text";
 import { isConflictStatus, stagedState } from "../../src/shared/git-status";
 import { changelogSummary } from "../../src/shared/release-summary";
 import { holdPlaces, orderByManual } from "../../src/shared/sidebar-rows";
+import { PANE_VIEWS, type SplitLeaf, splitForPlacement } from "../../src/shared/split-layout";
 import { compareVersions, isNewer, majorOf } from "../../src/shared/version";
 import { sequenceCases } from "./sequence";
 
@@ -290,6 +291,19 @@ compare("hold_places", updates, ({ shown, now, keep }) =>
 		row => row.key,
 		row => (keep ? { ...row, departed: true } : null),
 	),
+);
+
+const panes = (tabId: string): SplitLeaf[] => [{ tabId }, ...PANE_VIEWS.map(view => ({ tabId, view }))];
+const placements = [];
+for (const side of ["left", "right", "top", "bottom"] as const) {
+	for (const target of panes("하나")) {
+		for (const next of [...panes("하나"), ...panes("two"), ...panes("🍑")]) {
+			placements.push({ target, next, side });
+		}
+	}
+}
+compare("split_placement", placements, ({ target, next, side }) =>
+	splitForPlacement(target.view ? target : target.tabId, next.view ? next : next.tabId, side),
 );
 
 const sequence = await sequenceCases(output);
