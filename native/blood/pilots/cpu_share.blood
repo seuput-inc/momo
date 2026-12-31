@@ -1,0 +1,27 @@
+namespace pilots.cpu_share
+
+@derive(Copy, std.Json)
+struct Sample { cpuCores: Option<f64>, cpuPercent: Option<f64> }
+
+fn share(sample: Sample) -> Option<f64> {
+    let cores = sample.cpuCores ?? 0.0
+    if cores <= 0.0 { return sample.cpuPercent }
+    if sample.cpuPercent is .Some(rate) {
+        return .Some((rate / cores).max(0.0).min(100.0))
+    }
+    .None
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Sample, Option<f64>>(share)?
+}
+
+test "missing readings and missing core counts are distinct" {
+    assert share(Sample { cpuCores: .Some(4.0), cpuPercent: .None }) == .None
+    assert share(Sample { cpuCores: .None, cpuPercent: .Some(103.0) }) == .Some(103.0)
+}
+
+test "normalize before clamping" {
+    assert share(Sample { cpuCores: .Some(2.0), cpuPercent: .Some(103.0) }) == .Some(51.5)
+    assert share(Sample { cpuCores: .Some(2.0), cpuPercent: .Some(201.0) }) == .Some(100.0)
+}

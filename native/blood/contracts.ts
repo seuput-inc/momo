@@ -1,4 +1,5 @@
 import { githubConclusionPassed } from "../../src/shared/github-checks";
+import { machineCpuShare } from "../../src/shared/machine-resources";
 import { shellKindOf, shellQuote } from "../../src/shared/shell-quote";
 import type { Compare } from "./verify";
 
@@ -54,4 +55,14 @@ export function verifyContracts(compare: Compare) {
 		(["posix", "windows"] as const).map(kind => ({ value, kind })),
 	);
 	compare("shell_quote", argumentsToQuote, ({ value, kind }) => shellQuote(value, kind));
+
+	const samples = [];
+	for (const cpuCores of [null, -1, 0, 1, 2, 3, 4, 8, 12, 16, 32, 64]) {
+		const rates = new Set([null, -1, 0, 0.125, 99.99, 100, 103, 12800]);
+		for (let cores = 1; cores <= 64; cores *= 2) {
+			for (const offset of [-0.25, 0, 0.25]) rates.add(cores * 100 + offset);
+		}
+		for (const cpuPercent of rates) samples.push({ cpuCores, cpuPercent });
+	}
+	compare("cpu_share", samples, machineCpuShare);
 }

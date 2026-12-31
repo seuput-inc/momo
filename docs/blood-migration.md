@@ -549,3 +549,4 @@ cases compare strings without executing commands.
 | Blood | check_result · [githubConclusionPassed](../src/shared/github-checks.ts) | 398 | 40.01 | accept ok instead of success |
 | Blood | shell_kind · [shellKindOf](../src/shared/shell-quote.ts) | 140 | 34.74 | change backslash byte 92 to 93 |
 | Blood | shell_quote · [shellQuote](../src/shared/shell-quote.ts) | 1,026 | 42.48 | allow comma in place of hyphen |
+| Blood | cpu_share · [machineCpuShare](../src/shared/machine-resources.ts) | 336 | 32.32 | treat zero as a known core count |
