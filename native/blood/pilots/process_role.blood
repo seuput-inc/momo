@@ -1,0 +1,55 @@
+namespace pilots.process_role
+
+@derive(std.Json)
+pub struct Process { pid: u64, ppid: u64, command: str }
+
+@derive(std.Json)
+struct Input { root: u64, process: Process }
+
+fn rpc_mode(command: str) -> bool {
+    let marker = "--mode rpc-ui"
+    let at: u64 = 0
+    while at < command.len() {
+        let .Ok(offset) = try command[at..command.len()].find(marker) else { return false }
+        at += offset + marker.len()
+        if at == command.len() { return true }
+        let next = command.byte(at)
+        if !std.text.is_ascii_alnum(next) && next != 95 { return true }
+    }
+    false
+}
+
+// Match in the same order as the sample reporter when multiple flags occur.
+pub fn role(process: Process, root: u64) -> str {
+    if process.pid == root { return "main" }
+    let command = process.command
+    if command.contains("--type=renderer") { return "renderer" }
+    if command.contains("--type=gpu-process") { return "gpu" }
+    if command.contains("--type=utility") { return "utility" }
+    if command.contains("stock-helper/host") { return "stock-helper" }
+    if command.contains("stats-host") { return "stats-host" }
+    if command.contains("mcp-hub") { return "mcp-hub" }
+    if command.contains("ai-memory") { return "ai-memory" }
+    if rpc_mode(command) { return "omp" }
+    if command.contains("__omp_worker") { return "omp-worker" }
+    "other"
+}
+
+fn classify(input: Input) -> str {
+    role(input.process, input.root)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, str>(classify)?
+}
+
+test "main takes precedence over flags and role order beats flag position" {
+    let process = Process { pid: 3, ppid: 1, command: "--type=utility --type=renderer" }
+    assert role(process, 3) == "main"
+    assert role(process, 4) == "renderer"
+}
+
+test "a later RPC marker can satisfy the word boundary" {
+    assert !rpc_mode("--mode rpc-ui_extra")
+    assert rpc_mode("--mode rpc-ui2 --mode rpc-ui한글")
+}

@@ -9,7 +9,7 @@ import { planShards } from "../../scripts/e2e-shard";
 import { releaseSpecSeconds } from "../../scripts/e2e-shard-costs";
 import { workersFor } from "../../scripts/lock-slots";
 import { parseSince, percentile, slotRows, summarize } from "../../scripts/lock-stats";
-import { cpuTimeMs, parsePs } from "../../scripts/session-footprint";
+import { cpuTimeMs, parsePs, roleOf } from "../../scripts/session-footprint";
 import { deal } from "../../scripts/shard-deal";
 import { workerBudget } from "../../scripts/worker-budget";
 import { formatChatDuration } from "../../src/shared/chat/duration";
@@ -604,6 +604,31 @@ compare("usage_window", usageRows, ({ windows, primary }) => {
 	const chosen = primaryWindow(entry);
 	return { index: chosen ? entry.windows.indexOf(chosen) : null, measured: hasMeasuredWindows(entry) };
 });
+
+const roleTokens = [
+	"",
+	"--type=renderer",
+	"--type=gpu-process",
+	"--type=utility",
+	"stock-helper/host",
+	"stats-host",
+	"mcp-hub",
+	"ai-memory",
+	"--mode rpc-ui",
+	"--mode rpc-ui_more",
+	"--mode rpc-ui한글",
+	"__omp_worker",
+	"--mode rpc-ui9",
+];
+const roleInputs = [];
+for (const root of [2, 3]) {
+	for (const a of roleTokens) {
+		for (const b of roleTokens) {
+			roleInputs.push({ root, process: { pid: 2, ppid: 1, command: `${a} ${b}` } });
+		}
+	}
+}
+compare("process_role", roleInputs, ({ root, process }) => roleOf({ ...process, cpuMs: 0, rssBytes: 0 }, root));
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);
