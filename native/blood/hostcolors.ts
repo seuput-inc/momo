@@ -1,4 +1,9 @@
-import { autoDeviceColor, DEVICE_COLORS, isDeviceColorChoice } from "../../src/renderer/lib/device-color";
+import {
+	autoDeviceColor,
+	DEVICE_COLORS,
+	deviceColorOf,
+	isDeviceColorChoice,
+} from "../../src/renderer/lib/device-color";
 import type { Compare } from "./verify";
 
 export function verifyHostColors(compare: Compare) {
@@ -31,4 +36,8 @@ export function verifyHostColors(compare: Compare) {
 		...Array.from({ length: 200 }, (_, i) => "x".repeat(i + 1)),
 	];
 	compare("device_auto", samples, autoDeviceColor);
+	const headers = hosts.flatMap(id =>
+		[undefined, ...choices].flatMap(choice => [false, true].map(local => ({ id, choice, local }))),
+	);
+	compare("device_header", headers, ({ id, choice, local }) => deviceColorOf(id, choice, local));
 }

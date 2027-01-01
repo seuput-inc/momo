@@ -1,0 +1,23 @@
+namespace pilots.device_header
+
+@derive(std.Json)
+struct Header { id: str, choice: Option<str> = .None, local: bool }
+
+fn color(q: Header) -> Option<str> {
+    if q.choice is .Some(label) {
+        if label == "none" { return .None }
+        return .Some(label.clone())
+    }
+    if q.local { .None } else { .Some(pilots.device_auto.automatic(q.id)) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Header, Option<str>>(color)?
+}
+
+test "local choice overrides default" {
+    assert color(Header { id: "a", choice: .Some("pink"), local: true }) == .Some("pink")
+}
+test "opt out overrides automatic" {
+    assert color(Header { id: "b", choice: .Some("none"), local: false }) is .None
+}
