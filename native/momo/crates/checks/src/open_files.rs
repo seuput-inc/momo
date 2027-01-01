@@ -1,7 +1,7 @@
 //! One macOS open-file inventory for both the CLI and desktop disk care.
 //! Include working directories. A descriptor without an identity makes the
 //! listing unusable even when a different descriptor had a readable path.
-use std::{collections::HashSet, os::fd::RawFd, path::Path, process::Command};
+use std::{collections::HashSet, os::fd::RawFd, path::Path};
 
 /// Device and inode, each as high and low words for lossless JSON records.
 pub type RootId = [u32; 4];
@@ -24,7 +24,7 @@ pub fn named_listing() -> Option<Vec<u8>> {
 }
 
 fn listing(fields: &str) -> Option<Vec<u8>> {
-    let output = Command::new("/usr/sbin/lsof")
+    let output = crate::sys::child_command("/usr/sbin/lsof")
         .env_clear()
         .env("LC_ALL", "en_US.UTF-8")
         .args([
