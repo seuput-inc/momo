@@ -1,5 +1,7 @@
 import {
+	failureOf,
 	hostedSummaries,
+	isSessionDown,
 	isUnsavedSession,
 	type SessionSummary,
 	unsavedSessionKey,
@@ -38,4 +40,18 @@ export function verifySummaries(compare: Compare) {
 		groups.map(group => group.map(({ sessionPath, openFor }) => ({ sessionPath, openFor }))),
 		(_, i) => hostedSummaries(groups[i]).map(session => groups[i].indexOf(session)),
 	);
+	const statuses = ["asleep", "starting", "ready", "running", "exited", "error", "restarting", "waiting", "ERROR", ""];
+	const payloads = statuses.flatMap(status =>
+		[undefined, "", "offline", "재시작 🍑"].flatMap(message =>
+			[undefined, { attempt: 0, maxAttempts: 3 }, { attempt: 3, maxAttempts: 3 }].map(restart => ({
+				status,
+				message,
+				restart,
+			})),
+		),
+	);
+	compare("summary_failure", payloads, payload => ({
+		down: isSessionDown(payload),
+		failure: failureOf(payload) ?? null,
+	}));
 }
