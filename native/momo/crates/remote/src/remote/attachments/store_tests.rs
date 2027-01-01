@@ -136,6 +136,10 @@ async fn cancel_between_slot_creation_and_first_receipt_discards_the_transfer() 
         lock(root)
     });
     assert_eq!(cancelled, Ok(Reply::Cancelled));
+    assert!(matches!(
+        Receipt::load(&dir).unwrap().unwrap().status,
+        Status::Cancelled
+    ));
     assert_eq!(receive(&store, begin(&offer)).await, Ok(Reply::Cancelled));
     assert!(!dir.join(PAYLOAD).exists());
     assert!(!dir.join(ARCHIVE).exists());

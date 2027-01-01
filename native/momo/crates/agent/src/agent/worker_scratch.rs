@@ -22,8 +22,27 @@ pub struct Scratch {
 struct Lease {
     marker: PathBuf,
     identity: String,
-    lock: Option<fs::File>,
+    lock: Option<ReceiptLock>,
     remove_on_drop: bool,
+}
+
+#[derive(Debug)]
+struct ReceiptLock(fs::File);
+
+impl ReceiptLock {
+    fn acquire(file: fs::File) -> io::Result<Self> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for ReceiptLock {
+    fn drop(&mut self) {
+        // A child between fork and exec may still hold a duplicate when the
+        // last Scratch owner leaves. Closing our descriptor alone can leave
+        // the receipt locked across an immediate reopen.
+        let _ = self.0.unlock();
+    }
 }
 
 impl PartialEq for Scratch {
@@ -203,10 +222,10 @@ impl Scratch {
                 if found.is_some() || !intact(&slot, &marker, &identity) {
                     return Err(changed());
                 }
-                let mut file = fs::File::options().read(true).write(true).open(&marker)?;
-                file.try_lock()?;
+                let file = fs::File::options().read(true).write(true).open(&marker)?;
+                let mut lock = ReceiptLock::acquire(file)?;
                 let mut saved = [0; 64];
-                file.read_exact(&mut saved)?;
+                lock.0.read_exact(&mut saved)?;
                 if saved != identity.as_bytes() || !intact(&slot, &marker, &identity) {
                     return Err(changed());
                 }
@@ -215,7 +234,7 @@ impl Scratch {
                     lease: Mutex::new(Lease {
                         marker,
                         identity,
-                        lock: Some(file),
+                        lock: Some(lock),
                         remove_on_drop,
                     }),
                 });
@@ -235,16 +254,15 @@ impl Scratch {
         }
         let identity = worker::identity(root.path())?;
         let marker = root.path().join(name.as_deref().unwrap_or("pending"));
-        let mut file = fs::File::create_new(&marker)?;
-        file.try_lock()?;
-        file.write_all(identity.as_bytes())?;
+        let mut lock = ReceiptLock::acquire(fs::File::create_new(&marker)?)?;
+        lock.0.write_all(identity.as_bytes())?;
         let _ = root.keep();
         Ok(Self {
             work: path,
             lease: Mutex::new(Lease {
                 marker,
                 identity,
-                lock: Some(file),
+                lock: Some(lock),
                 remove_on_drop,
             }),
         })
@@ -500,7 +518,7 @@ mod tests {
         // A fork on another thread can keep this descriptor until exec.
         let duplicate = {
             let lease = scratch.lease.relock();
-            lease.lock.as_ref().unwrap().try_clone().unwrap()
+            lease.lock.as_ref().unwrap().0.try_clone().unwrap()
         };
         let active = Arc::clone(&scratch);
         drop(scratch);
@@ -508,6 +526,7 @@ mod tests {
         drop(active);
         let resumed = open().unwrap();
         assert_eq!(resumed.work, work);
+        assert_eq!(open().unwrap_err().kind(), io::ErrorKind::WouldBlock);
         drop(duplicate);
         assert_eq!(open().unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
