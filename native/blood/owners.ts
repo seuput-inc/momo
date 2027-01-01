@@ -1,8 +1,10 @@
 import {
 	botChatFolder,
 	botFolderNamed,
+	botFolderOf,
 	botRowOwners,
 	inBotRoot,
+	orphanBotRow,
 	registeredBotPath,
 	replacementChat,
 } from "../../src/shared/bot-row-owners";
@@ -125,5 +127,28 @@ export function verifyOwners(compare: Compare) {
 			folder: botFolderNamed(owners, path) ?? null,
 			replacement: owners.replacements.get(normalizeSessionPathKey(path, { windows })) ?? null,
 		};
+	});
+	const scenarios = [
+		{ root: "/tmp/.momo/bots", cwd: "/private/tmp/.momo/bots/a/sub" },
+		{ root: "/tmp/.momo/bots", cwd: "/tmp/.momo/bots/a/../sub" },
+		{ root: "/tmp/.momo/bots", cwd: "/tmp/.momo/bots/gone" },
+		{ root: "/u/.momo/bots", cwd: "/u/.omp/bots/a/sub" },
+		{ root: "C:\\Users\\A\\.momo\\bots", cwd: "c:/users/a/.momo/bots/A/sub" },
+		{ root: "/managed", cwd: "/custom" },
+		{ root: "/managed", cwd: "/custom/sub" },
+		{ root: "", cwd: "/tmp/.momo/bots/a/sub" },
+		{ root: "/", cwd: "/custom/한글/🍑" },
+		{ root: "/custom", cwd: "/custom/sub" },
+	];
+	const rows = indexed.flatMap(({ windows, bots }, index) =>
+		scenarios.flatMap(({ root, cwd }) =>
+			["", "/home", "/old", "/gone", "/private/tmp/a", "thread_B", "unknown"].flatMap(path =>
+				[undefined, "/chat"].map(viewPath => ({ windows, bots, index, root, cwd, path, viewPath })),
+			),
+		),
+	);
+	compare("owner_folder", rows, row => {
+		const { owners } = indexed[row.index];
+		return { folder: botFolderOf(owners, row, row.root) ?? null, orphan: orphanBotRow(owners, row, row.root) };
 	});
 }

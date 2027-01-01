@@ -1072,3 +1072,17 @@ with [bot-row-owners.ts](../src/shared/bot-row-owners.ts) in both host modes.
 | owner_alias | replacementChat | 1,568 | 131.41 | invert exact alias lookup |
 | owner_registered | registeredBotPath | 1,568 | 24.14 | invert chat home fallback |
 | owner_index | botRowOwners and folder lookups | 1,610 | 58.71 | invert home presence |
+| owner_folder | botFolderOf and orphanBotRow | 1,960 | 34.11 | allow managed root as ancestor |
+
+The index preserves registered chat ownership when a competing alias names
+the same path. The folder pilot checks file and view matches before walking
+managed ancestors. Custom folders match only the exact working directory.
+TypeScript classifies native session IDs. Windows case folding covers ASCII
+in these fixtures. No live registry or host filesystem is consulted.
+
+Ten heavy jobs were queued on resumption. Rust checks remain pending.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 8,092 | 182 | 146,484 |
