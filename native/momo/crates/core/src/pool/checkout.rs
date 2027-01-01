@@ -112,7 +112,8 @@ fn prefix(value: &Value) -> Result<&str, Fault> {
 
 pub(crate) async fn create_agent(command: &Value) -> Result<Value, Fault> {
     let events = crate::prefs::ipc::profile_events().ok_or_else(super::no_desktop)?;
-    create(&events, command, recorded_folders().await?).await
+    let taken = crate::sessions::ipc::worker_folders().await?;
+    create(&events, command, taken).await
 }
 
 /// A checkout made for a paired computer's session. No tab here owns its setup hook, so the hook runs before the

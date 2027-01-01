@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use super::paths::{
     dirname, find_git_bash, host_join, managed_agent_desktop, omp_bun_minimum, omp_package_root,
 };
-use super::{ITEMS, Presence, exec, git_aslr};
-use crate::server::Scope;
+use super::{ITEMS, Presence, SystemOmp, exec, git_aslr};
+use crate::server::{Fault, Scope};
 use crate::tools::Tools;
 use crate::tools::spawn::{
     brew_bin_dirs, executable_name, find_on_path, is_newer, off_hub, off_hub_async,
@@ -131,22 +131,33 @@ async fn version_of(bin: &str, env: &BTreeMap<String, String>) -> Presence {
 
 /// omp as setup sees it (`OmpDetection`), from main's resolution (`OmpResolution`).
 pub struct Omp {
-    presence: Presence,
-    bin: Option<String>,
+    pub(super) presence: Presence,
+    pub(super) bin: Option<String>,
     bun_minimum: Option<String>,
     bun: Option<(String, String)>,
 }
 
-/// `detectOmp`: main's resolution of omp; the first detection of a launch shares the one main's first tab used, later
-/// ones (after an install or an update) resolve again.
-async fn detect_omp(tools: &Rc<Tools>) -> Omp {
+/// A path-only resolution can supply a package version but never a verified runtime.
+pub(super) async fn probe_omp(
+    tools: &Tools,
+    fresh: bool,
+) -> Result<(Omp, Result<SystemOmp, Fault>), Fault> {
+    let resolution = tools.ask("ompResolution", json!({"fresh": fresh})).await?;
+    let runtime = SystemOmp::from_resolution(&resolution);
+    let omp = read_omp(resolution, tools.opts.cwd.as_deref()).await;
+    Ok((omp, runtime))
+}
+
+/// Other machine probes (notably Git) can still be running when a tab refreshes
+/// OMP. Keep the newest observation until the complete snapshot is ready.
+async fn detect_omp(tools: &Tools) {
+    let lock = Rc::clone(&tools.setup.borrow().omp_probe);
+    let mut latest = lock.lock().await;
     let fresh = std::mem::replace(&mut tools.setup.borrow_mut().launch_resolution_used, true);
-    let resolution = tools
-        .ask("ompResolution", json!({"fresh": fresh}))
+    let (omp, runtime) = probe_omp(tools, fresh)
         .await
-        .unwrap_or(Value::Null);
-    tools.setup.borrow_mut().verified_omp = super::SystemOmp::from_resolution(&resolution).ok();
-    read_omp(resolution, tools.opts.cwd.as_deref()).await
+        .unwrap_or_else(|error| (omp_of(&Value::Null), Err(error)));
+    *latest = Some((omp, runtime.ok()));
 }
 
 async fn read_omp(resolution: Value, cwd: Option<&str>) -> Omp {
@@ -551,7 +562,7 @@ pub async fn machine(tools: &Rc<Tools>) -> Detection {
             }
         }
     };
-    let (found_bun, omp, (git, git_aslr), gh_presence, node_presence, agent_desktop, tailscale) = tokio::join!(
+    let (found_bun, (), (git, git_aslr), gh_presence, node_presence, agent_desktop, tailscale) = tokio::join!(
         found(bun.clone()),
         detect_omp(tools),
         detect_git(tools, platform, &path_env, &env),
@@ -565,6 +576,12 @@ pub async fn machine(tools: &Rc<Tools>) -> Detection {
         ),
         detect_tailscale(platform, &path_env, &env),
     );
+    let lock = Rc::clone(&tools.setup.borrow().omp_probe);
+    let (omp, runtime) = lock.lock().await.take().expect("detect_omp completed");
+    let mut setup = tools.setup.borrow_mut();
+    setup.verified_omp = runtime;
+    setup.omp_failure = None;
+    drop(setup);
     // The Bun omp runs on, when omp's resolution found that one too old: the Bun `bun upgrade` must reach.
     let bun_path = omp.bun.as_ref().map(|(path, _)| path.clone()).or(bun);
     let bun_presence = bun_for_omp(

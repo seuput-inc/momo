@@ -554,10 +554,8 @@ fn lacks_model(stderr: &str) -> bool {
 impl DesktopHost for Host {
     fn resolve(&self, session: Option<String>) -> BoxFuture<'_, R<bool>> {
         Box::pin(async move {
-            let omp = self.runtime().await?;
-            // A first tab can be the first probe. Bind stock's worker launch
-            // before a resume asks it to read the journal's lease.
-            crate::stock::observe_install(crate::stock::Installation::Present(Some(omp.bin)));
+            // The first probe publishes setup and stock together before the lease check.
+            self.runtime().await?;
             match session {
                 Some(path) => Ok(self.free(path).await),
                 None => Ok(true),

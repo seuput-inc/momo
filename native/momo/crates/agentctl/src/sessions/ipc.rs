@@ -25,6 +25,7 @@ pub use listing::read_shared;
 pub use listing::{
     Completion, Edition, Identity, Publication, Revision, catalog_row, hosted_lanes,
     hosted_opening, install_publications, label_lane, opening_row, refresh_owner, summary_facts,
+    worker_folders,
 };
 pub use opening::{
     bot_launch, native_resume, restore_folder, stock_file, stock_lease_params, stock_occupied,
@@ -1358,6 +1359,51 @@ pub(super) mod tests {
             },
             user_data: None,
         }
+    }
+
+    #[tokio::test]
+    async fn worker_checkout_reserves_saved_folders_without_a_stock_host() {
+        use crate::agent::{BackendId, ProviderCliKind};
+        let _guard = crate::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().canonicalize().unwrap();
+        let sessions = profile.join("sessions");
+        let project = sessions.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let old = profile.join("removed");
+        std::fs::write(
+            project.join("saved.jsonl"),
+            format!("{}\n", json!({"type":"session","id":"saved","cwd":old})),
+        )
+        .unwrap();
+        std::fs::write(project.join("partial.jsonl"), "{").unwrap();
+        #[cfg(unix)]
+        {
+            let other = profile.join("external.jsonl");
+            std::fs::write(
+                &other,
+                r#"{"type":"session","id":"link","cwd":"elsewhere"}"#,
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(other, project.join("link.jsonl")).unwrap();
+        }
+        crate::sessions::catalog::saved_for_test(
+            &profile,
+            BackendId::ProviderCli(ProviderCliKind::Codex),
+            "worker",
+        );
+        let previous = INDEX.relock().replace(Binding {
+            index: Some("worker-test".into()),
+            profile: Some(profile.clone()),
+            sessions_root: Some(sessions),
+            ..Default::default()
+        });
+        let result = worker_folders().await;
+        *INDEX.relock() = previous;
+        let folders = result.unwrap();
+        assert_eq!(folders.len(), 2);
+        assert!(folders.contains(&old.to_string_lossy().into_owned()));
+        assert!(folders.contains(&profile.to_string_lossy().into_owned()));
     }
 
     #[tokio::test]
