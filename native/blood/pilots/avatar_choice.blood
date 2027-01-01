@@ -1,0 +1,63 @@
+namespace pilots.avatar_choice
+
+@derive(std.Json)
+struct Bot { id: str, avatarShape: Option<str> = .None, avatarColor: Option<str> = .None }
+
+@derive(std.Json)
+struct Pair { avatarShape: str, avatarColor: str }
+
+@derive(std.Json)
+struct Preview {
+    bots: Vec<Bot>, exclude: Option<Pair> = .None, random: f64,
+    shapes: Vec<str>, colors: Vec<str>, legacy: Vec<str>,
+}
+
+// The caller supplies the app palette, the twelve legacy slots and a sample in [0, 1).
+fn choose(q: Preview) -> Pair {
+    let counts = Map.new<str, u64>()
+    for bot in q.bots {
+        let shape = bot.avatarShape ?? "orb"
+        let color = bot.avatarColor ?? q.legacy[pilots.avatar_hue.legacy(bot.id)].clone()
+        for key in [shape.clone(), color.clone(), "$shape$color"] {
+            let n = counts.get(key) ?? 0
+            counts.insert(key.clone(), n + 1)
+        }
+    }
+    let choices = Vec.new<Pair>()
+    let best: u64 = 0
+    for shape in q.shapes {
+        for color in q.colors {
+            if q.exclude is .Some(skip) {
+                if shape == skip.avatarShape && color == skip.avatarColor { continue }
+            }
+            let shapes = counts.get(shape) ?? 0
+            let colors = counts.get(color) ?? 0
+            let pairs = counts.get("$shape$color") ?? 0
+            let taken: u64 = (if shapes > 0 { 1 } else { 0 }) + (if colors > 0 { 1 } else { 0 })
+            let score = (pairs * 3 + taken) * (2 * q.bots.len() + 1) + shapes + colors
+            if !choices.is_empty() && score > best { continue }
+            if score < best { choices = Vec.new<Pair>() }
+            best = score
+            choices.push(Pair { avatarShape: shape.clone(), avatarColor: color.clone() })
+        }
+    }
+    choices[(q.random * choices.len().to_f64()).floor().to_u64()].clone()
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Preview, Pair>(choose)?
+}
+
+test "an excluded pair cannot be sampled" {
+    let skip = Pair { avatarShape: "orb", avatarColor: "rose" }
+    let choice = choose(Preview { bots: [], exclude: .Some(skip), random: 0.0,
+        shapes: ["orb"], colors: ["rose", "sky"], legacy: [] })
+    assert choice.avatarColor == "sky"
+}
+
+test "prefer an unused shape and color" {
+    let bot = Bot { id: "1", avatarColor: .Some("rose") }
+    let choice = choose(Preview { bots: [bot], random: 0.0,
+        shapes: ["orb", "cat"], colors: ["rose", "sky"], legacy: [] })
+    assert choice.avatarColor == "sky" && choice.avatarShape == "cat"
+}

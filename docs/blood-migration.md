@@ -1848,3 +1848,18 @@ Each single-line mutation runs in a disposable copy before the original passes.
 | avatar_stream | seededStream | 1,330 | 59.48 | shift right by 16 | 1,064 |
 | avatar_hue | legacyHueIndex | 4,362 | 107.84 | reduce legacy hue slots to eleven | 2,199 |
 | avatar_traits | faceTraits | 1,862 | 37.74 | lower the cat eye offset | 266 |
+| avatar_choice | chooseAppearance | 360 | 237.73 | discard later tied candidates | 296 |
+
+The stream comparison recovers unsigned 32-bit words from the TypeScript samples.
+Trait cases cover all six shapes and the default, with the same three-decimal
+rounding as the renderer. [Appearance selection](../src/renderer/components/bots/bot-appearance.ts)
+receives the shared palette and fixed samples in [0, 1), including one per slot
+for both an empty roster and a roster using all 48 combinations. These checks
+do not render SVG, animate faces or change stored profiles.
+
+One of two heavy slots was in use with 14 jobs waiting and 13 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 8,180 | 327 | 451,216 |
