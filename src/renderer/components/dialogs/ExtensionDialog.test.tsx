@@ -51,7 +51,12 @@ Object.defineProperty(document, "oninput", { value: null, writable: true, config
 // support flags (canUseDOM, isInputEventSupported) at evaluation time.
 const { createRoot } = await import("react-dom/client");
 // Warm lazy prompt chunks before exercising their synchronous keyboard contracts.
-await Promise.all([import("./prompt/PromptSurface"), import("./prompt/QuestionCard"), import("./MomoConfirm")]);
+await Promise.all([
+	import("./ExtensionDialogContent"),
+	import("./prompt/PromptSurface"),
+	import("./prompt/QuestionCard"),
+	import("./MomoConfirm"),
+]);
 
 interface TestElement {
 	textContent: string | null;
