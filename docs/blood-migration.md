@@ -1594,3 +1594,12 @@ One of two heavy slots was in use with 14 jobs waiting and 7.2 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 4,692 | 277 | 290,283 |
+
+## Milestone 57
+
+[Worker fixtures](../native/blood/workers.ts) compare the display helpers
+in [bot-view.ts](../src/renderer/components/bots/bot-view.ts).
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| worker_mark | workerMark | 163 | 50.23 | invert reviewer flag |

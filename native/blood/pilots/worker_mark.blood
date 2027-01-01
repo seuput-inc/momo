@@ -1,0 +1,30 @@
+namespace pilots.worker_mark
+
+@derive(std.Json)
+pub struct Worker { state: str, startup: str = "", phase: str = "", reviewer: bool, branch: bool }
+
+@derive(std.Json)
+struct Input { worker: Option<Worker> = .None }
+
+pub fn mark(worker: Option<Worker>) -> Option<str> {
+    let .Some(w) = worker else { return .None }
+    if w.state == "closed" { return .None }
+    if !w.startup.is_empty() { return .Some(w.startup.clone()) }
+    if w.phase == "starting" { return .Some("starting") }
+    if w.state == "working" { return if w.reviewer { .Some("reviewing") } else { .Some("working") } }
+    if w.state == "idle" && w.branch { return .Some("review") }
+    .None
+}
+
+fn read(q: Input) -> Option<str> { mark(q.worker) }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Option<str>>(read)?
+}
+
+test "closed overrides queued" {
+    assert mark(.Some(Worker { state: "closed", startup: "queued", reviewer: false, branch: true })) is .None
+}
+test "branchless idle" {
+    assert mark(.Some(Worker { state: "idle", reviewer: false, branch: false })) is .None
+}

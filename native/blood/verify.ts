@@ -86,6 +86,7 @@ import { verifyTermfiles } from "./termfiles";
 import { verifyTerminal } from "./terminal";
 import { verifyTiming } from "./timing";
 import { usageEntry, verifyUsage } from "./usage";
+import { verifyWorkers } from "./workers";
 
 const local = join(import.meta.dir, ".local");
 const scratch = process.env.MOMO_SCRATCH_DIR;
@@ -852,6 +853,7 @@ verifyTermfiles(compare);
 verifyTerminal(compare);
 verifyTiming(compare);
 verifyUsage(compare);
+verifyWorkers(compare);
 verifyAnswers(compare);
 verifyBindings(compare);
 verifyBoard(compare);
