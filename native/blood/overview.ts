@@ -3,7 +3,7 @@ import { usageEntry } from "./usage";
 import type { Compare } from "./verify";
 
 export async function verifyOverview(compare: Compare) {
-	const { compactWindows, geminiPool, percentText, resetCompact, windowPools } = await import(
+	const { compactWindows, geminiPool, percentText, refreshFailedKey, resetCompact, windowPools } = await import(
 		"../../src/renderer/components/usage/usage-display"
 	);
 	const shares = new Set([0, -1, 1, 1.25, 10]);
@@ -58,4 +58,31 @@ export async function verifyOverview(compare: Compare) {
 		const entry = { ...base, backend, windows, primary: primary ?? undefined };
 		return ids(compactWindows(entry, geminiPool(entry)));
 	});
+	const codes = [
+		"unreachable",
+		"unreadable",
+		"http",
+		"rate_limited",
+		"renews_on_run",
+		"signin_scope",
+		"signed_out",
+		"timeout",
+		"agy_missing",
+		"agy_update",
+		"omp_update",
+		"no_quota",
+		"server",
+		"no_report",
+		"credential",
+		"binary_missing",
+		"unknown",
+		"",
+		"연결 실패",
+	];
+	const messages = codes.flatMap(code =>
+		[...new Set([code, code.toUpperCase(), code + " "])].flatMap(prefix =>
+			["", ":", ":19.6.0", "::", " :x", ":503: retry", ":\n재시도", ":🧪", ": "].map(suffix => prefix + suffix),
+		),
+	);
+	compare("display_status", messages, refreshFailedKey);
 }
