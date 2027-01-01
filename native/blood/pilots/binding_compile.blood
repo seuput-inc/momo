@@ -1,0 +1,67 @@
+namespace pilots.binding_compile
+
+@derive(std.Json)
+pub struct Row { action: pilots.binding_defaults.Action, keys: Vec<str> }
+
+@derive(std.Json)
+pub struct Input { platform: str, rows: Vec<Row> }
+
+pub struct Claim { chord: str, ids: Vec<str> }
+
+@derive(std.Json)
+struct Binding { chord: str, id: str }
+
+pub fn canonical(raw: str) -> Option<str> {
+    let .Some(c) = pilots.chord_parse.parse(raw) else { return .None }
+    .Some(pilots.chord_serialize.serialize(c))
+}
+
+pub fn claims(q: Input, user: bool) -> Vec<Claim> {
+    let out = Vec.new<Claim>()
+    let positions = Map.new<str, u64>()
+    for row in q.rows {
+        if row.keys.is_empty() == user { continue }
+        let keys = if user { row.keys.clone() } else {
+            pilots.binding_defaults.defaults(pilots.binding_defaults.Input {
+                action: row.action.clone(), platform: q.platform.clone(),
+            })
+        }
+        for raw in keys {
+            let .Some(key) = canonical(raw) else { continue }
+            if positions.lookup(key) is .Some(slot) {
+                if !out[slot].ids.contains(row.action.id) { out[slot].ids.push(row.action.id.clone()) }
+            } else {
+                positions.insert(key.clone(), out.len())
+                out.push(Claim { chord: key.clone(), ids: [row.action.id.clone()] })
+            }
+        }
+    }
+    out
+}
+
+fn compile(q: Input) -> Vec<Binding> {
+    let out = Vec.new<Binding>()
+    let positions = Map.new<str, u64>()
+    for user in [false, true] {
+        for claim in claims(q, user) {
+            let item = Binding { chord: claim.chord.clone(), id: claim.ids[claim.ids.len() - 1].clone() }
+            if positions.lookup(claim.chord) is .Some(slot) {
+                out[slot] = move item
+            } else {
+                positions.insert(claim.chord.clone(), out.len())
+                out.push(move item)
+            }
+        }
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Vec<Binding>>(compile)?
+}
+
+test "aliases collide" { assert canonical("ctrl+k") == .Some("⌃K") }
+test "invalid replacements suppress defaults" {
+    let a = pilots.binding_defaults.Action { id: "a", defaults: ["⌘K"] }
+    assert compile(Input { platform: "mac", rows: [Row { action: a, keys: ["⇧K"] }] }).is_empty()
+}

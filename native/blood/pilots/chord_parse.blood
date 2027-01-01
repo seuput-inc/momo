@@ -61,7 +61,7 @@ pub fn parts(input: str) -> Option<Chord> {
     .Some(move chord)
 }
 
-fn parse(input: str) -> Option<Chord> {
+pub fn parse(input: str) -> Option<Chord> {
     let .Some(c) = parts(input) else { return .None }
     if !c.ctrl && !c.alt && !c.meta { return .None }
     .Some(move c)

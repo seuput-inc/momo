@@ -1,5 +1,6 @@
 import {
 	actionKbd,
+	compileKeymap,
 	KEYMAP_ACTIONS,
 	type KeymapAction,
 	platformDefaults,
@@ -35,5 +36,26 @@ export function verifyBindings(compare: Compare) {
 		"binding_reserved",
 		platforms.flatMap(platform => groups.map(group => ({ platform, group, entries: RESERVED_CHORDS }))),
 		({ platform, group }) => (group ? reservedChordsForGroup(group, platform) : reservedChords(platform)),
+	);
+	const choices = [[], ["⌘K"], ["⌃K", "ctrl+k"], ["Ctrl+R"], ["⌘N", "⌃N"], ["⇧A", "??"], ["⌃P", "⌘K"], ["⌃G", "⌃U"]];
+	const table = KEYMAP_ACTIONS.slice(0, 3).map((action, i) => ({
+		...action,
+		defaults: [["⌘K", "⌃P"], ["⌃K"], ["⌘N", "⌘K"]][i],
+		windowsDefaults: i === 2 ? ["⌃N"] : undefined,
+	}));
+	const batches = platforms.flatMap(platform =>
+		choices.flatMap(a =>
+			choices.flatMap(b =>
+				choices.map(c => ({
+					platform,
+					rows: table.map((action, i) => ({ action, keys: [a, b, c][i] })),
+				})),
+			),
+		),
+	);
+	const overrides = (rows: (typeof batches)[number]["rows"]) =>
+		Object.fromEntries(rows.map(({ action, keys }) => [action.id, keys]));
+	compare("binding_compile", batches, ({ platform, rows }) =>
+		[...compileKeymap(table, overrides(rows), platform)].map(([chord, id]) => ({ chord, id })),
 	);
 }
