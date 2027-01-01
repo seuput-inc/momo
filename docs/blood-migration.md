@@ -2129,3 +2129,69 @@ Rust was deferred with 12 checks waiting and 5.3 GiB free at startup.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 6,721 | 372 | 487,331 |
+
+## Milestone 76
+
+### Release and visual checks ranked by reuse
+
+The first local tool replays artifacts without launching the app. It does not
+change the release gate. [package.json](../package.json) points to scripts
+and Playwright. The specs are in `e2e/`, with no root `tests/` directory.
+[release.yml](../.github/workflows/release.yml) runs packaged Tauri smoke
+and update gates. [windows-app-set.yml](../.github/workflows/windows-app-set.yml)
+shards Windows `@smoke`. The full Playwright run is separate.
+
+| Order | Code and reusable input | Blood scope | Keep with the current host |
+| --- | --- | --- | --- |
+| 1a local | [First launch](../e2e/first-launch-window.e2e.ts#L77), [Preview](../e2e/preview.e2e.ts#L224), [before paint](../e2e/window-before-paint.e2e.ts#L89) | Replay color counts, luma and Preview paint. Later consider before-paint point samples. | [Sharp conversion](../e2e/screenshot-bitmap.ts), timing, PowerShell compositor capture, WebView and native Preview surfaces |
+| 1b local | [Usage geometry JSON](../e2e/sidebar-usage-layout.e2e.ts#L49), [narrow layout](../e2e/narrow-layout.e2e.ts#L15) | Replay popover bounds, font, visibility and clipping. Later add horizontal overflow and detail width. | DOM, font loading, CSS, accessibility queries and interactions |
+| 1c local | [Package scan](../scripts/verify-no-node.ts#L186), release.yml lines 721 and 1419 | Batch Node basename decisions on a staged tree | Filesystem traversal, required executables, bundled browser and Electron checks, process tracing |
+| 2a cross-platform | [check:contracts](../scripts/check-contracts.ts), [captured rows](../scripts/check-captured-tables.ts#L39), [phone budget](../scripts/check-main-bundle.ts#L763) | Compare ordered rows and static chunk totals, reject desktop imports | [Peer tests](../scripts/tooling/peer-contract.test.ts), Git reads, parsing, graph extraction and [input freshness](../scripts/build-cache.ts#L117). A skipped stale bundle still needs the release build. |
+| 2b profile first | [licenses:check](../scripts/generate-third-party-notices.ts#L1086), [build:native](../scripts/build-native.ts#L143) | Compare normalized lists or manifest fields only if repeated scans justify the cost | Dependency resolution, license texts and policy, hashing, compiler inputs, Cargo, staging and signing |
+| Retain | [Playwright config](../playwright.config.ts#L38), [shell launcher](../e2e/fixture/shell-launch.ts), [web performance](../e2e/web-perf.e2e.ts#L384), [native smoke](../scripts/tauri-native-smoke.ts) | Consume recorded measurements only | Chromium and WebKit rendering, real OS windows, upgrade tests, fixture lifecycle, retries and traces |
+
+The installed ego-browser 2.3.1 exposes `goto`, `evaluate`, `screenshot` and
+CDP. The mentions in `scripts/sync-pstack.ts` are instructions, not a test
+adapter. For a local pass, start the loopback [Vite fixture](../vite.harness.config.ts),
+reuse a task tab, set the viewport and device scale, open the blocked usage
+fixture and collect the same DOM fields as the spec. Blood can decide whether
+the captured result fails. Browser control still needs the JS driver.
+Playwright locators, assertions, isolated profiles and the Tauri launch alias
+are not drop-in APIs in ego-browser. Keep stock Preview browser selection.
+
+Replaying avoids another launch and capture. The Windows spec records a cold
+PowerShell capture taking over 10 seconds. That is not a CI saving for a
+required fresh run. Before CI adoption, replay identical known-good and
+known-bad artifacts on macOS 14 and Windows x64, pin fonts, DPI, viewport
+and browser revisions, require matching decisions, measure end-to-end time
+including startup and transfer, and retain the original gate on errors.
+Keep Blood 0.0.28 local until platform and MIT notice checks pass.
+
+### Local replay
+
+Run from the repo root with the pinned compiler installed and a private
+`MOMO_SCRATCH_DIR`. Build once per source change. Pass only a trusted local
+binary. A failing input or a tool error gives a nonzero exit code.
+
+```sh
+D="${MOMO_SCRATCH_DIR:?}"
+(cd native/blood/pilots && ../.local/0.0.28/blood build pilots.preflight_frame.main -o "$D/frame")
+bun native/blood/preflight.ts screen "$D/frame" "$D/status-usage-860.png"
+```
+
+Use `screen` for the first-launch inset, `renderer` for renderer color
+diversity or `preview` for the native child paint predicate. A dark flat
+image can pass Preview alone. PNGs up to 16,777,216 pixels use premultiplied
+BGRA on stdin. The three decisions are independent. The sampled deviation
+is reported in thousandths, with the unrounded value used for the decision.
+
+The TS fixtures mirror the inline Playwright predicates because importing
+a spec registers tests. Review both when thresholds change. For two local
+ego-browser captures (1280×560 and 1280×860, DPR 1), statistics agreed.
+After one warmup, ten runs per frame gave median TS times of 1.00 and
+1.47 ms, versus 4.15 and 4.53 ms with Blood startup and pipe transfer.
+Both started with decoded BGRA. Keep the in-process TS hot path.
+
+| Blood pilot | Reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
+| --- | --- | ---: | ---: | --- | ---: |
+| preflight_frame | pixelStats and Preview paint | 982 | 44.52 | accept eight colors | 4 |
