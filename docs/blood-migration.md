@@ -1232,3 +1232,18 @@ helpers in [keymap.ts](../src/renderer/lib/keymap.ts).
 | chord_serialize | serializeChord | 1,424 | 29.24 | invert Option flag |
 | chord_platform | platformChord | 5,914 | 33.70 | keep Command on Windows |
 | chord_format | formatChord | 5,914 | 36.21 | rename Win modifier |
+| chord_shortcut | formatShortcut | 5,928 | 30.08 | invert duplicate check |
+
+Fixtures exercise all 16 modifier masks, textual aliases, glyphs, function
+key bounds, literal separators and invalid labels. Windows defaults map
+Command to Control before deduplication, while a literal Command binding
+displays Win. Both platforms are parameters here. These checks exclude OS
+event delivery, malformed UTF-16 and inherited object property names.
+
+Eight heavy jobs were waiting with 13 GiB free at startup. Rust checks
+remain pending.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 22,137 | 212 | 215,264 |

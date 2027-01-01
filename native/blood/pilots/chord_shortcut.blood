@@ -1,0 +1,27 @@
+namespace pilots.chord_shortcut
+
+fn shortcut(q: pilots.chord_platform.Input) -> str {
+    if q.platform == "mac" { return pilots.chord_format.display(q) }
+    let labels = Vec.new<str>()
+    for part in q.label.split(" / ") {
+        let mapped = pilots.chord_platform.map_key(pilots.chord_platform.Input {
+            label: part.clone(), platform: "windows",
+        })
+        let name = pilots.chord_format.display(pilots.chord_platform.Input {
+            label: move mapped, platform: "windows",
+        })
+        if !labels.contains(name) { labels.push(move name) }
+    }
+    std.text.join(labels, " / ")
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.chord_platform.Input, str>(shortcut)?
+}
+
+test "deduplicate after mapping" {
+    assert shortcut(pilots.chord_platform.Input { label: "⌘K / ⌃K", platform: "windows" }) == "Ctrl+K"
+}
+test "preserve Mac alternatives" {
+    assert shortcut(pilots.chord_platform.Input { label: "⎋ / ⎋", platform: "mac" }) == "Esc / Esc"
+}

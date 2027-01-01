@@ -1,4 +1,4 @@
-import { formatChord, parseChord, platformChord, serializeChord } from "../../src/renderer/lib/keymap";
+import { formatChord, formatShortcut, parseChord, platformChord, serializeChord } from "../../src/renderer/lib/keymap";
 import type { Compare } from "./verify";
 export function verifyChords(compare: Compare) {
 	const keys = [
@@ -59,4 +59,13 @@ export function verifyChords(compare: Compare) {
 	const samples = [...labels].flatMap(label => platforms.map(platform => ({ label, platform })));
 	compare("chord_platform", samples, ({ label, platform }) => platformChord(label, platform));
 	compare("chord_format", samples, ({ label, platform }) => formatChord(label, platform));
+	const alternatives = new Set(["", " / ", " / ⌘A", "⌘A / ", "⌘⎋ / ⌃⎋ / ⎋", "⌘A/⌃A", "⌘A / ⌃B / ⌘A"]);
+	for (const label of labels) {
+		alternatives.add([label, label.replaceAll("⌘", "⌃"), "⌥T", label].join(" / "));
+	}
+	compare(
+		"chord_shortcut",
+		[...alternatives].flatMap(label => platforms.map(platform => ({ label, platform }))),
+		({ label, platform }) => formatShortcut(label, platform),
+	);
 }
