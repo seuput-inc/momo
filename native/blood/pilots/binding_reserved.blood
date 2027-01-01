@@ -1,0 +1,38 @@
+namespace pilots.binding_reserved
+
+@derive(std.Json)
+pub struct Entry {
+    id: str, labelKey: str, chord: str, hotkeyGroup: str,
+    @std.Json(omit_empty)
+    macOnly: Option<bool> = .None,
+}
+
+@derive(std.Json)
+pub struct Input { platform: str, group: Option<str>, entries: Vec<Entry> }
+
+pub fn reserved(q: Input) -> Vec<Entry> {
+    let out = Vec.new<Entry>()
+    for entry in q.entries {
+        if q.group is .Some(group) && entry.hotkeyGroup != group { continue }
+        if entry.macOnly == .Some(true) && q.platform == "windows" { continue }
+        let row = entry.clone()
+        row.chord = pilots.chord_platform.map_key(pilots.chord_platform.Input {
+            label: entry.chord.clone(), platform: q.platform.clone(),
+        })
+        out.push(move row)
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Vec<Entry>>(reserved)?
+}
+
+test "skip Mac-only reservations on Windows" {
+    let e = Entry { id: "x", labelKey: "title", chord: "⌃A", hotkeyGroup: "input", macOnly: .Some(true) }
+    assert reserved(Input { platform: "windows", group: .None, entries: [e] }).is_empty()
+}
+test "group filters preserve native bindings" {
+    let e = Entry { id: "y", labelKey: "title", chord: "⌘N", hotkeyGroup: "native" }
+    assert reserved(Input { platform: "windows", group: .Some("native"), entries: [e] })[0].chord == "⌃N"
+}

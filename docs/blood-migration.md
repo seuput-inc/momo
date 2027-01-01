@@ -1257,3 +1257,4 @@ with [keymap.ts](../src/renderer/lib/keymap.ts) using explicit platform argument
 | --- | --- | ---: | ---: | --- |
 | binding_defaults | platformDefaults | 146 | 42.50 | invert mapped key membership |
 | binding_primary | actionKbd | 570 | 70.88 | invert override presence |
+| binding_reserved | reservedChords and reservedChordsForGroup | 6 | 37.84 | reverse Mac-only exclusion |
