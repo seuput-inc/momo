@@ -19,7 +19,7 @@ use crate::agentctl::service::host::{BACKEND_CHANGED, Deadline, HostState, windo
 use crate::agentctl::service::js::one_line;
 use crate::agentctl::service::messages::sent_answer;
 use crate::agentctl::service::ptc::{self, OpStatus};
-use crate::agentctl::service::resolve::{DeviceScope, Wanted};
+use crate::agentctl::service::resolve::{DeviceScope, Wanted, local_device};
 use crate::agentctl::service::text::{
     folder_key, label, open_in_text, response_data, start_failure, with_dispatch,
 };
@@ -2743,7 +2743,7 @@ pub(super) fn follows_up(one: &OpenOne) -> bool {
 /// Resolve links before checking the folder, outside the queue lock.
 pub(super) fn system_task(one: &OpenOne) -> bool {
     one.memory_relief == Some(true)
-        && one.device.is_none()
+        && one.device.as_deref().is_none_or(local_device)
         && one.reopen.is_none()
         && one.restore != Some(true)
         && one.item.is_some()
