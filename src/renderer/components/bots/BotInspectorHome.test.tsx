@@ -1084,7 +1084,7 @@ describe("the bot Home's items in progress (#79)", () => {
 	it("shows why work is paused, but keeps review and approval visible", async () => {
 		const owner: Bot = { ...bot, paused: true, workers: [{ ...runner, state: "idle" }] };
 		const paused = item("paused", 7, { wait: { text: "Check schedule" } });
-		const row = await show(owner, [linked, paused, waiting]);
+		const row = await show(owner, [{ ...linked, stage: "review" }, paused, waiting]);
 		expect(openItemIds()).toEqual([linked.id, waiting.id, paused.id]);
 		expect(row(paused.id)?.textContent).toContain("Waiting");
 		expect(row(paused.id)?.textContent).toContain("Paused · Check schedule");
@@ -1299,7 +1299,7 @@ describe("the bot Home's items in progress (#79)", () => {
 		expect(field()?.getAttribute("data-particles")).toBe("idle");
 	});
 
-	it("keeps the working rate and particle drift through Bash and clears both for review", async () => {
+	it("clears the rate and particles when Bash ends without starting a review", async () => {
 		vi.useFakeTimers();
 		useBotsStore.setState({ hostLive: () => true });
 		const readings = [
@@ -1326,8 +1326,8 @@ describe("the bot Home's items in progress (#79)", () => {
 			expect(row(linked.id)?.querySelector("[data-particles]")?.getAttribute("data-particles")).toBe("flowing");
 			await act(async () => vi.advanceTimersByTimeAsync(1000));
 		}
-		expect(row(linked.id)?.getAttribute("data-inspector-item-state")).toBe("review");
-		expect(row(linked.id)?.querySelector('[data-item-glyph="review"]')).not.toBeNull();
+		expect(row(linked.id)?.getAttribute("data-inspector-item-state")).toBe("working");
+		expect(row(linked.id)?.querySelector('[data-item-glyph="working"]')).not.toBeNull();
 		expect(row(linked.id)?.querySelector('[data-working-arc], [data-item-glyph="done"]')).toBeNull();
 		expect(row(linked.id)?.querySelector("[data-inspector-item-rate]")).toBeNull();
 		expect(row(linked.id)?.querySelector("[data-particles]")).toBeNull();
@@ -1424,10 +1424,11 @@ describe("the bot Home's items in progress (#79)", () => {
 		expect(globalThis.document.querySelectorAll("[data-particles]").length).toBe(2);
 	});
 
-	it("draws no particles behind a row whose worker finished with a branch", async () => {
-		const reviewer = { ...runner, state: "idle" as const };
-		const row = await show({ ...bot, workers: [reviewer] }, [{ ...linked, usageTotal: 2_400_000 }]);
-		expect(row(linked.id)?.getAttribute("data-inspector-item-state")).toBe("review");
+	it("shows an idle branch waiting for CI in progress without particles", async () => {
+		const owner: Bot = { ...bot, workers: [{ ...runner, state: "idle" }] };
+		const row = await show(owner, [{ ...linked, workerPresence: "idle", usageTotal: 2_400_000 }]);
+		expect(row(linked.id)?.getAttribute("data-inspector-item-state")).toBe("working");
+		expect(row(linked.id)?.textContent).toContain("Worker idle");
 		expect(row(linked.id)?.querySelector("[data-particles]")).toBeNull();
 	});
 
@@ -1440,6 +1441,7 @@ describe("the bot Home's items in progress (#79)", () => {
 			useBotsStore.setState({ hostLive: () => true });
 			const built = item("work-755", 755, {
 				title: "Stream the journal",
+				stage: "review",
 				links: [
 					{ kind: "session", ref: runner.session },
 					...(by === "its item" ? [{ kind: "session" as const, ref: "/s/look.jsonl" }] : []),
@@ -1485,6 +1487,7 @@ describe("the bot Home's items in progress (#79)", () => {
 			const planned = item("plan-760", 760, { title: "Next", status: "planned" });
 			const merge = item("work-900", 900, {
 				title: "Another branch",
+				stage: "merge",
 				links: [{ kind: "session", ref: "/s/other.jsonl" }],
 			});
 			const other = {
@@ -1704,7 +1707,7 @@ describe("the bot Home's items in progress (#79)", () => {
 			state: "working",
 		};
 		const row = await show({ ...bot, workers: [builder, twin] }, [linked]);
-		expect(row(linked.id)?.getAttribute("data-inspector-item-state")).toBe("review");
+		expect(row(linked.id)?.getAttribute("data-inspector-item-state")).toBe("working");
 		expect([...document.querySelectorAll("[data-bot-worker] span.font-medium")].map(e => e.textContent)).toEqual([
 			"Unrelated",
 		]);
@@ -2076,12 +2079,12 @@ describe("the bot Home's items in progress (#79)", () => {
 			closed("done-309", 309, 1),
 			work("run-320", 320),
 			item("plan-322", 322, { status: "planned" }),
-			work("review-319", 319),
+			{ ...work("review-319", 319), stage: "review" as const },
 			closed("done-315", 315, 3),
 			work("run-311", 311),
 			item("lead-317", 317, { status: "working" }),
 			item("wait-321", 321, { status: "waiting" }),
-			work("review-316", 316),
+			{ ...work("review-316", 316), stage: "review" as const },
 			closed("done-314", 314, 2),
 			// Its worker stopped without a branch: nothing to merge, so it reads with the ones no worker is at.
 			work("idle-312", 312),
@@ -2123,7 +2126,7 @@ describe("the bot Home's items in progress (#79)", () => {
 			"done-310",
 		]);
 		expect(rows.slice(5, 7).map(row => row.getAttribute("data-inspector-item-state"))).toEqual(["review", "review"]);
-		// When a worker finishes, its row moves down into the review group in number order.
+		// When review is requested, the row moves into the review group in number order.
 		await show(
 			{
 				...owner,
@@ -2131,7 +2134,7 @@ describe("the bot Home's items in progress (#79)", () => {
 					entry.session === session("run-318") ? { ...entry, state: "idle" as const } : entry,
 				),
 			},
-			items,
+			items.map(entry => (entry.id === "run-318" ? { ...entry, stage: "review" } : entry)),
 		);
 		expect(openItemIds()).toEqual([
 			"run-311",
@@ -2168,7 +2171,7 @@ describe("the bot Home's items in progress (#79)", () => {
 		{ device: "paired-host", sheet: false },
 		{ device: undefined, sheet: true },
 	])(
-		"moves a branchless worker from idle to review when its done report arrives (#564, %o)",
+		"keeps a branchless worker in progress after a done report without review (%o)",
 		async ({ device, sheet }) => {
 			const owner: Bot = { ...bot, device, workers: [{ ...runner, branch: null, state: "idle" }] };
 			const idle = { ...linked, links: [{ kind: "session", ref: runner.session, state: "done" }] } satisfies Item;
@@ -2194,11 +2197,11 @@ describe("the bot Home's items in progress (#79)", () => {
 			await act(async () =>
 				useBotsStore.setState({ state: { bots: [owner], items: feed.open.map(it => ({ ...it, device })) } }),
 			);
-			expect(openItemIds()).toEqual([inProgress.id, idle.id, waiting.id]);
-			expect(row(idle.id)?.getAttribute("data-inspector-item-state")).toBe("review");
-			expect(activity()).toBe("In review");
-			expect(row(idle.id)?.querySelector("[data-bot-item-worker-done]")?.textContent).toBe(activity());
-			expect(row(idle.id)?.querySelector('[data-item-glyph="review"]')).not.toBeNull();
+			expect(openItemIds()).toEqual([idle.id, inProgress.id, waiting.id]);
+			expect(row(idle.id)?.getAttribute("data-inspector-item-state")).toBe("working");
+			expect(activity()).toBe("Idle");
+			expect(row(idle.id)?.querySelector("[data-bot-item-worker-done]")).toBeNull();
+			expect(row(idle.id)?.querySelector('[data-item-glyph="working"]')).not.toBeNull();
 			expect(row(idle.id)?.querySelector("[data-inspector-item-elapsed], [data-particles]")).toBeNull();
 			expect(row(waiting.id)?.textContent).toContain("Waiting");
 			expect(document.querySelector(`[data-inspector-needs-you="${asking.id}"]`)).not.toBeNull();
@@ -2207,7 +2210,7 @@ describe("the bot Home's items in progress (#79)", () => {
 
 	it.each([false, true])("keeps review status and tokens without a Merge button (sheet=%s)", async sheet => {
 		const owner: Bot = { ...bot, workers: [{ ...runner, state: "idle" }] };
-		const row = await show(owner, [{ ...linked, usageTotal: 18_400 }], sheet);
+		const row = await show(owner, [{ ...linked, stage: "review", usageTotal: 18_400 }], sheet);
 		if (sheet) await click('[data-panel-section="items"] [data-row-hit]');
 		const line = row("work-2");
 		expect(line?.getAttribute("data-inspector-item-state")).toBe("review");

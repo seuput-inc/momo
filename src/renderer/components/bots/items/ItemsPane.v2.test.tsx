@@ -503,7 +503,7 @@ it("counts a merged item once as done without losing its publication status on t
 	expect(item.status).toBe("working");
 });
 
-it("keeps a reported worker in review on the paired list and detail until a session resumes", async () => {
+it("keeps a done report without review in progress on the paired list and detail", async () => {
 	item.links = [{ kind: "session", ref: "/worker", state: "done" }];
 	item.events.push({ id: 53, at, actor: "bot", kind: "worker", state: "done", link: "/worker" });
 	publish();
@@ -511,13 +511,13 @@ it("keeps a reported worker in review on the paired list and detail until a sess
 	const row = '[data-bot-item="7"]';
 	const mark = (where: string) =>
 		document.querySelector(`${where} [data-item-glyph]`)?.getAttribute("data-item-glyph");
-	expect(mark(row)).toBe("review");
-	expect(document.querySelector(`${row} [data-bot-item-worker-done]`)?.textContent).toBe("In review");
+	expect(mark(row)).toBe("working");
+	expect(document.querySelector(`${row} [data-bot-item-worker-done]`)).toBeNull();
 	expect(itemsV2).not.toHaveBeenCalled();
 	await click('[data-bot-item-open="i"]');
 	const detail = '[data-bot-item-status="working"]';
-	expect(mark(detail)).toBe("review");
-	expect(document.querySelector(`${detail} [data-bot-item-worker-done]`)).not.toBeNull();
+	expect(mark(detail)).toBe("working");
+	expect(document.querySelector(`${detail} [data-bot-item-worker-done]`)).toBeNull();
 	await click("[data-bot-item-back]");
 	await act(async () => {
 		item.version++;
@@ -560,6 +560,7 @@ it("shows a cross review on the row and page and waits for a verdict when the re
 	const look = {
 		session: "/look",
 		title: "Cross review",
+		reviewer: true as const,
 		cwd: "/w/7",
 		branch: null,
 		since: at,
@@ -619,8 +620,8 @@ it("distinguishes an idle branch from a completed item or failed session on its 
 			),
 		);
 	await show();
-	expect(document.querySelector('[data-bot-item-status] [data-item-glyph="review"]')).not.toBeNull();
-	expect(document.querySelector("[data-bot-item-worker-done]")?.textContent).toBe("In review");
+	expect(document.querySelector('[data-bot-item-status] [data-item-glyph="working"]')).not.toBeNull();
+	expect(document.querySelector("[data-bot-item-worker-done]")).toBeNull();
 	expect(document.querySelectorAll('[data-bot-item-link="session"]')).toHaveLength(1);
 	expect(document.querySelector('[data-bot-item-link="session"] [data-item-glyph="failed"]')).not.toBeNull();
 	for (const status of ["done", "canceled"] as const) {

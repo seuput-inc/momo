@@ -442,6 +442,7 @@ function WorkingItemRow({
 	const compactModel = live.model ? <WorkerModel model={live.model} speed={live.speed} /> : null;
 	const name = `#${item.number} ${item.title}`;
 	const atWork = worker?.state === "working";
+	const idle = worker?.state === "idle" && !line;
 	const sample = !pending && fresh ? live.tokensPerSecond : undefined;
 	const rate = roundedBotRate(sample);
 	const since = pending ? undefined : live.since;
@@ -453,7 +454,7 @@ function WorkingItemRow({
 		: (callLine(live) ??
 			phaseLabel(live.phase, t) ??
 			reason ??
-			(worker && !atWork && !line ? t("bots.workers.state.idle") : reviewing ? "" : label));
+			(idle ? t("bots.workers.state.idle") : reviewing ? "" : label));
 	const side = pending ? null : (live.progress ?? compactModel);
 	const quick = actions && worker !== undefined && (canOpenWorker(worker, bot) || canStopWorker(worker, bot, online));
 	// The item's total is all the work on it, so it is the row's only while one worker has it to itself: a reviewer, or
@@ -471,7 +472,7 @@ function WorkingItemRow({
 			data-inspector-open-item={item.id}
 		>
 			{/* The field and elapsed clock belong only to work in progress. */}
-			{!pending && !reason && <ItemParticles seed={item.id} tokens={total} tokensPerSecond={sample} />}
+			{!pending && !reason && !idle && <ItemParticles seed={item.id} tokens={total} tokensPerSecond={sample} />}
 			<span className="flex items-center gap-1.5">
 				<ItemStatusIcon live={pending || atWork || line !== undefined || itemLive(item)} status={status} />
 				{group && <BotAvatar bot={bot} size={16} />}
