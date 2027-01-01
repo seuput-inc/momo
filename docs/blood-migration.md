@@ -1686,3 +1686,18 @@ Both heavy slots were in use with 18 jobs waiting and 16 GiB free.
 | device_auto | autoDeviceColor | 11,638 | 39.42 | change multiplier |
 | device_header | deviceColorOf | 4,256 | 46.72 | reverse local default |
 | device_saved | parseSidebarFolds (deviceColors) | 532 | 38.17 | invert choice validation |
+| device_hosts | parseSidebarFolds (knownHosts) | 618 | 41.30 | stop one host early |
+
+Synthetic IDs include all 11,172 precomposed Hangul syllables as suffixes,
+supplementary code points and long strings. Saved colors retain the last
+50 valid entries in JavaScript enumeration order. Hosts retain the first
+50 distinct valid IDs, including those with empty names. The adapter maps
+non-string choices to an invalid empty string and compares offline status
+as a boolean on typed host records. No paired devices or storage are used.
+
+One of two heavy slots was in use with 17 jobs waiting and 16 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 17,091 | 297 | 382,140 |

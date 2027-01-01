@@ -75,4 +75,24 @@ export function verifyHostColors(compare: Compare) {
 				value,
 			})),
 	);
+	const entries = keys.flatMap(id => keys.flatMap(name => [true, false].map(offline => ({ id, name, offline }))));
+	const rosters = entries.flatMap(entry => {
+		const next = { id: entry.id, name: "next", offline: !entry.offline };
+		return [[entry], [entry, next], [next, entry]];
+	});
+	for (const size of sizes) {
+		const rows = Array.from({ length: size }, (_, i) => ({ id: "id" + i, name: "host" + i, offline: i % 2 === 0 }));
+		rosters.push(
+			rows,
+			[...rows, ...rows.toReversed()],
+			[...rows.slice(0, 1), ...rows, { id: "extra", name: "", offline: false }],
+		);
+	}
+	compare("device_hosts", rosters, knownHosts =>
+		parseSidebarFolds({ knownHosts }).knownHosts.map(({ id, name, offline }) => ({
+			id,
+			name,
+			offline: offline === true,
+		})),
+	);
 }
