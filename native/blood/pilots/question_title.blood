@@ -1,0 +1,45 @@
+namespace pilots.question_title
+
+@derive(std.Json)
+struct Question { text: str }
+
+@derive(std.Json)
+struct Row { source: str, title: str, service: str = "", question: Question }
+
+fn strip(name: str, prefix: str) -> str {
+    if name.starts_with(prefix) { return name[prefix.len()..name.len()].clone() }
+    name.clone()
+}
+
+fn tool(name: str) -> str {
+    let base = strip(strip(name, "MCP Tool "), "default_api:")
+    for prefix in ["mcp__momo__", "mcp__momo_", "mcp_momo__", "mcp_momo_", "momo/", "momo:"] {
+        if base.starts_with(prefix) { base = strip(base, prefix); break }
+    }
+    if base == "momo_ui" || base == "a2ui" || base == "momo_a2ui" { return "momo_ui" }
+    name.clone()
+}
+
+fn title(q: Row) -> str {
+    if q.source == "access" {
+        let service = if q.service.is_empty() { "" } else { "bots.connectors.service.${q.service}" }
+        return "bots.needs.access:${q.title}|${service}"
+    }
+    let text = q.question.text
+    if q.source == "approval" {
+        if text.is_empty() { return "bots.needs.approval" }
+        let prefix = "Allow tool: "
+        if text.starts_with(prefix) {
+            let name = pilots.js_text.trim(strip(text, prefix))
+            if !name.is_empty() { return "workBoard.approve:${tool(name)}" }
+        }
+    }
+    text.clone()
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Row, str>(title)?
+}
+
+test "legacy display alias" { assert tool("MCP Tool default_api:momo/a2ui") == "momo_ui" }
+test "unknown tool keeps its prefix" { assert tool("momo/other") == "momo/other" }

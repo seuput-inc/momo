@@ -1417,3 +1417,4 @@ with [question-history.ts](../src/renderer/lib/question-history.ts).
 | --- | --- | ---: | ---: | --- |
 | question_split | splitAnswer | 1,701 | 33.74 | retain delimiter space before trimming |
 | question_answer | historyAnswer | 2,952 | 30.21 | swap access and approval labels |
+| question_title | historyQuestion | 606 | 34.84 | misidentify legacy tool alias |
