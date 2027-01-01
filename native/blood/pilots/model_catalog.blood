@@ -21,18 +21,7 @@ fn label(text: str) -> str {
 fn concrete(raw: str) -> bool {
     let id = std.text.ascii_lower_str(pilots.js_text.trim(raw))
     if id.is_empty() || id.ends_with("/@default") { return false }
-    let normalized = ""
-    let space = false
-    for c in label(id).chars() {
-        if pilots.js_text.whitespace(c) {
-            if !space { normalized.push_char(std.text.Char(32)) }
-            space = true
-        } else {
-            normalized.push_char(c)
-            space = false
-        }
-    }
-    match normalized {
+    match pilots.one_line.collapse(label(id)) {
         "default" | "@default" | "default model" | "@default model" |
             "기본값" | "기본 모델" | "기본모델" => false,
         _ => true,

@@ -1,22 +1,11 @@
 namespace pilots.query_clean
 
 fn clean(raw: str) -> str {
-    let out = ""
-    let leading = true
-    let space = false
+    let text = pilots.js_text.trim(raw)
+    let start: u64 = 0
     // Trim only before stripping the slash prefix. "/ go" keeps its space.
-    for c in pilots.js_text.trim(raw).chars() {
-        if leading && c == 47 { continue }
-        leading = false
-        if pilots.js_text.whitespace(c) {
-            if !space { out.push(" ") }
-            space = true
-        } else {
-            out.push_char(c)
-            space = false
-        }
-    }
-    out
+    while start < text.len() && text.byte(start) == 47 { start += 1 }
+    pilots.one_line.collapse(text[start..text.len()])
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {

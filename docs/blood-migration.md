@@ -1112,3 +1112,13 @@ Rust checks were deferred with ten heavy jobs queued and 4.8 GiB free at startup
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 7,516 | 187 | 154,000 |
+
+## Milestone 39
+
+[Formatting fixtures](../native/blood/formats.ts) compare pure helpers in
+[format.ts](../src/renderer/lib/format.ts). The query and model pilots share
+whitespace collapsing with one_line while keeping their own trimming rules.
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| one_line | oneLine | 710 | 97.16 | invert gap guard |
