@@ -41,6 +41,7 @@ interface PreloadHarnessOptions {
 	onRegions?: (payload: { width: number; height: number; cells: unknown[] }) => unknown | Promise<unknown>;
 	onWindowControl?: (payload: Record<string, unknown>) => unknown | Promise<unknown>;
 	onInvoke?: (channel: string, args: unknown[]) => unknown | Promise<unknown>;
+	invokeError?: string;
 }
 
 async function createPreloadHarness(options: PreloadHarnessOptions = {}) {
@@ -140,6 +141,7 @@ async function createPreloadHarness(options: PreloadHarnessOptions = {}) {
 					}
 					return options.onWindowControl ? await options.onWindowControl(payload) : null;
 				}
+				if (args.kind === "invoke" && options.invokeError) return { error: { message: options.invokeError } };
 				if (args.kind === "invoke" && options.onInvoke) {
 					return { value: await options.onInvoke(payload.channel, payload.args) };
 				}
@@ -180,6 +182,28 @@ async function createPreloadHarness(options: PreloadHarnessOptions = {}) {
 }
 
 describe("tauri preload refusals", () => {
+	it.each(["rejected", "answered"])("keeps %s vault failures out of diagnostics and renderer errors", async kind => {
+		const secret = "synthetic-test-only";
+		const reflected = new Error(`vault failure ${secret}`);
+		const harness = await createPreloadHarness(
+			kind === "rejected" ? { onInvoke: () => Promise.reject(reflected) } : { invokeError: reflected.message },
+		);
+		const { omp, __ompDiagnostics } = harness.context as {
+			omp: OmpApi;
+			__ompDiagnostics: { events: string[]; calls: { failed: number } };
+		};
+		if (!omp.preview.vault) throw new Error("Native vault unavailable");
+		const failure = await omp.preview
+			.vault({ action: "vaultSave", url: "https://example.org/", account: "Test", field: "password", secret })
+			.then(
+				() => "",
+				(error: Error) => error.message,
+			);
+		expect(__ompDiagnostics.calls.failed).toBe(1);
+		expect(JSON.stringify(__ompDiagnostics.events).includes(secret)).toBe(false);
+		expect(failure).toBe("Preview vault operation failed");
+	});
+
 	it("names a refusal's code in its message once, and only a code the page words", async () => {
 		const refusals: Record<string, { code: string; message: string }> = {
 			"a:known": { code: "already_answered", message: "Another window already answered this request" },

@@ -108,6 +108,8 @@ struct State {
     sessions: Vec<String>,
     relay_detaching: bool,
     disposed: bool,
+    revision: u64,
+    revoked: bool,
     url: String,
     title: String,
     latest: String,
@@ -150,6 +152,41 @@ fn on_page(wc: u64) -> Option<Arc<Link>> {
         .get(&wc)
         .and_then(|link| links.by_link.get(link))
         .cloned()
+}
+
+/// Captured before a host step, usable only on this document and attachment.
+/// Navigation, user takeover and detach synchronize with submission on State.
+pub(in crate::preview) struct VaultGrant {
+    link: Arc<Link>,
+    app: super::driver::App,
+    binding: String,
+    revision: u64,
+}
+
+impl VaultGrant {
+    pub(in crate::preview) fn current(&self) -> bool {
+        self.with_access(|| ()).is_some()
+    }
+
+    pub(in crate::preview) fn with_access<T>(&self, operation: impl FnOnce() -> T) -> Option<T> {
+        let link = &self.link;
+        if link.start.remote
+            || link.start.owner <= 0
+            || !link.driver.current(&self.app)
+            || !super::owned::held(link.start.wc)
+            || !link.live()
+        {
+            return None;
+        }
+        let state = link.state();
+        (state.socket == Socket::Open
+            && !state.disposed
+            && !state.revoked
+            && state.attachment.is_some()
+            && state.binding.as_deref() == Some(&self.binding)
+            && state.revision == self.revision)
+            .then(operation)
+    }
 }
 
 impl Link {
@@ -392,12 +429,13 @@ impl Link {
 
     /// One relay → extension frame; `pong` and anything unknown are no RPC.
     async fn frame(self: &Arc<Self>, frame: String) {
-        let (sessions, binding, disposed) = {
+        let (sessions, binding, disposed, revision) = {
             let state = self.state();
             (
                 state.sessions.clone(),
                 state.binding.clone(),
                 state.disposed,
+                state.revision,
             )
         };
         let step = self
@@ -421,13 +459,67 @@ impl Link {
         let id = step["id"].clone();
         let this = Arc::clone(self);
         self.driver.spawn(Box::pin(async move {
-            let answer = match this.run(&step).await {
+            let outcome = match step["run"].as_str() {
+                Some("vaultList" | "vaultFill") => Ok(this.vault(&step, binding, revision).await),
+                _ => this.run(&step).await,
+            };
+            let answer = match outcome {
                 Ok(result) => json!({"id":id,"result":result}),
                 Err(error) => json!({"id":id,"error":error}),
             };
             let items = this.items.clone();
             let _ = items.send(Item::Answer(answer));
         }));
+    }
+
+    /// Vault steps never reach the shared page's debugger. A new document or
+    /// attachment cannot inherit a prompt that was already on screen.
+    async fn vault(
+        self: &Arc<Self>,
+        step: &Value,
+        binding: Option<String>,
+        revision: u64,
+    ) -> Value {
+        let listing = step["run"] == "vaultList";
+        let refused = if listing {
+            json!({"ids":[]})
+        } else {
+            json!({"success":false})
+        };
+        let Some(binding) = binding else {
+            return refused;
+        };
+        let Some(app) = u64::try_from(self.start.owner)
+            .ok()
+            .and_then(|wc| self.driver.app(wc))
+        else {
+            return refused;
+        };
+        let grant = VaultGrant {
+            link: Arc::clone(self),
+            app,
+            binding,
+            revision,
+        };
+        if !grant.current() {
+            return refused;
+        }
+        let Some(url) = self.facts()["url"].as_str().map(str::to_owned) else {
+            return refused;
+        };
+        if listing {
+            let ids = super::super::vault::list(url).await;
+            return if grant.current() {
+                json!({"ids":ids})
+            } else {
+                refused
+            };
+        }
+        let Some(id) = step["reference"].as_str() else {
+            return refused;
+        };
+        let success = super::super::vault::fill(app.win, url, id.to_owned(), grant).await;
+        json!({"success":success})
     }
 
     /// One step the core made of a relay command, on the page's debugger.
@@ -452,7 +544,7 @@ impl Link {
                     let mut attach = json!({"previewRelay":attachment});
                     if !self.start.remote {
                         let socket = self.core_socket;
-                        let binding = uuid();
+                        let binding = uuid().ok_or("Cannot create a Preview attachment")?;
                         self.rule(
                             "bind",
                             json!({"tab":self.start.wc,"socket":socket,"binding":binding,
@@ -551,20 +643,20 @@ fn mouse_point(params: &Value) -> Option<Value> {
 }
 
 /// A random RFC 4122 version 4 id, for the attachment's binding and the extension's instance.
-fn uuid() -> String {
+fn uuid() -> Option<String> {
     let mut bytes = [0u8; 16];
-    let _ = getrandom::fill(&mut bytes);
+    getrandom::fill(&mut bytes).ok()?;
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!(
+    Some(format!(
         "{}-{}-{}-{}-{}",
         &hex[..8],
         &hex[8..12],
         &hex[12..16],
         &hex[16..20],
         &hex[20..]
-    )
+    ))
 }
 
 /// Dials the relay for `start` and says hello. An error leaves nothing behind.
@@ -584,6 +676,8 @@ pub(super) async fn start(
     let Some(target) = endpoint else {
         return Err(WireError::new("invalid", "Invalid browser relay endpoint"));
     };
+    let instance =
+        uuid().ok_or_else(|| WireError::new("failed", "Cannot create a Preview relay"))?;
     let (items, mut receive) = mpsc::unbounded_channel();
     let core_socket = NEXT_SOCKET.fetch_add(1, Ordering::Relaxed);
     let id = start.link;
@@ -601,6 +695,8 @@ pub(super) async fn start(
             sessions: Vec::new(),
             relay_detaching: false,
             disposed: false,
+            revision: 0,
+            revoked: false,
             url: String::new(),
             title: String::new(),
             latest: String::new(),
@@ -651,7 +747,7 @@ pub(super) async fn start(
     let hello = link
         .rule(
             "hello",
-            json!({"instanceId":format!("momo-preview-{}", uuid()),"page":link.facts(),"attached":link.attached()}),
+            json!({"instanceId":format!("momo-preview-{instance}"),"page":link.facts(),"attached":link.attached()}),
         )
         .await;
     if let Ok(hello) = hello {
@@ -706,6 +802,9 @@ pub(super) async fn end(id: u64) {
 
 /// The table took the page back: the link ends.
 pub(super) fn stop(driver: &Arc<dyn Driver>, id: u64) {
+    if let Some(link) = links().by_link.get(&id) {
+        link.state().revoked = true;
+    }
     driver.spawn(Box::pin(end(id)));
 }
 
@@ -803,6 +902,12 @@ pub(super) fn cdp_detached(data: &Value) {
     });
 }
 
+pub(super) fn leaving(wc: u64) {
+    if let Some(link) = on_page(wc) {
+        link.state().revision += 1;
+    }
+}
+
 /// The page's address and title as the table last saw them; `updated`: it navigated or retitled.
 pub(super) fn page(wc: u64, url: &str, title: &str, updated: bool) {
     let Some(link) = on_page(wc) else {
@@ -810,6 +915,9 @@ pub(super) fn page(wc: u64, url: &str, title: &str, updated: bool) {
     };
     {
         let mut state = link.state();
+        if state.url != url {
+            state.revision += 1;
+        }
         url.clone_into(&mut state.url);
         title.clone_into(&mut state.title);
     }
@@ -964,6 +1072,54 @@ mod tests {
             Arc::new(move |link, report| into.lock().unwrap().push((link, report))),
             heard,
         )
+    }
+
+    #[tokio::test]
+    async fn vault_grants_end_on_navigation_detach_and_takeover() {
+        let wc = 98762;
+        let id = 88952;
+        let driver: Arc<dyn Driver> = Arc::new(Fake::default());
+        let (report, _) = reporter();
+        start(driver.clone(), begin(id, wc, false), report)
+            .await
+            .unwrap();
+        let link = link(id).unwrap();
+        super::super::owned::own(wc);
+        super::super::owned::hold(wc, true);
+        link.run(&json!({"run":"attach"})).await.unwrap();
+        let grant = || {
+            let state = link.state();
+            VaultGrant {
+                link: link.clone(),
+                app: App {
+                    win: 7,
+                    identity: crate::registry::Identity {
+                        win: Some(7),
+                        wc: 5,
+                        generation: 1,
+                    },
+                },
+                binding: state.binding.clone().unwrap(),
+                revision: state.revision,
+            }
+        };
+        let first = grant();
+        assert!(first.current());
+        leaving(wc);
+        assert!(!first.current());
+        let second = grant();
+        assert!(second.current());
+        cdp_detached(&json!({"wcId":wc,"reason":"test"}));
+        assert!(second.with_access(|| panic!("revoked")).is_none());
+        settle().await;
+        link.run(&json!({"run":"attach"})).await.unwrap();
+        let third = grant();
+        assert!(third.current());
+        assert!(!second.current());
+        stop(&driver, id);
+        assert!(!third.current());
+        super::super::owned::forget(wc);
+        end(id).await;
     }
 
     #[tokio::test(flavor = "current_thread")]

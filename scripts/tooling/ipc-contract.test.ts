@@ -8,6 +8,7 @@ import shell from "../../native/momo/crates/tauri-shell/src/ipc_router.json";
 import { BRIDGE_HEALTH_GET } from "../../src/shared/bridge-health";
 import { IPC_COMMANDS, IPC_EVENTS } from "../../src/shared/ipc-types";
 import { createOmpApi } from "../../src/shared/omp-api";
+import { PREVIEW_VAULT } from "../../src/shared/preview";
 import { WEB_PERMISSIONS } from "../../src/shared/web-protocol";
 
 const channels = Object.entries(web.policy);
@@ -38,6 +39,12 @@ it("every window.omp call and subscription agrees with native ownership and pair
 		}
 	}
 	await visit(api);
+	// Only the native window API exposes credential management. A paired renderer
+	// must never serialize a password onto its transport, even with all grants.
+	expect(api.preview.vault).toBeUndefined();
+	expect(shell.invoke).toContain(PREVIEW_VAULT);
+	expect(web.policy).not.toHaveProperty(PREVIEW_VAULT);
+	expect(paired).not.toHaveProperty(PREVIEW_VAULT);
 	await api.accountTarget?.("host").accounts.list();
 	// Only momo_app calls this read. Only the web router accepts dirty-file reports.
 	seen.invoke.add(BRIDGE_HEALTH_GET);
@@ -50,7 +57,7 @@ it("every window.omp call and subscription agrees with native ownership and pair
 		if (dir !== "push") {
 			const registered = [...core[dir], ...shell[dir]];
 			if (dir === "invoke") registered.push(IPC_COMMANDS.FILE_EDIT_REPORT);
-			expect(registered.sort(), dir).toEqual(declared);
+			expect(registered.sort(), dir).toEqual(dir === "invoke" ? [...declared, PREVIEW_VAULT].sort() : declared);
 		}
 	}
 	for (const name of [...Object.values(IPC_COMMANDS), ...Object.values(IPC_EVENTS)]) {
@@ -73,6 +80,7 @@ it("keeps the browser's local overrides out of the paired shell relay", () => {
 	const overrides = shim.split("const invokeOverrides:")[1].split("const pageChannels:")[0];
 	const hostActions = shim.split("const host: HostActions =")[1].split("};")[0];
 	const routed = [...shell.invoke, ...shell.send].filter(key => {
+		if (key === PREVIEW_VAULT) return false;
 		const entry = Object.entries({ ...IPC_COMMANDS, ...IPC_EVENTS }).find(([, name]) => name === key);
 		expect(entry, key).toBeDefined();
 		const token = entry?.[0];

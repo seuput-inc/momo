@@ -188,6 +188,44 @@ pub async fn snapshot(
     snapshot_frame(target, frame, key, zoom).await
 }
 
+fn attribute<'a>(node: &'a Value, name: &str) -> Option<&'a str> {
+    let (pairs, _) = node.get("attributes")?.as_array()?.as_chunks::<2>();
+    pairs
+        .iter()
+        .find(|[key, _]| key.as_str().is_some_and(|s| s.eq_ignore_ascii_case(name)))
+        .and_then(|[_, value]| value.as_str())
+}
+
+fn password_input(node: &Value) -> bool {
+    node["nodeName"]
+        .as_str()
+        .is_some_and(|s| s.eq_ignore_ascii_case("input"))
+        && attribute(node, "type").is_some_and(|s| s.eq_ignore_ascii_case("password"))
+}
+
+/// Resolve a single named password input in the approved main document.
+/// The host writes through this object, never through mutable keyboard focus.
+pub(super) async fn password_object(target: &Target<'_>, url: &str, field: &str) -> Option<String> {
+    let tree = target.command("Page.getFrameTree", json!({})).await.ok()?;
+    let frame = &tree["frameTree"]["frame"];
+    if frame["url"] != url || frame.get("unreachableUrl").is_some() {
+        return None;
+    }
+    let context = isolated_world(target, frame["id"].as_str()?).await.ok()?;
+    let response=target.command("Runtime.callFunctionOn",json!({
+        "executionContextId":context,
+        "functionDeclaration":"async function(url,field){if(document.readyState==='loading')await new Promise(resolve=>document.addEventListener('DOMContentLoaded',resolve,{once:true}));const matches=document.getElementsByName(field);return window===top && isSecureContext && location.href===url && matches.length===1 ? matches[0] : null}",
+        "arguments":[{"value":url},{"value":field}],"awaitPromise":true
+    })).await.ok()?;
+    let object = response.pointer("/result/objectId")?.as_str()?;
+    let described = target
+        .command("DOM.describeNode", json!({"objectId":object}))
+        .await
+        .ok()?;
+    let node = &described["node"];
+    (password_input(node) && attribute(node, "name") == Some(field)).then(|| object.to_owned())
+}
+
 pub(super) async fn snapshot_frame(
     target: &Target<'_>,
     frame: &str,
@@ -239,19 +277,12 @@ pub(super) async fn snapshot_frame(
             .and_then(|d| d.get("nodeName"))
             .and_then(Value::as_str)
             .unwrap_or("");
-        let attrs = dom
-            .and_then(|d| d.get("attributes"))
-            .and_then(Value::as_array);
-        let attr = |name: &str| {
-            let (pairs, _) = attrs?.as_chunks::<2>();
-            pairs
-                .iter()
-                .find(|[key, _]| key.as_str().is_some_and(|s| s.eq_ignore_ascii_case(name)))
-                .and_then(|[_, value]| value.as_str())
-        };
         let input = tag.eq_ignore_ascii_case("input");
-        let input_type = attr("type").unwrap_or("text").to_ascii_lowercase();
-        let password = input && input_type == "password";
+        let input_type = dom
+            .and_then(|d| attribute(d, "type"))
+            .unwrap_or("text")
+            .to_ascii_lowercase();
+        let password = dom.is_some_and(password_input);
         let rect = id.and_then(|id| bounds.get(&id).copied());
         let mut converted = convert(node, frame, rect, password)?;
         if id.is_some() && !converted.disabled {
