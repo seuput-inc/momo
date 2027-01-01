@@ -203,7 +203,7 @@ fn is_permanent_oauth_error(lower: &str) -> bool {
 }
 
 /// Whether `lower` describes a transient transport/network/5xx error (e.g. during an OAuth refresh).
-fn is_transient_transport_error(lower: &str) -> bool {
+pub(crate) fn is_transient_transport_error(lower: &str) -> bool {
     [
         "connection refused",
         "connection reset",

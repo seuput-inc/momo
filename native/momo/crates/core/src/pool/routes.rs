@@ -703,6 +703,23 @@ impl Ctx {
         let Some(wins) = sent else {
             return;
         };
+        if error == Some(None)
+            && let Some(provider) = provider.as_deref()
+            && let Some((registry, id)) = self.with(|pool| {
+                let entry = pool.entry(tab)?;
+                if entry.device.is_some()
+                    || entry.hosted_view
+                    || entry.backend != Some(crate::agent::BackendId::Omp)
+                {
+                    return None;
+                }
+                Some((pool.accounts_override.clone(), entry.account_id.clone()?))
+            })
+        {
+            let registry = registry.unwrap_or_else(crate::accounts::shared_registry);
+            crate::usage::book_for_dir(registry.user_data())
+                .clear_auth_failure(&crate::usage::book::omp_key(&id, provider, None));
+        }
         let mut data = Map::new();
         data.insert("tabId".into(), Value::from(tab));
         data.insert(

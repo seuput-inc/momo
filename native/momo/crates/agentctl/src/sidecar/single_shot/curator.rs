@@ -79,13 +79,15 @@ fn select(registry: &AccountRegistry, commit: bool) -> Option<(AccountModelRef, 
         },
         ..Default::default()
     };
-    let choice = pool.launch(
-        &crate::usage::book_for_dir(registry.user_data()),
-        &accounts,
-        &models,
-        config.rotation_strategy,
-        commit,
-    )?;
+    let choice = pool
+        .launch(
+            &crate::usage::book_for_dir(registry.user_data()),
+            &accounts,
+            &models,
+            config.rotation_strategy,
+            commit,
+        )
+        .ok()?;
     let account = accounts
         .iter()
         .find(|a| a.id == choice.account_id && a.enabled && a.status == AccountStatus::Ready)?;
@@ -106,7 +108,7 @@ pub(crate) fn curator_model(profile: &Path) -> Option<String> {
 
 /// The adapter must have reported an explicit usage rejection before any output.
 pub(super) fn quota_error(backend: BackendId, code: &str, message: &str) -> Option<Failure> {
-    rotation::explicit_reason(code, message, backend).then(|| Failure::new("usage_limit", message))
+    rotation::quota_reason(code, message, backend).then(|| Failure::new("usage_limit", message))
 }
 
 /// A detached one-off task still owns its adapter and must stop it when the

@@ -1513,9 +1513,12 @@ pub(super) fn project_events(events: &[Value]) -> Vec<Value> {
                 if let Some(reason) = ["message", "code"]
                     .into_iter()
                     .find_map(|key| event[key].as_str().filter(|s| !s.trim().is_empty()))
+                    .or_else(|| {
+                        crate::usage::rotation::auth_error(event).then_some("authentication_error")
+                    })
                 {
                     let mut notice = json!({"type": ty, "message": reason});
-                    for key in ["code", "resetsAtMs"] {
+                    for key in ["code", "resetsAtMs", "status", "statusCode"] {
                         if let Some(value) = event.get(key) {
                             notice[key] = value.clone();
                         }
@@ -1825,6 +1828,24 @@ fn quota_frames_wait_for_rotation_across_batches_without_hiding_work() {
     assert!(last.is_empty() && stream.quota_frames.is_empty());
     assert_eq!(release.len(), 2);
     assert_eq!(release[1]["type"], "agent_end");
+}
+
+#[test]
+fn worker_pool_auth_notice_waits_for_the_terminal_outcome() {
+    let mut stream = LaneStream::default();
+    let backend = crate::agent::BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+    let mut first = vec![
+        json!({"type":"notice","level":"error","code":"invalid_grant","message":"request rejected"}),
+    ];
+    assert!(hold_quota_frames(&mut stream, &mut first, backend, false).is_empty());
+    assert!(first.is_empty());
+    let mut end =
+        vec![json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":"error"}]})];
+    assert_eq!(
+        hold_quota_frames(&mut stream, &mut end, backend, false).len(),
+        2
+    );
+    assert!(end.is_empty());
 }
 
 #[test]

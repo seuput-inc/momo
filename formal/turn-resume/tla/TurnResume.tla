@@ -190,7 +190,7 @@ UserPrompt(t) ==
     /\ pc' = "s_watch" /\ ct' = t
     /\ UNCHANGED <<kindOf, sg, awaiting, ready, nO, retryIn, store, resV, monV, rp, bad1, bad2, bad2h, bad6, sentFor, calledOffH, launched, mvV, runSg, bad7, bad8>>
 
-\* @code native/momo/crates/core/src/pool/run.rs:508-517 Tracking::track[agent_end]: agent_end sets lastRun to the run's outcome (the run may still be settling)
+\* @code native/momo/crates/core/src/pool/run.rs:510-519 Tracking::track[agent_end]: agent_end sets lastRun to the run's outcome (the run may still be settling)
 \* @code native/momo/crates/agent/src/resume/machine.rs:634-636 Inst::sync_inner[judge-all]: sync() starts
 EndRun(t, k) ==
     /\ Idle /\ run[t] = "running" /\ last[t] = 0

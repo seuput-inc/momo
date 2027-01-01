@@ -1219,7 +1219,15 @@ impl Ctx {
             scope: crate::server::Scope::detached(),
             events,
         };
-        let launch = crate::sidecar::PoolLaunch::from_call(&call, bot)?;
+        let mut launch = crate::sidecar::PoolLaunch::from_call(&call, bot)?;
+        if !bot
+            && lane == tab
+            && item["fresh"] == true
+            && item.get("initialHistory").is_none()
+            && let Some(worker) = self.with(|pool| pool.entry(tab)?.worker_pool.clone())
+        {
+            launch.set_worker_pool(worker);
+        }
         // As in open_local_lane, bind the inbox synchronously on the hub, but
         // run the lane's journal, child I/O and adapter tasks on the server.
         let (_, exited) = {

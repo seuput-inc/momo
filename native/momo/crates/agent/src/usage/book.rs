@@ -257,6 +257,11 @@ impl BookDoc {
             reading.fetched_at_ms,
         );
         self.failures.remove(account);
+        // Only a fresh reading of the rejected provider proves its recovery.
+        let route = omp_key(account, &reading.provider, None);
+        if self.failures.get(&route).is_some_and(|f| at > f.at_ms) {
+            self.failures.remove(&route);
+        }
         self.readings.insert(
             key,
             Stored {
@@ -764,7 +769,7 @@ impl UsageBook {
         doc.readings
             .retain(|_, stored| registered.contains_key(stored.account_id.as_str()));
         doc.failures
-            .retain(|account, _| registered.contains_key(account.as_str()));
+            .retain(|account, _| registered.contains_key(account_of(account)));
         let removed = (doc.readings.len(), doc.failures.len()) != before;
         if removed {
             doc.samples
@@ -886,6 +891,13 @@ impl UsageBook {
             }
         }
         for entry in &mut entries {
+            if entry.backend == crate::agent::BackendId::Omp
+                && doc
+                    .failures
+                    .contains_key(&omp_key(&entry.account_id, &entry.provider, None))
+            {
+                entry.state = UsageState::AuthExpired;
+            }
             entry.cooldown_until_ms = doc
                 .cooldowns
                 .get(&entry.account_id)

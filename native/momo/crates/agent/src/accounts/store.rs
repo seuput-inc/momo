@@ -3481,6 +3481,7 @@ impl AccountRegistry {
             validate_account_custom_base_url(url, true)?;
         }
         self.vault.store(secret_ref, key.trim())?;
+        crate::usage::book_for_dir(&self.user_data).clear_auth_failure(id);
         Ok(AccountMutationResponse {
             ok: true,
             account: Some(account.to_wire()),

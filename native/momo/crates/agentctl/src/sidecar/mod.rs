@@ -2150,6 +2150,11 @@ impl PoolLaunch {
         &self.params.tab
     }
 
+    /// Only the owning host can authorize a role pool for the first adapter handshake.
+    pub fn set_worker_pool(&mut self, pool: crate::usage::rotation::WorkerPool) {
+        self.params.spawn_pool = Some(pool);
+    }
+
     pub fn desktop_inputs(&self) -> (Option<&str>, Option<&str>, bool) {
         (
             self.params.prefs_file.as_deref(),

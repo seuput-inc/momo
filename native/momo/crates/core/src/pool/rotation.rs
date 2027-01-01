@@ -54,7 +54,12 @@ pub(super) async fn say_switched(ctx: &Ctx, tab: &str, decision: &Value) {
     let Some(label) = decision["label"].as_str().filter(|label| !label.is_empty()) else {
         return;
     };
-    let Ok(text) = text(ctx, "accounts.quotaSwitched").await else {
+    let key = if decision["authExpired"] == true {
+        "accounts.authSwitched"
+    } else {
+        "accounts.quotaSwitched"
+    };
+    let Ok(text) = text(ctx, key).await else {
         return;
     };
     let _ = ctx.page_batch(
@@ -64,6 +69,12 @@ pub(super) async fn say_switched(ctx: &Ctx, tab: &str, decision: &Value) {
         ],
         None,
     );
+}
+
+pub(super) async fn sign_in_again(ctx: &Ctx) -> &'static str {
+    text(ctx, "accounts.authStopped")
+        .await
+        .unwrap_or(crate::usage::rotation::SIGN_IN_AGAIN)
 }
 
 /// Why a prompt every account refused was not sent, with the first reset when it is known.

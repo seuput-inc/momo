@@ -284,7 +284,12 @@ impl Entry {
             self.pending_report_session = None;
             return None;
         }
-        let error = notice.unwrap_or_else(|| json!({"message":outcome["errorMessage"]}));
+        let terminal = json!({"message":outcome["errorMessage"]});
+        let error = if rotation::auth_error(&terminal) {
+            terminal
+        } else {
+            notice.unwrap_or(terminal)
+        };
         if rotation::unavailable(&error) {
             if self.turn_ran_tool || event["ranTool"] == true {
                 self.pending_report_session = None;
@@ -369,80 +374,128 @@ impl TurnTicket {
     /// tab when it says so. `Some(reset)` when every route is spent. A concurrent manual selection wins, even when it
     /// switched away and back.
     async fn preflight(&self, ctx: &Ctx) -> Result<Option<Value>, Fault> {
-        let Some((registry, request, version, worker)) = ctx.with(|pool| {
-            let entry = pool
-                .entry(&self.tab)
-                .filter(|entry| self.owns(entry) && !entry.busy())?;
-            let request = entry.rotation_request(None)?;
-            let mut worker = entry.worker_pool.clone();
-            if let Some(worker) = &mut worker {
-                pool.worker_load(worker);
-            }
-            Some((
-                pool.accounts_override.clone(),
-                request,
-                entry.switch_gen,
-                worker,
-            ))
-        }) else {
-            return Ok(None);
-        };
-        let routed = worker.is_some();
-        let (decision, request) = tokio::task::spawn_blocking(move || {
-            let registry = registry.unwrap_or_else(crate::accounts::shared_registry);
-            rotation::registered_for_worker(&registry, &request, worker.as_ref())
-                .map(|decision| (decision, request))
-        })
-        .await
-        .map_err(Fault::internal)??;
-        #[cfg(test)]
-        if let Ok(gate) = ROTATION_GATE.try_with(Clone::clone) {
-            gate.notified().await;
-        }
-        if !ctx.with(|pool| {
-            pool.entry(&self.tab).is_some_and(|e| {
-                self.owns(e)
-                    && !e.switching_backend
-                    && e.switch_gen == version
-                    && e.account_id.as_ref() == Some(&request.account_id)
+        let mut refused = Vec::new();
+        loop {
+            let Some((registry, mut request, version, worker)) = ctx.with(|pool| {
+                let entry = pool
+                    .entry(&self.tab)
+                    .filter(|entry| self.owns(entry) && !entry.busy())?;
+                let request = entry.rotation_request(None)?;
+                let mut worker = entry.worker_pool.clone();
+                if let Some(worker) = &mut worker {
+                    pool.worker_load(worker);
+                }
+                Some((
+                    pool.accounts_override.clone(),
+                    request,
+                    entry.switch_gen,
+                    worker,
+                ))
+            }) else {
+                return Ok(None);
+            };
+            request.exclude_routes.clone_from(&refused);
+            let routed = worker.is_some();
+            let (decision, request, registry) = tokio::task::spawn_blocking(move || {
+                let registry = registry.unwrap_or_else(crate::accounts::shared_registry);
+                rotation::registered_for_worker(&registry, &request, worker.as_ref())
+                    .map(|decision| (decision, request, registry))
             })
-        }) {
-            return Err(disconnected());
-        }
-        // An account is chosen for one conversation. Nothing awaits between here and the switch's own reservation.
-        ctx.with(|pool| self.same_session(pool))?;
-        if decision["action"] == "stay" {
-            return Ok(None);
-        }
-        if decision["action"] == "switch"
-            && let Some(account) = decision["accountId"].as_str()
-            && let Some((model, provider)) = request.selected_model(&decision)
-        {
-            if routed || ctx.with(|pool| pool.desktop.is_some()) {
-                super::selection::apply_selection(
-                    ctx,
-                    self.win,
-                    &crate::accounts::SetTabSelectionRequest {
+            .await
+            .map_err(Fault::internal)??;
+            #[cfg(test)]
+            if let Ok(gate) = ROTATION_GATE.try_with(Clone::clone) {
+                gate.notified().await;
+            }
+            if !ctx.with(|pool| {
+                pool.entry(&self.tab).is_some_and(|e| {
+                    self.owns(e)
+                        && !e.switching_backend
+                        && e.switch_gen == version
+                        && e.account_id.as_ref() == Some(&request.account_id)
+                })
+            }) {
+                return Err(disconnected());
+            }
+            // An account is chosen for one conversation. Nothing awaits between here and the switch's own reservation.
+            ctx.with(|pool| self.same_session(pool))?;
+            if decision["action"] == "stay" {
+                return Ok(None);
+            }
+            if decision["action"] == "switch"
+                && let Some(account) = decision["accountId"].as_str()
+                && let Some((model, provider)) = request.selected_model(&decision)
+            {
+                if routed || ctx.with(|pool| pool.desktop.is_some()) {
+                    let selection = crate::accounts::SetTabSelectionRequest {
                         tab_id: self.tab.clone(),
                         account_id: account.into(),
                         model_id: model.into(),
                         sub_provider: provider.map(str::to_owned),
-                    },
-                    Some(self.token),
-                )
-                .await?;
-                super::rotation::say_switched(ctx, &self.tab, &decision).await;
-                return Ok(None);
+                    };
+                    if let Err(error) = super::selection::apply_selection(
+                        ctx,
+                        self.win,
+                        &selection,
+                        Some(self.token),
+                    )
+                    .await
+                    {
+                        if !Self::record_refused_target(&registry, &selection, &error)? {
+                            return Err(error.into());
+                        }
+                        refused.push(TriedRoute {
+                            account_id: selection.account_id,
+                            provider: selection.sub_provider,
+                            model: None,
+                        });
+                        continue;
+                    }
+                    super::rotation::say_switched(ctx, &self.tab, &decision).await;
+                    return Ok(None);
+                }
+                if ctx
+                    .set_tab_selection(self.win, &self.tab, account, model, provider)
+                    .await?
+                {
+                    super::rotation::say_switched(ctx, &self.tab, &decision).await;
+                    return Ok(None);
+                }
             }
-            if ctx
-                .set_tab_selection(self.win, &self.tab, account, model, provider)
-                .await?
-            {
-                super::rotation::say_switched(ctx, &self.tab, &decision).await;
-                return Ok(None);
+            if decision["authExpired"] == true || !refused.is_empty() {
+                return Err(Fault::new(
+                    "preflight_rejected",
+                    super::rotation::sign_in_again(ctx).await,
+                ));
             }
+            return Ok(Some(decision["resetAtMs"].clone()));
         }
-        Ok(Some(decision["resetAtMs"].clone()))
+    }
+
+    /// The replacement can reject its credentials before the lane becomes ready.
+    /// A failure to read the old conversation says nothing about the replacement.
+    fn record_refused_target(
+        registry: &crate::accounts::AccountRegistry,
+        selection: &crate::accounts::SetTabSelectionRequest,
+        error: &super::selection::SelectionError,
+    ) -> Result<bool, Fault> {
+        let super::selection::SelectionError::Other(fault) = error else {
+            return Ok(false);
+        };
+        if !rotation::auth_required(&fault.code, &fault.message) {
+            return Ok(false);
+        }
+        rotation::record_rejection(
+            registry,
+            &Request {
+                account_id: selection.account_id.clone(),
+                provider: selection.sub_provider.clone(),
+                model: Some(selection.model_id.clone()),
+                error: Some(json!({"code":"authentication_error"})),
+                ..Default::default()
+            },
+        )?;
+        Ok(true)
     }
 
     /// Only the desktop, web and authenticated peer RPC paths opt in. Control tools,
@@ -1012,10 +1065,38 @@ pub(super) fn worker_pool_accounts(
     [first, second, other]
 }
 
+#[cfg(test)]
+pub(super) const REVOKED: &str = "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.";
+
 #[tokio::test]
 async fn worker_pool_turn_start_and_error_handoff_only_after_the_last_sibling() {
-    use crate::sidecar;
     for (id, at_start) in [(7660, true), (7661, false)] {
+        worker_handoff(id, at_start, false).await;
+    }
+}
+
+#[tokio::test]
+async fn worker_pool_auth_error_hands_off_to_sibling_then_alternate() {
+    worker_handoff(14311, false, true).await;
+}
+
+#[tokio::test]
+async fn worker_pool_turn_start_skips_failed_logins_and_stops_for_sign_in() {
+    worker_handoff(14310, true, true).await;
+}
+
+#[cfg(test)]
+const REJECT_SIBLING_ON_OPEN: u64 = 14312;
+
+#[tokio::test]
+async fn worker_pool_turn_start_keeps_looking_when_a_replacement_rejects_its_login() {
+    worker_handoff(REJECT_SIBLING_ON_OPEN, true, true).await;
+}
+
+#[cfg(test)]
+async fn worker_handoff(id: u64, at_start: bool, auth: bool) {
+    use crate::sidecar;
+    {
         let dir = tempfile::tempdir().unwrap();
         let reg = crate::accounts::registry_for_dir(dir.path());
         let [first, sibling, other] = worker_pool_accounts(&reg);
@@ -1032,6 +1113,22 @@ async fn worker_pool_turn_start_and_error_handoff_only_after_the_last_sibling() 
                     "switchBackend" => {
                         assert_eq!(item["initialHistory"][0]["content"], "review the edit");
                         let lane = item["accountId"].as_str().unwrap();
+                        if id == REJECT_SIBLING_ON_OPEN
+                            && super::ctx_of(id).unwrap().with(|p| {
+                                p.accounts_override
+                                    .as_ref()
+                                    .unwrap()
+                                    .list()
+                                    .unwrap()
+                                    .accounts
+                                    .iter()
+                                    .any(|a| a.id == lane && a.label == "second")
+                            })
+                        {
+                            return Box::pin(async {
+                                Ok(json!({"switched":false,"error":REVOKED}))
+                            });
+                        }
                         super::ctx_of(id)
                             .unwrap()
                             .name_lane("child", Some(lane.into()));
@@ -1062,13 +1159,35 @@ async fn worker_pool_turn_start_and_error_handoff_only_after_the_last_sibling() 
             ..Default::default()
         };
         assert!(ctx.acquire(args, None).await.unwrap().0);
+        let message = if auth {
+            REVOKED
+        } else {
+            "Your workspace is out of credits"
+        };
         let failure = json!([{"type":"agent_start"},{"type":"agent_end","messages":[{
-            "role":"assistant","stopReason":"error","errorMessage":"Your workspace is out of credits"
+            "role":"assistant","stopReason":"error","errorMessage":message
         }]}]);
         if at_start {
             let book = crate::usage::book_for_dir(dir.path());
             for a in [&first, &sibling] {
-                book.cool_down(&a.id, "google", crate::clock::now_ms() + 60_000);
+                if id == REJECT_SIBLING_ON_OPEN && a.id == sibling.id {
+                    continue;
+                }
+                if auth {
+                    let registry = ctx.with(|p| p.accounts_override.clone().unwrap());
+                    rotation::record_rejection(
+                        &registry,
+                        &Request {
+                            account_id: a.id.clone(),
+                            model: Some(a.cached_models[0].id.clone()),
+                            error: Some(json!({"code":"invalid_grant"})),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                } else {
+                    book.cool_down(&a.id, "google", crate::clock::now_ms() + 60_000);
+                }
             }
             let ticket = ctx.with(|p| TurnTicket::reserve(&mut p.entries[0], id, 6).0);
             ticket
@@ -1108,6 +1227,19 @@ async fn worker_pool_turn_start_and_error_handoff_only_after_the_last_sibling() 
             old.try_recv().is_err() && next.try_recv().is_err() && fallback.try_recv().is_err()
         );
         assert!(ctx.with(|p| p.entries[0].worker_pool.is_some()));
+        if auth {
+            let ticket = ctx.with(|p| TurnTicket::reserve(&mut p.entries[0], id, 6).0);
+            let error = ticket.quota(&ctx).await.unwrap_err();
+            assert!(error.message.contains("sign in again"), "{}", error.message);
+            ticket.clear(&ctx, true);
+            let registry = ctx.with(|p| p.accounts_override.clone().unwrap());
+            registry.replace_api_key(&first.id, "test-renewed").unwrap();
+            let request = ctx.with(|p| p.entries[0].rotation_request(None).unwrap());
+            let worker = ctx.with(|p| p.entries[0].worker_pool.clone());
+            let recovered =
+                rotation::registered_for_worker(&registry, &request, worker.as_ref()).unwrap();
+            assert_eq!(recovered["accountId"], first.id);
+        }
         super::selection::apply_selection(
             &ctx,
             6,
@@ -2338,7 +2470,10 @@ impl Ctx {
                     None
                 },
             });
-            if !unavailable && let Some(pool) = &mut e.worker_pool {
+            if !unavailable
+                && !request.error.as_ref().is_some_and(rotation::auth_error)
+                && let Some(pool) = &mut e.worker_pool
+            {
                 let provider = rotation::route_provider(
                     e.backend.unwrap_or(crate::agent::BackendId::Omp),
                     e.sub_provider.as_deref(),
@@ -2385,6 +2520,7 @@ impl Ctx {
         let tab = &ticket.tab;
         let win = ticket.win;
         let token = ticket.token;
+        let mut refused_login = false;
 
         loop {
             let reg = registry.clone();
@@ -2402,6 +2538,17 @@ impl Ctx {
             request = req;
             let decision = decision?;
             let Some(account) = decision["accountId"].as_str() else {
+                if decision["authExpired"] == true || refused_login {
+                    let message = super::rotation::sign_in_again(self).await;
+                    if self.with(|pool| pool.entry(tab).is_some_and(|entry| ticket.owns(entry))) {
+                        let _ = self.page_batch(
+                            tab,
+                            vec![json!({"type":"notice","level":"error",
+                            "source":"account_rotation","message":message})],
+                            None,
+                        );
+                    }
+                }
                 return Ok(false);
             };
             let Some((model, provider)) = request.selected_model(&decision) else {
@@ -2428,10 +2575,12 @@ impl Ctx {
                 {
                     return Err(err.into());
                 }
+                let auth = TurnTicket::record_refused_target(&registry, &selection, &err)?;
+                refused_login |= auth;
                 let route = TriedRoute {
                     account_id: selection.account_id,
                     provider: selection.sub_provider,
-                    model: (request.phase == Some(RotationPhase::Unavailable))
+                    model: (!auth && request.phase == Some(RotationPhase::Unavailable))
                         .then_some(selection.model_id),
                 };
                 self.with(|p| {

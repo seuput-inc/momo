@@ -494,10 +494,12 @@ impl Tracking {
             Some("auto_retry_start") => {
                 // Stock can omit finalError after its last retry. Retain the explicit
                 // account rejection that triggered rotation through the whole retry.
-                if let Some(text) = event["errorMessage"].as_str()
-                    && crate::usage::rotation::account_exhausted("", text)
-                {
-                    self.reported_error = Some(text.to_owned());
+                if let Some(text) = event["errorMessage"].as_str() {
+                    if crate::usage::rotation::auth_required("", text) {
+                        self.reported_error = Some("Authentication required".into());
+                    } else if crate::usage::rotation::account_exhausted("", text) {
+                        self.reported_error = Some(text.to_owned());
+                    }
                 }
                 *serial += 1;
                 self.retry = Some(Retry {
@@ -814,6 +816,31 @@ mod tests {
             tracking.track(&event, 3, &mut serial, false);
         }
         assert_eq!(tracking.last_outcome().unwrap()["errorMessage"], reason);
+    }
+
+    #[test]
+    fn a_retry_without_a_final_error_preserves_only_a_failed_auth_rejection() {
+        for success in [true, false] {
+            let mut tracking = Tracking::default();
+            let mut serial = 0;
+            for event in [
+                json!({"type":"agent_start"}),
+                json!({"type":"auto_retry_start","errorMessage":super::super::turn::REVOKED}),
+                json!({"type":"agent_start"}),
+                json!({"type":"agent_end","messages":[]}),
+                json!({"type":"auto_retry_end","success":success}),
+            ] {
+                tracking.track(&event, 3, &mut serial, false);
+            }
+            if success {
+                assert!(tracking.last_outcome().is_none());
+            } else {
+                assert_eq!(
+                    tracking.last_outcome().unwrap()["errorMessage"],
+                    "Authentication required"
+                );
+            }
+        }
     }
 
     #[test]
