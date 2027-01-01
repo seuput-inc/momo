@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.18.76] - 2027-01-02
+
+미리보기에서 화면 요소를 선택해 주석을 달고, 에이전트에게 맡긴 페이지 제어권을 즉시 되찾을 수 있습니다.
+
+- **미리보기와 입력 양식** — 제어 승인은 선택한 페이지에서 한 번만 유효합니다. `momo_ui` 양식은 입력란에 들어가거나 나올 때 검사 결과를 보여 주고 제출 상태를 알려 줍니다.
+- **그룹 보드** — 그룹장이 멤버 자격을 확인한 뒤 다른 기기에 있는 멤버 봇의 작업 보드도 읽기 전용으로 조회할 수 있습니다(`roomBoard`).
+- **그룹 이전** — 봇에 허용된 MCP 서버만 이전 대상에 포함하고 민감한 정보 없이 오류 원인을 보여 줍니다. 원격 작업이 끝났음을 확인한 뒤에만 점유를 해제하고 대기 중인 작업은 유지합니다.
+- **일회성 작업자** — 결과를 수거하면 탭을 닫고 대화를 사이드바에 자동 보관합니다. 등록하지 않은 빈 임시 폴더는 숨깁니다.
+- **OMP 복구** — 최소 버전보다 오래된 OMP를 복구할 수 있습니다. OMP 상태 때문에 다른 백엔드의 작업자를 열지 못하던 문제도 수정했습니다.
+- **Windows 로그인** — 로컬 OMP 계정을 추가할 때 별도 프로필로 로그인을 시작하고 런타임이 준비되기 전에 15초 만에 시간 초과되던 문제를 수정했습니다.
+- **계정 풀** — 인증이 만료되거나 취소된 계정(`revoked`, `401`, `invalid_grant`)은 건너뛰고 다음 계정으로 작업을 이어갑니다.
+- **임시 작업 공간** — 사용이 끝난 임시 폴더의 잠금을 해제하고 폴더 승인과 취소를 한 번에 하나씩 처리합니다.
+- **디스크 정리** — 병합 직후 사용이 끝난 `target/`을 회수합니다. 입력 이력과 캐시를 구분하고 링크와 검토 중인 작업을 보호합니다. macOS에서는 여유 공간이 15 GiB 미만이면 유휴 빌드를 조기에 정리하고 완료된 검사 기록은 24시간 후 만료합니다.
+- **외장 드라이브** — `MOMO_WORKSPACES_HOME`, `MOMO_CHECKS_DIR`, `CARGO_TARGET_DIR`로 작업 공간, 검사 기록, 빌드 위치를 따로 지정할 수 있습니다. macOS에서 드라이브가 분리되면 쓰기를 차단하고 소켓 경로가 104바이트 한도에 걸리면 짧은 경로를 사용합니다.
+- **개발 도구** — Rust의 `momo-package-probe`를 `momo package-layout`에 연결해 앱 패키지를 오프라인으로 검사합니다. Blood로 릴리즈 파일과 저장된 화면을 검사하는 실험 도구를 추가했습니다.
+- **빌드 검증** — `dev`에 푸시하면 GitHub Actions의 무료 러너에서 Ubuntu, Windows, macOS 검사를 실행합니다. Clippy 검사도 이곳으로 옮겨 로컬 푸시 전에 `clippy-target` 폴더를 만들지 않습니다.
+
+<!-- en -->
+
+You can now annotate individual elements in Preview and take back control of the page from an agent immediately.
+
+- **Preview and forms** — Each approval grants control of the selected page once. Forms in `momo_ui` show validation results when you enter or leave a field and report submission status.
+- **Group boards** — Once the group owner verifies membership, members can read other bots’ work boards across devices through `roomBoard`.
+- **Group transfers** — Transfers respect MCP permissions and explain errors without exposing sensitive details. Momo clears remote assignments only after confirming the work has ended and preserves waiting tasks.
+- **One-time workers** — Momo closes the tab and archives the chat in the sidebar once it collects the result. Empty, unregistered temporary folders stay hidden.
+- **OMP recovery** — Momo can repair OMP installations below the minimum version. OMP issues no longer prevent you from opening workers that use other backends.
+- **Windows sign-in** — Adding a local OMP account now starts sign-in in an isolated profile and avoids the 15-second timeout while the runtime starts.
+- **Account pools** — When authentication expires or is revoked (`revoked`, `401`, `invalid_grant`), Momo skips that account and continues with the next one.
+- **Temporary workspaces** — Momo releases scratch folder locks after use and processes folder approvals and cancellations one at a time.
+- **Disk cleanup** — Momo reclaims unused `target/` folders right after a merge, keeps input history separate from caches and protects links and work under review. On macOS, cleanup starts early for idle builds below 15 GiB of free space, and completed check records expire after 24 hours.
+- **External drives** — Set workspace, check and build locations separately with `MOMO_WORKSPACES_HOME`, `MOMO_CHECKS_DIR` and `CARGO_TARGET_DIR`. On macOS, Momo blocks writes to unmounted drives and switches to a shorter socket path at the 104-byte limit.
+- **Developer tools** — The `momo package-layout` command uses Rust’s `momo-package-probe` to inspect app packages offline. New experimental Blood tools check release files and saved screen captures.
+- **Build checks** — Pushes to `dev` now run checks on free Ubuntu, Windows and macOS runners in GitHub Actions. Clippy runs there too, so the local pre-push hook no longer creates a `clippy-target` folder.
+
 ## [0.18.75] - 2027-01-01
 
 이제 홈 대화가 없는 봇도 그룹과 함께 다른 기기로 옮길 수 있습니다.
