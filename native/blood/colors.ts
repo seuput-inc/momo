@@ -1,4 +1,4 @@
-import { flatten, hexToRgb, hue, mix, rgbToHex, withAlpha } from "../../src/renderer/lib/theme-color";
+import { flatten, hexToRgb, hue, luminance, mix, rgbToHex, withAlpha } from "../../src/renderer/lib/theme-color";
 import type { Compare } from "./verify";
 
 function outcome<T>(compute: () => T) {
@@ -81,4 +81,8 @@ export function verifyColors(compare: Compare) {
 		[-0.1, 0, 1e-7, 0.125, 0.5, 1, 1.2].map(alpha => ({ hex, alpha: String(alpha) })),
 	);
 	compare("color_alpha", opacity, ({ hex, alpha }) => outcome(() => withAlpha(hex, Number(alpha))));
+	const grey = Array.from({ length: 256 }, (_, i) => "#" + i.toString(16).padStart(2, "0").repeat(3));
+	const swatches = [...short, ...grey, ...wrapped, ...invalid];
+	const scaled = (n: number) => Math.round(n * 1e7);
+	compare("color_luminance", swatches, hex => outcome(() => scaled(luminance(hex))));
 }

@@ -1,0 +1,35 @@
+namespace pilots.color_luminance
+
+@derive(std.Json)
+pub struct Reading { value: Option<i64> = .None, error: Option<str> = .None }
+
+pub fn scaled(n: f64) -> i64 { (n * 10000000.0 + 0.5).floor().to_i64() }
+
+fn channel(byte: f64) -> f64 {
+    let c = byte / 255.0
+    if c <= 0.04045 { return c / 12.92 }
+    ((c + 0.055) / 1.055).pow(2.4)
+}
+
+pub fn linear(rgb: pilots.color_parse.Rgb) -> pilots.color_parse.Rgb {
+    pilots.color_parse.Rgb { r: channel(rgb.r), g: channel(rgb.g), b: channel(rgb.b) }
+}
+
+pub fn light(rgb: pilots.color_parse.Rgb) -> f64 {
+    let c = linear(rgb)
+    0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+}
+
+pub fn invalid(hex: str) -> Reading { Reading { error: .Some(pilots.color_parse.invalid(hex)) } }
+
+fn measure(hex: str) -> Reading {
+    let .Some(rgb) = pilots.color_parse.parse(hex) else { return invalid(hex) }
+    Reading { value: .Some(scaled(light(rgb))) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Reading>(measure)?
+}
+
+test "white" { assert measure("#fff").value == .Some(10000000) }
+test "red weight" { assert measure("#f00").value == .Some(2126000) }

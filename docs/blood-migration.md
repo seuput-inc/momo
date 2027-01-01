@@ -1629,3 +1629,4 @@ One of two heavy slots was in use with 19 jobs waiting and 16 GiB free.
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | color_alpha | withAlpha | 5,439 | 42.01 | repeat red for green |
+| color_luminance | luminance | 4,873 | 66.60 | decrease red weight |
