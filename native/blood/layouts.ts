@@ -2,6 +2,7 @@ import { laidOut, paneRoom, splitFits, splitGrid } from "../../src/renderer/comp
 import { expandedPanelWidth, fitSides, type SideInput } from "../../src/renderer/components/layout/side-widths";
 import {
 	findSplitLeaf,
+	forgetSplitTab,
 	isSplitLeaf,
 	leafKey,
 	mapSplitTabs,
@@ -287,4 +288,5 @@ export function verifyLayouts(compare: Compare) {
 		const found = rememberedSplitOf(lookups[i].splits, tab);
 		return found ? pack(found) : null;
 	});
+	compare("split_forget", packed, ({ tab }, i) => forgetSplitTab(lookups[i].splits, tab).map(pack));
 }

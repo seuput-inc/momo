@@ -1,0 +1,32 @@
+namespace pilots.split_forget
+
+pub fn forget(q: pilots.split_owner.Input) -> Vec<pilots.split_inventory.Node> {
+    let .Some(slot) = pilots.split_owner.index(q) else { return q.splits.clone() }
+    let out = Vec.new<pilots.split_inventory.Node>()
+    for i in 0..q.splits.len() {
+        if i != slot { out.push(q.splits[i].clone()); continue }
+        let rest = pilots.split_without.without(pilots.split_without.Input {
+            node: q.splits[i].clone(), tab: q.tab.clone(),
+        })
+        if rest is .Some(node) { out.push(node.clone()) }
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.split_owner.Input, Vec<pilots.split_inventory.Node>>(forget)?
+}
+
+priv fn pair() -> pilots.split_inventory.Node {
+    pilots.split_inventory.Node { axis: "rows", ratio: 0.5, children: [
+        pilots.split_inventory.Node { pane: .Some(pilots.split_placement.Leaf { tab: "a" }) },
+        pilots.split_inventory.Node { pane: .Some(pilots.split_placement.Leaf { tab: "b" }) },
+    ] }
+}
+
+test "unknown tab leaves the list intact" {
+    assert forget(pilots.split_owner.Input { splits: [pair()], tab: "c" }).len() == 1
+}
+test "two panes shrink below split size" {
+    assert forget(pilots.split_owner.Input { splits: [pair()], tab: "a" }).is_empty()
+}
