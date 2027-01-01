@@ -1,6 +1,7 @@
 import { AGENT_DESKTOP_TOOL_PREFIX } from "../../resources/gui-bridge/modes/computer-use-contracts";
 import {
 	agentDesktopCommand,
+	agentDesktopSummary,
 	isAgentDesktopLookupMiss,
 	isAgentDesktopNoMatch,
 	isAgentDesktopTool,
@@ -72,4 +73,26 @@ export function verifyDesktopNames(compare: Compare) {
 			code === null ? "transport failure" : JSON.stringify({ error: { code } }),
 		),
 	);
+	const summaries: Partial<Record<string, string>>[] = [];
+	for (const app of ["", "Demo"])
+		for (const ref_id of ["", "e1", "@e2"])
+			for (const ref of ["", "@alt"])
+				for (const text of [
+					"",
+					" \n ",
+					"one\t two\u3000three",
+					"한".repeat(39),
+					"x".repeat(40),
+					"x".repeat(41),
+					"x".repeat(39) + "🚀",
+					"🚀".repeat(21),
+				])
+					for (const value of ["", "fallback"])
+						for (const keys of [{}, { key: "K" }, { keys: "Ctrl+A", key: "A" }, { combo: "Shift+K", keys: "K" }])
+							for (const tail of [{}, { name: "guide", window_id: "win" }])
+								summaries.push({ app, ref_id, ref, text, value, ...keys, ...tail });
+	compare("desktop_summary", summaries, args => {
+		const summary = agentDesktopSummary(args);
+		return Array.from({ length: summary.length }, (_, i) => summary.charCodeAt(i));
+	});
 }

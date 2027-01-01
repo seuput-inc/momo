@@ -1766,3 +1766,17 @@ Each edited copy compiled and produced mismatches before the original passed.
 | desktop_command | agentDesktopCommand | 648 | 42.30 | retain prefix separator | 108 |
 | desktop_empty | isAgentDesktopNoMatch | 1,296 | 39.13 | treat find timeouts as empty instead of wait | 2 |
 | desktop_lookup | isAgentDesktopLookupMiss | 1,296 | 38.27 | allow empty list and skills suffixes | 14 |
+| desktop_summary | agentDesktopSummary | 1,536 | 54.62 | clip after 39 UTF-16 units | 768 |
+
+Synthetic tool names and string arguments cover field precedence,
+whitespace and clipping within a surrogate pair. The summary comparison
+uses UTF-16 units. Lookup fixtures pass a nullable code to Blood and a
+corresponding JSON envelope or transport failure to TypeScript. Envelope
+parsing stays in TypeScript. No desktop calls are executed.
+
+Both heavy slots were in use with 17 jobs waiting and 14 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 5,424 | 312 | 430,154 |
