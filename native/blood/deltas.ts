@@ -1,5 +1,6 @@
 import type { SessionInfo } from "../../src/shared/ipc-types";
 import {
+	applySessionListDelta,
 	compareSessionRows,
 	diffSessionList,
 	indexSessionRows,
@@ -67,6 +68,27 @@ export function verifyDeltas(compare: Compare) {
 			const { before, after } = changes[i];
 			const delta = diffSessionList(before, after);
 			return delta && { set: delta.set.map(row => after.indexOf(row)), remove: delta.remove };
+		},
+	);
+	const batches = changes.map(({ before, after }, i) => {
+		const set = [rows[i % rows.length], ...after, rows[(i + 1) % rows.length]];
+		const remove = [paths[i % paths.length], paths[i % paths.length], "missing"];
+		return { before, set, remove };
+	});
+	for (const before of snapshots) {
+		batches.push({ before, set: [], remove: [] }, { before, set: [], remove: before.map(row => row.path) });
+	}
+	compare(
+		"catalog_apply",
+		batches.map(({ before, set, remove }) => ({
+			rows: [...before, ...set].map(encode),
+			base: before.length,
+			remove,
+		})),
+		(_, i) => {
+			const { before, set, remove } = batches[i];
+			const all = [...before, ...set];
+			return applySessionListDelta(before, { set, remove }).map(row => all.lastIndexOf(row));
 		},
 	);
 }

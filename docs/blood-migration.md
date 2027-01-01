@@ -1022,3 +1022,17 @@ cover decimal counters, missing fields, extra components and distinct epochs.
 | catalog_order | compareSessionRows | 1,600 | 27.25 | reverse time order |
 | catalog_index | indexSessionRows eligibility | 1,642 | 28.27 | skip first ordering check |
 | catalog_diff | diffSessionList | 1,156 | 37.49 | invert title equality |
+| catalog_apply | applySessionListDelta | 1,224 | 31.02 | exclude first set row after removal |
+
+TypeScript parses timestamps. The index pilot checks eligibility for typed
+rows. Diff inputs have unique paths and vary only title and modification time
+per path. Apply compares full-rebuild row indices, including repeated writes
+and removals. It does not implement the indexed merge optimization.
+
+Ten heavy jobs were waiting at startup with 7.8 GiB free. The Rust integration
+candidate still needs macOS and Windows checks before handoff for dev.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 6,298 | 172 | 133,989 |

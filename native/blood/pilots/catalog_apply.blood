@@ -1,0 +1,36 @@
+namespace pilots.catalog_apply
+
+// Indices identify whole input rows. The set follows the base in the same array.
+@derive(std.Json)
+struct Batch { rows: Vec<pilots.catalog_order.Row>, base: u64, remove: Vec<str> }
+
+fn apply(batch: Batch) -> Vec<u64> {
+    let deleted = Set.new<str>()
+    for path in batch.remove { deleted.insert(path.clone()) }
+    let seen = Set.new<str>()
+    let indices = Vec.new<u64>()
+    let i = batch.rows.len()
+    while i > 0 {
+        i -= 1
+        let path = batch.rows[i].path
+        if i < batch.base && deleted.contains(path) { continue }
+        if seen.contains(path) { continue }
+        seen.insert(path.clone())
+        indices.push(i)
+    }
+    indices.sort_by { a, b => pilots.catalog_order.compare(batch.rows[a], batch.rows[b]).cmp(0) }
+    indices
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Batch, Vec<u64>>(apply)?
+}
+
+test "sets supersede removals" {
+    assert apply(Batch { rows: [pilots.catalog_order.Row { path: "x" }], base: 0, remove: ["x"] }) == [0]
+}
+
+test "the last update wins even with an older timestamp" {
+    assert apply(Batch { rows: [pilots.catalog_order.Row { path: "x", time: 2 },
+        pilots.catalog_order.Row { path: "x" }], base: 0, remove: [] }) == [1]
+}
