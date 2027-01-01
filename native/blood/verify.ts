@@ -45,6 +45,7 @@ import { hasMeasuredWindows, primaryWindow, type UsageEntry } from "../../src/sh
 import { compareVersions, isNewer, majorOf } from "../../src/shared/version";
 import { worktreeBranchPrefix } from "../../src/shared/worktree-branch";
 import { verifyAnswers } from "./answers";
+import { verifyBindings } from "./bindings";
 import { verifyBoard } from "./board";
 import { verifyChords } from "./chords";
 import { verifyColors } from "./colors";
@@ -844,6 +845,7 @@ verifyTabs(compare);
 verifyTerminal(compare);
 verifyTiming(compare);
 verifyAnswers(compare);
+verifyBindings(compare);
 verifyBoard(compare);
 verifyChords(compare);
 verifyColors(compare);

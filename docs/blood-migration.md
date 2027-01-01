@@ -1247,3 +1247,12 @@ remain pending.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 22,137 | 212 | 215,264 |
+
+## Milestone 44
+
+[Binding fixtures](../native/blood/bindings.ts) compare keymap resolution
+with [keymap.ts](../src/renderer/lib/keymap.ts) using explicit platform arguments.
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| binding_defaults | platformDefaults | 146 | 42.50 | invert mapped key membership |
