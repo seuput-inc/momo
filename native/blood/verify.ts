@@ -60,6 +60,7 @@ import { verifyInput } from "./input";
 import { verifyKeystrokes } from "./keystrokes";
 import { verifyLabels } from "./labels";
 import { verifyLayouts } from "./layouts";
+import { verifyMemlines } from "./memlines";
 import { verifyMentions } from "./mentions";
 import { verifyMeter } from "./meter";
 import { verifyNotes } from "./notes";
@@ -818,6 +819,7 @@ compare("browser_notice", browserNotices, ({ specs, imports, missing }) =>
 );
 
 verifyLayouts(compare);
+verifyMemlines(compare);
 verifyMentions(compare);
 verifyMeter(compare);
 verifyOwners(compare);

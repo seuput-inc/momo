@@ -1489,3 +1489,12 @@ The queue grew to two before implementation.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 6,381 | 257 | 269,805 |
+
+## Milestone 53
+
+[Memory history fixtures](../native/blood/memlines.ts) compare synthetic line
+edits with [memory-lines.ts](../src/renderer/components/bots/memory-lines.ts).
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| memory_tidy | lastTidy | 781 | 44.09 | select chat instead of tidy |

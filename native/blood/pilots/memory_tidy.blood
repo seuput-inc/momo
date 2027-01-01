@@ -1,0 +1,24 @@
+namespace pilots.memory_tidy
+
+@derive(std.Json)
+struct Found { row: u64, later: Vec<u64> }
+
+// Histories arrive newest first. Return indices so the caller keeps the full rows.
+fn locate(kinds: Vec<str>) -> Option<Found> {
+    let later = Vec.new<u64>()
+    for i in 0..kinds.len() {
+        if kinds[i] == "tidy" { return .Some(Found { row: i, later: move later }) }
+        later.push(i)
+    }
+    .None
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Vec<str>, Option<Found>>(locate)?
+}
+
+test "no upkeep" { assert locate(["owner", "chat"]) is .None }
+test "first upkeep wins" {
+    let hit = locate(["chat", "tidy", "tidy"]) ?? Found { row: 0, later: [] }
+    assert hit.row == 1 && hit.later == [0]
+}
