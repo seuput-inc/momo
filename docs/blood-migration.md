@@ -1991,3 +1991,4 @@ one line in a disposable copy before the original passes.
 | registry_backend | ipcBackendKey and ipcBackendsEqual | 121 | 41.24 | invert backend key equality | 100 |
 | registry_models | withServableModels | 693 | 69.39 | reverse registration membership | 138 |
 | registry_enabled | enabledAccounts | 113 | 63.14 | retain disabled accounts | 112 |
+| registry_sources | groupAccountsByProvider for one account | 324 | 56.24 | use only fallback catalogs | 36 |

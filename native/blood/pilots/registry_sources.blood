@@ -1,0 +1,73 @@
+namespace pilots.registry_sources
+
+@derive(std.Json)
+pub struct Profile { accountId: str, providers: Vec<str> }
+
+@derive(std.Json)
+pub struct Usage { accountId: str, provider: str }
+
+@derive(std.Json)
+pub struct Hints { profile: Option<Profile> = .None, entries: Vec<Usage>, aliases: Map<str, str> }
+
+@derive(std.Json)
+struct Query { row: pilots.registry_models.Account, hint: Hints }
+
+@derive(std.Json)
+pub struct Company { company: str, routes: Vec<str> }
+
+fn providers(row: pilots.registry_models.Account, hint: Hints) -> Vec<str> {
+    if row.backend.kind != "omp" { return [row.backend.provider.clone()] }
+    if row.ompProviders is .Some(ids) { return ids.clone() }
+    let out = Vec.new<str>()
+    if hint.profile is .Some(profile) && profile.accountId == row.id {
+        for id in profile.providers { out.push(id.clone()) }
+    }
+    for entry in hint.entries {
+        if entry.accountId == row.id && entry.provider != "omp" { out.push(entry.provider.clone()) }
+    }
+    if row.modelsSource != .Some("fallback") {
+        for model in row.cachedModels {
+            let id = if model.subProvider is .Some(sub) && !sub.is_empty() { sub.clone() } else { model.provider.clone() }
+            if !id.is_empty() && id != "omp" { out.push(move id) }
+        }
+    }
+    out
+}
+
+pub fn companies(row: pilots.registry_models.Account, hint: Hints) -> Vec<Company> {
+    let ids = providers(row, hint)
+    if ids.is_empty() { ids.push("") }
+    let groups = Vec.new<Company>()
+    let slots = Map.new<str, u64>()
+    let seen = Set.new<str>()
+    for id in ids {
+        if seen.contains(id) { continue }
+        seen.insert(id.clone())
+        let name = pilots.route_provider.resolve(row.backend, .Some(id.clone()), hint.aliases).company
+        let slot = slots.lookup(name) ?? groups.len()
+        if slot == groups.len() {
+            slots.insert(name.clone(), slot)
+            groups.push(Company { company: move name, routes: [] })
+        }
+        if !id.is_empty() { groups[slot].routes.push(id.clone()) }
+    }
+    groups
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, Vec<Company>>({ q => companies(q.row, q.hint) })?
+}
+
+test "an explicit empty registration wins over usage" {
+    let row = pilots.registry_models.Account { id: "a", enabled: true,
+        backend: pilots.route_provider.Backend { kind: "omp" }, cachedModels: [], ompProviders: .Some([]) }
+    let hint = Hints { entries: [Usage { accountId: "a", provider: "vendor" }], aliases: Map.new<str, str>() }
+    let groups = companies(row, hint)
+    assert groups.len() == 1 && groups[0].company == "omp" && groups[0].routes.is_empty()
+}
+test "a fallback catalog alone supplies no route" {
+    let model = pilots.role_answers.Model { id: "a", name: "A", provider: "vendor" }
+    let row = pilots.registry_models.Account { id: "a", enabled: true,
+        backend: pilots.route_provider.Backend { kind: "omp" }, cachedModels: [model], modelsSource: .Some("fallback") }
+    assert providers(row, Hints { entries: [], aliases: Map.new<str, str>() }).is_empty()
+}
