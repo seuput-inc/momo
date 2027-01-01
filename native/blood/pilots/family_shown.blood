@@ -1,0 +1,17 @@
+namespace pilots.family_shown
+
+@derive(Copy, std.Json)
+struct Child { facts: pilots.family_status.Facts, held: bool = false }
+
+pub fn visible(status: Option<str>, held: bool) -> bool {
+    held || status != .Some("done")
+}
+
+fn shown(child: Child) -> bool { visible(pilots.family_status.status(child.facts), child.held) }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Child, bool>(shown)?
+}
+
+test "new session is shown" { assert visible(.None, false) }
+test "held tab keeps clean finish" { assert visible(.Some("done"), true) && !visible(.Some("done"), false) }

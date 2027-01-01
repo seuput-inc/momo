@@ -1,5 +1,6 @@
 import {
 	isFoldedSubagent,
+	isShownOpened,
 	openedChildStatus,
 	subagentFamilyState,
 } from "../../src/renderer/components/layout/sidebar/sidebar-family";
@@ -34,4 +35,6 @@ export function verifyFamilies(compare: Compare) {
 		state: subagentFamilyState(status),
 		folded: isFoldedSubagent(status),
 	}));
+	const opened = facts.flatMap(fact => [true, false, undefined].map(held => ({ facts: fact, held })));
+	compare("family_shown", opened, ({ facts, held }) => isShownOpened({ status: openedChildStatus(facts), held }));
 }

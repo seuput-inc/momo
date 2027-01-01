@@ -1,9 +1,9 @@
 namespace pilots.family_status
 
 @derive(Copy, std.Json)
-struct Facts { waiting: bool, running: bool, finished: bool, failed: bool, unmerged: bool }
+pub struct Facts { waiting: bool, running: bool, finished: bool, failed: bool, unmerged: bool }
 
-fn status(q: Facts) -> Option<str> {
+pub fn status(q: Facts) -> Option<str> {
     if q.waiting { return .Some("waiting") }
     if q.running { return .Some("running") }
     if !q.finished { return .None }
