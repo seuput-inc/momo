@@ -1835,3 +1835,13 @@ One of two heavy slots was in use with 15 jobs waiting and 13 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 6,024 | 322 | 443,036 |
+
+## Milestone 66
+
+[Avatar fixtures](../native/blood/avatars.ts) use synthetic IDs to check
+[bot-face.ts](../src/renderer/lib/bot-face.ts) ([momobot MIT notice](../LICENSES/MIT-momobot.txt)).
+Each single-line mutation runs in a disposable copy before the original passes.
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
+| --- | --- | ---: | ---: | --- | ---: |
+| avatar_seed | hashSeed | 266 | 41.71 | change the multiplier | 265 |

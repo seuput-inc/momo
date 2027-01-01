@@ -45,6 +45,7 @@ import { hasMeasuredWindows, primaryWindow } from "../../src/shared/usage-overvi
 import { compareVersions, isNewer, majorOf } from "../../src/shared/version";
 import { worktreeBranchPrefix } from "../../src/shared/worktree-branch";
 import { verifyAnswers } from "./answers";
+import { verifyAvatars } from "./avatars";
 import { verifyBindings } from "./bindings";
 import { verifyBoard } from "./board";
 import { verifyBotList } from "./botlist";
@@ -867,6 +868,7 @@ verifyTitles(compare);
 verifyUsage(compare);
 verifyWorkers(compare);
 verifyAnswers(compare);
+verifyAvatars(compare);
 verifyBindings(compare);
 verifyBoard(compare);
 verifyBotList(compare);

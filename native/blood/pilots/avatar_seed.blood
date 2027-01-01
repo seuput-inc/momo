@@ -1,0 +1,17 @@
+namespace pilots.avatar_seed
+
+// Match bot-face.ts (MIT, LICENSES/MIT-momobot.txt) over JS UTF-16 units.
+pub fn seed(id: str) -> u64 {
+    let hash: u64 = 2166136261
+    for unit in std.utf16.utf8_to_utf16(id) {
+        hash = ((hash ^ unit.to_u64()) * 16777619) % 4294967296
+    }
+    hash
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, u64>(seed)?
+}
+
+test "empty id retains the initial value" { assert seed("") == 2166136261 }
+test "ASCII byte wraps to unsigned 32 bits" { assert seed("a") == 3826002220 }
