@@ -1873,3 +1873,4 @@ Each one-line mutation runs in a disposable copy before the original passes.
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
 | --- | --- | ---: | ---: | --- | ---: |
 | palette_ansi | ansiRow | 2,600 | 214.11 | lower the text blend to 21% | 2,594 |
+| palette_lines | buildTheme separators and selected surface | 520 | 43.68 | reuse normal opacity for strong lines | 456 |
