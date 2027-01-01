@@ -115,6 +115,37 @@ fn receipt_replacement_keeps_the_slot_pinned_even_while_another_caller_waits() {
 }
 
 #[tokio::test]
+async fn cancel_between_slot_creation_and_first_receipt_discards_the_transfer() {
+    let (_profile, store) = setup();
+    let (offer, _) = fixture().await;
+    let key = key("peer", "room", ID).unwrap();
+    let dir = store.slot(&key);
+    // Pause Begin after mkdir but before it takes the slot lock.
+    let _root = store.init().unwrap();
+    let admission = lock(&store.root).unwrap();
+    let _guard = directory(&dir).unwrap().for_receipts().unwrap();
+    assert!(!dir.join(STATE).exists());
+
+    let cancelled = store.apply(&key, request(Command::Cancel), |root| {
+        // Finish Begin exactly when Cancel would wait for admission.
+        {
+            let _slot = lock(&dir)?;
+            Receipt::new(&offer).save(&dir)?;
+        }
+        drop(admission);
+        lock(root)
+    });
+    assert_eq!(cancelled, Ok(Reply::Cancelled));
+    assert!(matches!(
+        Receipt::load(&dir).unwrap().unwrap().status,
+        Status::Cancelled
+    ));
+    assert_eq!(receive(&store, begin(&offer)).await, Ok(Reply::Cancelled));
+    assert!(!dir.join(PAYLOAD).exists());
+    assert!(!dir.join(ARCHIVE).exists());
+}
+
+#[tokio::test]
 async fn disk_admission_includes_other_peers_across_reopen_and_releases_on_cancel() {
     let (_dir, mut store) = setup();
     let (offer, _) = fixture().await;
