@@ -6,8 +6,10 @@ import {
 	modelTabOf,
 	type RegisteredAccount,
 	roleModelKey,
+	uniqueRoleModels,
 } from "../../src/shared/accounts";
 import { type BackendId, DIRECT_API_PROVIDERS, PROVIDER_CLI_KINDS } from "../../src/shared/agent-backends";
+import type { AccountModelRef } from "../../src/shared/orchestration";
 import aliases from "../momo/crates/agent/src/accounts/provider-aliases.json";
 import type { Compare } from "./verify";
 
@@ -110,6 +112,29 @@ export function verifyRoutes(compare: Compare) {
 		"route_role",
 		refs.map(ref => ({ ref, accounts, aliases })),
 		({ ref }) => roleModelKey(registry, ref),
+	);
+	// Compare positions to distinguish duplicate keys with different saved effort.
+	const collisions: AccountModelRef[] = [
+		{ accountId: "stock", modelId: "star", effort: "high" },
+		{ accountId: "cli", modelId: "nova-low" },
+		{ accountId: "mirror", modelId: "nova" },
+		{ accountId: "same", modelId: "default" },
+		{ accountId: "stock", modelId: "@default" },
+		{ accountId: "missing", modelId: "nova", subProvider: "google" },
+	];
+	const batches: AccountModelRef[][] = [
+		[],
+		collisions,
+		[...collisions].reverse(),
+		...refs.map((ref, i) => {
+			const sequence = [ref, ...collisions, { ...ref, effort: "low" }];
+			return i % 2 ? sequence.reverse() : sequence;
+		}),
+	];
+	compare(
+		"route_unique",
+		batches.map(items => ({ items, accounts, aliases })),
+		({ items }) => uniqueRoleModels(registry, items).map(item => items.indexOf(item)),
 	);
 }
 

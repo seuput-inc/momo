@@ -1934,3 +1934,18 @@ a disposable copy before the original passes.
 | route_tab | endpointOf and modelTabOf | 700 | 46.87 | retain the last slash of a slash-only address | 70 |
 | route_model | accountModelKey and modelListKey | 1,200 | 43.13 | scope nova instead of auto | 300 |
 | route_role | roleModelKey | 264 | 52.04 | use the saved id after catalog resolution | 42 |
+| route_unique | uniqueRoleModels | 267 | 52.28 | discard unseen keys | 266 |
+
+The fixtures cover public and custom destinations, missing providers, Unicode
+ids, JSON escaping and legacy model names. Role keys reuse the catalog lookup
+from milestone 68. The last comparison checks retained source positions so
+that a duplicate with a different saved effort cannot replace the first row.
+These pilots only compute keys and positions. They do not contact providers
+or read account storage.
+
+The only heavy slot was occupied with 13 jobs waiting and 11 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 2,741 | 342 | 462,907 |
