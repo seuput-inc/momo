@@ -260,7 +260,7 @@ export const botItemsEn: Record<string, string> = {
 	"bots.move.project": "Registered destination folder for {path}",
 	"bots.move.disconnected": "Leave disconnected while paused",
 	"bots.move.unverifiedHome": "Unable to verify the Home conversation.",
-	"bots.move.missingHome": "Select a Home conversation before moving.",
+	"bots.move.missingHome": "No Home conversation yet",
 	"bots.move.openChat": "Open",
 	"bots.move.noAccess": "Unable to verify",
 	"bots.move.scheduleNotice": "Schedules stay paused on the source. Set them up again after moving.",

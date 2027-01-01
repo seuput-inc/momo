@@ -37,6 +37,13 @@ fn changes(plan: &Plan, room: &RoomRecord) -> R<BTreeMap<String, String>> {
     moved(&room, &effective).map_err(board_error)
 }
 
+fn valid_home(row: &chats::ChatSummary) -> bool {
+    matches!(
+        (&row.home, row.home_reason),
+        (Some(_), None) | (None, Some(chats::HomeReason::NotSet))
+    )
+}
+
 fn decode_snapshot(bytes: &[u8]) -> R<Snapshot> {
     let snapshot: Snapshot = serde_json::from_slice(bytes)
         .map_err(|_| Fail::other("Cannot read the staged group snapshot."))?;
@@ -49,10 +56,7 @@ fn decode_snapshot(bytes: &[u8]) -> R<Snapshot> {
                 && snapshot.history.is_none()
                 && !bundle.boards.is_null()
                 && crate::sessions::ownership::summary(&bundle.chats).is_ok_and(|map| {
-                    map.keys().eq(bundle.bots.keys())
-                        && map
-                            .values()
-                            .all(|row| row.home.is_some() && row.home_reason.is_none())
+                    map.keys().eq(bundle.bots.keys()) && map.values().all(valid_home)
                 }) => {}
         _ => return fail("Incomplete or mismatched bot ownership snapshot."),
     }
@@ -188,7 +192,7 @@ impl AgentControl {
             if !chats::summary(&chats)
                 .map_err(board_error)?
                 .values()
-                .all(|s| s.home.is_some() && s.home_reason.is_none())
+                .all(valid_home)
             {
                 return fail("Verify every moving bot's Home before continuing.");
             }

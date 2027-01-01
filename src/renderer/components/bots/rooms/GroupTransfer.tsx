@@ -234,12 +234,15 @@ export function GroupTransfer({
 					throw Error(unavailable);
 				if (
 					!blockers.length &&
-					conversations.some(
-						row =>
-							!!row.homeReason ||
-							row.chats.filter(c => c.kind === "home").length !== 1 ||
-							row.chats.some(c => c.unavailable),
-					)
+					conversations.some(row => {
+						if (row.chats.some(c => c.unavailable)) return true;
+						const homes = row.chats.filter(c => c.kind === "home").length;
+						if (row.homeReason === "notSet") {
+							const source = rows.find(member => member.id === row.bot)?.source?.bot;
+							return homes !== 0 || !source || !!source.home;
+						}
+						return row.homeReason != null || homes !== 1;
+					})
 				)
 					throw Error(unavailable);
 				if (

@@ -50,7 +50,7 @@ fn review<'a>(
     let mut list = Vec::new();
     let mut reasons = BTreeSet::new();
     let mut reason = match (home, home_reason) {
-        (None, Some("notSet")) => Some("notSet"),
+        (None, Some("notSet")) if bot.home.is_none() && bot.home_handle.is_none() => Some("notSet"),
         (Some(_), None) => None,
         _ => Some("unverified"),
     };
@@ -82,12 +82,8 @@ fn review<'a>(
             "open":chat.is_some_and(|c|c.open),"unavailable":unavailable
         }));
     }
-    if let Some(reason) = reason {
-        reasons.insert(if reason == "notSet" {
-            "Select and verify the Home conversation before moving this bot."
-        } else {
-            "Cannot verify the Home conversation."
-        });
+    if reason == Some("unverified") {
+        reasons.insert("Cannot verify the Home conversation.");
     }
     issues.extend(
         reasons
@@ -307,7 +303,7 @@ mod tests {
                 &mut issues,
             );
             assert_eq!(row["homeReason"], json!(reason));
-            assert_eq!(issues.is_empty(), home.is_some());
+            assert_eq!(issues.is_empty(), reason != Some("unverified"));
             assert_eq!(
                 row["chats"].as_array().unwrap().len(),
                 2 + usize::from(home.is_some())

@@ -1721,6 +1721,9 @@ async fn seven_member_preview_lists_every_bad_file_before_contacting_the_receive
         std::fs::write(dir.join("SKILL.md"), "valid").unwrap();
         std::fs::write(dir.join("extra.txt"), "hidden fixture body").unwrap();
         std::fs::write(dir.join("more.txt"), "hidden fixture body").unwrap();
+        let journal = std::path::Path::new(&bot.folder).join("memory/journal");
+        std::fs::create_dir_all(&journal).unwrap();
+        std::fs::write(journal.join("extra.json"), "hidden fixture body").unwrap();
     }
     let before = pair.win.record();
     pair.link.lock().unwrap().clear();
@@ -1732,13 +1735,24 @@ async fn seven_member_preview_lists_every_bad_file_before_contacting_the_receive
     assert_eq!(
         issues
             .iter()
-            .filter(|s| s.as_str().unwrap().contains("Home conversation"))
+            .filter(|s| s.as_str().unwrap().contains("Unsupported memory file"))
             .count(),
         5
     );
     assert_eq!(preview["conversations"].as_array().unwrap().len(), 5);
+    assert!(
+        preview["conversations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["homeReason"] == "notSet")
+    );
     for name in &names[..5] {
-        for path in ["skills/sample/extra.txt", "skills/sample/more.txt"] {
+        for path in [
+            "skills/sample/extra.txt",
+            "skills/sample/more.txt",
+            "memory/journal/extra.json",
+        ] {
             assert!(
                 issues
                     .iter()
@@ -1856,7 +1870,7 @@ async fn seven_member_preview_separates_home_room_and_unverified_open_chats() {
         );
     }
     assert!(
-        preview["blockers"]
+        !preview["blockers"]
             .to_string()
             .contains("Gamma · Select and verify")
     );
