@@ -1819,3 +1819,4 @@ and compared in a disposable copy before restoring the original for the passing 
 | finder_query | splitSessionQuery | 1,944 | 50.20 | change the path operator | 890 |
 | finder_filter | matchesSessionOperators | 1,664 | 47.30 | invert term membership | 1,336 |
 | finder_rank | rankSessions | 368 | 58.10 | put fuzzy hits before literal hits | 48 |
+| finder_merge | mergeContentMatches | 1,024 | 66.84 | append only already ranked paths | 720 |

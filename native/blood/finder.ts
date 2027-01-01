@@ -1,4 +1,9 @@
-import { matchesSessionOperators, rankSessions, splitSessionQuery } from "../../src/renderer/lib/session-search";
+import {
+	matchesSessionOperators,
+	mergeContentMatches,
+	rankSessions,
+	splitSessionQuery,
+} from "../../src/renderer/lib/session-search";
 import type { SessionInfo } from "../../src/shared/ipc-types";
 import type { Compare } from "./verify";
 
@@ -142,6 +147,29 @@ export function verifyFinder(compare: Compare) {
 			return rankSessions(list, query, alpha ? "alpha" : "recent", undefined, labels ? label : undefined).map(
 				s => s.id,
 			);
+		},
+	);
+
+	const compact = ({ id, path }: SessionInfo) => ({ id, path });
+	const ids = (list: SessionInfo[]) => list.map(s => s.id);
+	const candidates = sessions.slice(0, 4);
+	const duplicate = { ...candidates[0], id: "other" };
+	const sources = [candidates, [...candidates].reverse(), [duplicate, ...candidates], []];
+	const subsets = Array.from({ length: 1 << candidates.length }, (_, mask) =>
+		candidates.filter((_, i) => mask & (1 << i)),
+	);
+	const merges = sources.flatMap(source =>
+		subsets.flatMap(ranked =>
+			subsets.map(found => ({ source, ranked: [...ranked].reverse(), paths: found.map(s => s.path) })),
+		),
+	);
+	compare(
+		"finder_merge",
+		merges.map(({ source, ranked, paths }) => ({ source: source.map(compact), ranked: ranked.map(compact), paths })),
+		({ paths }, i) => {
+			const { source, ranked } = merges[i];
+			const result = mergeContentMatches(ranked, source, new Set(paths));
+			return { ids: ids(result), reused: result === ranked };
 		},
 	);
 }
