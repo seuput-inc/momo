@@ -180,6 +180,17 @@ pub fn report_build_hold(checkout: &Path, reason: &str) {
     }
 }
 
+/// One line for each build folder deleted, by its place in the checkout.
+pub(super) fn report_build_removed(checkout: &Path, entry: &str, bytes: u64) {
+    if let Ok(Care::Desktop(service)) = super::current() {
+        let worker = checkout.file_name().and_then(|n| n.to_str());
+        service.report(
+            "removed",
+            json!({"step":"worker-builds", "worker":worker, "folder":entry, "sizeBytes":bytes}),
+        );
+    }
+}
+
 /// An item left in place for a known reason is different from an inspection
 /// or removal failure. Keep the counts even if nothing could be removed.
 #[derive(Debug, Default)]
@@ -389,9 +400,7 @@ pub fn open_desktop(
     if automatic {
         if !isolated {
             rules::start_desktop(&service);
-            if !cfg!(windows)
-                && let Some(hooks) = HOOKS.get()
-            {
+            if let Some(hooks) = HOOKS.get() {
                 (hooks.watch_merged)(service.scope.clone());
             }
         }
@@ -1074,6 +1083,10 @@ mod tests {
                 .any(|row| row["details"]["worker"] == "worker"
                     && row["details"]["reason"] == "open_file")
         );
+        report_build_removed(Path::new("repo/worker"), "native/target", 7);
+        assert!(log.relock().iter().any(|row| row["message"] == "removed"
+            && row["details"]
+                == json!({"step":"worker-builds","worker":"worker","folder":"native/target","sizeBytes":7})));
         const START: u64 = 12 * 3_600_000;
         let hooks = DesktopHooks {
             sessions: |_| Box::pin(async { None }),

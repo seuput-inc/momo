@@ -347,7 +347,6 @@ impl Folder {
 /// A profile lock held until the clone (shared) or cache removal (exclusive) has finished.
 pub(crate) struct Held(File);
 
-#[cfg(unix)]
 impl Held {
     #[cfg(target_os = "macos")]
     pub(crate) fn raw_fd(&self) -> std::os::fd::RawFd {
