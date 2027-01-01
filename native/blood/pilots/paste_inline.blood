@@ -1,0 +1,37 @@
+namespace pilots.paste_inline
+
+@derive(std.Json)
+struct Insert { text: str, at: u64, length: u64 }
+
+@derive(std.Json)
+struct Change { result: Option<Insert>, retained: bool }
+
+fn insert(q: pilots.paste_edit.Target) -> Change {
+    let unchanged = Change { result: .None, retained: q.known }
+    if !q.known { return unchanged }
+    let spans = pilots.paste_spans.byte_spans(q.draft, [q.id])
+    if spans.is_empty() { return unchanged }
+    let span = spans[0]
+    let prefix = q.draft[0..span.start]
+    let suffix = q.draft[span.end..q.draft.len()]
+    let result = Insert {
+        text: "$prefix${q.content}$suffix",
+        at: pilots.paste_size.units(prefix),
+        length: pilots.paste_size.units(q.content),
+    }
+    Change { result: .Some(move result), retained: false }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.paste_edit.Target, Change>(insert)?
+}
+
+test "only the first matching marker becomes text" {
+    let edit = insert(pilots.paste_edit.Target { draft: "🍑[Paste #2][Paste #2]", id: 2, known: true, content: "한" })
+    assert edit.result is .Some(value) && value.at == 2 && value.length == 1 && value.text == "🍑한[Paste #2]"
+    assert !edit.retained
+}
+test "an absent marker leaves stored content available" {
+    let edit = insert(pilots.paste_edit.Target { draft: "[Paste #3]", id: 2, known: true, content: "x" })
+    assert edit.result is .None && edit.retained
+}

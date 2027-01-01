@@ -1,4 +1,11 @@
-import { dropPaste, editPaste, getPaste, pasteMarkerText, storePaste } from "../../src/renderer/lib/paste-blobs";
+import {
+	dropPaste,
+	editPaste,
+	expandPasteMarkerAsText,
+	getPaste,
+	pasteMarkerText,
+	storePaste,
+} from "../../src/renderer/lib/paste-blobs";
 import type { Compare } from "./verify";
 
 interface Target {
@@ -47,6 +54,14 @@ export function verifyPasteEdits(compare: Compare) {
 			compare("paste_edit", targets, ({ id, draft, content }) => ({
 				draft: editPaste(draft, id, content),
 				blob: getPaste(id) ?? null,
+			})),
+	);
+	withTargets(
+		content => content,
+		targets =>
+			compare("paste_inline", targets, ({ id, draft }) => ({
+				result: expandPasteMarkerAsText(draft, id),
+				retained: !!getPaste(id),
 			})),
 	);
 }
