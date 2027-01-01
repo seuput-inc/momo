@@ -1,6 +1,7 @@
 import {
 	actionKbd,
 	compileKeymap,
+	detectConflicts,
 	KEYMAP_ACTIONS,
 	type KeymapAction,
 	platformDefaults,
@@ -58,4 +59,9 @@ export function verifyBindings(compare: Compare) {
 	compare("binding_compile", batches, ({ platform, rows }) =>
 		[...compileKeymap(table, overrides(rows), platform)].map(([chord, id]) => ({ chord, id })),
 	);
+	// Limit the third row to four choices to fit the repeated reservation table in one batch.
+	const checks = batches
+		.filter(({ rows }) => choices.indexOf(rows[2].keys) < 4)
+		.map(batch => ({ ...batch, entries: RESERVED_CHORDS }));
+	compare("binding_conflicts", checks, ({ platform, rows }) => detectConflicts(table, overrides(rows), platform));
 }

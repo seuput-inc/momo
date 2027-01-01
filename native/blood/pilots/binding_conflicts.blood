@@ -1,0 +1,58 @@
+namespace pilots.binding_conflicts
+
+@derive(std.Json)
+struct Input { platform: str, rows: Vec<pilots.binding_compile.Row>, entries: Vec<pilots.binding_reserved.Entry> }
+
+@derive(std.Json)
+struct Conflict { kind: str, chord: str, actionIds: Vec<str> }
+
+fn conflicts(q: Input) -> Vec<Conflict> {
+    let bindings = pilots.binding_compile.Input { platform: q.platform.clone(), rows: q.rows.clone() }
+    let users = pilots.binding_compile.claims(bindings, true)
+    let defaults = pilots.binding_compile.claims(bindings, false)
+    let reserved = pilots.binding_reserved.reserved(pilots.binding_reserved.Input {
+        platform: q.platform.clone(), group: .None, entries: q.entries.clone(),
+    })
+    let out = Vec.new<Conflict>()
+    // User collisions precede warnings and suppress other findings for that chord.
+    for claim in users {
+        if claim.ids.len() > 1 {
+            out.push(Conflict { kind: "error", chord: claim.chord.clone(), actionIds: claim.ids.clone() })
+        }
+    }
+    for claim in users {
+        if claim.ids.len() != 1 { continue }
+        let id = claim.ids[0]
+        for live in defaults {
+            if live.chord != claim.chord { continue }
+            for owner in live.ids {
+                out.push(Conflict { kind: "warning", chord: claim.chord.clone(), actionIds: [id.clone(), owner.clone()] })
+            }
+        }
+        for entry in reserved {
+            if pilots.binding_compile.canonical(entry.chord) != .Some(claim.chord.clone()) { continue }
+            let kind = if entry.hotkeyGroup == "native" { "error" } else { "warning" }
+            out.push(Conflict { kind, chord: claim.chord.clone(), actionIds: [id.clone(), entry.id.clone()] })
+        }
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Vec<Conflict>>(conflicts)?
+}
+
+priv fn row(id: str, keys: Vec<str>) -> pilots.binding_compile.Row {
+    let a = pilots.binding_defaults.Action { id: id.clone(), defaults: ["⌃K"] }
+    pilots.binding_compile.Row { action: a, keys: keys.clone() }
+}
+
+test "same action aliases count once" {
+    let rows: Vec<pilots.binding_compile.Row> = [row("a", ["Ctrl+K", "⌃K"]), row("b", [])]
+    assert conflicts(Input { rows, platform: "mac", entries: [] })[0].kind == "warning"
+}
+test "user collision suppresses shadow warning" {
+    let rows: Vec<pilots.binding_compile.Row> = [row("a", ["Ctrl+K"]), row("b", ["⌃K"]), row("c", [])]
+    let found = conflicts(Input { rows, platform: "mac", entries: [] })
+    assert found.len() == 1 && found[0].kind == "error"
+}

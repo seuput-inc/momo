@@ -1259,3 +1259,18 @@ with [keymap.ts](../src/renderer/lib/keymap.ts) using explicit platform argument
 | binding_primary | actionKbd | 570 | 70.88 | invert override presence |
 | binding_reserved | reservedChords and reservedChordsForGroup | 6 | 37.84 | reverse Mac-only exclusion |
 | binding_compile | compileKeymap | 1,024 | 142.50 | apply user bindings first |
+| binding_conflicts | detectConflicts | 512 | 36.56 | ignore collisions between two actions |
+
+The first three pilots use the current registry and synthetic overrides.
+Compilation and conflicts use three distinct action IDs with synthetic
+defaults and string arrays. Both preserve insertion order and skip defaults
+replaced by nonempty overrides, including invalid chords. Conflicts use
+the real reservation table. No preferences are written and no native
+keyboard events are dispatched. Windows hardware checks remain pending.
+
+Seven heavy jobs were waiting at startup with about 13 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 2,258 | 217 | 217,522 |
