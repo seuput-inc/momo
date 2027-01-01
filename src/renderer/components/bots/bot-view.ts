@@ -14,7 +14,7 @@ import { reorderProjects } from "../../lib/project-order";
 import { itemSessionRefs, sessionWork, type WorkRow } from "../../lib/session-work";
 import type { HomeWork } from "./bot-home-order";
 import { botPageKey } from "./bot-page";
-import { boardWork, displayStatus, isSnoozed } from "./items/item-status";
+import { type BoardWork, boardWork, displayStatus, isSnoozed } from "./items/item-status";
 
 export { botChatHome };
 
@@ -117,7 +117,7 @@ export function botsLive(bots: readonly Bot[], items: readonly ListedItem[]): bo
 	return items.some(itemLive) || bots.some(bot => bot.workers?.some(worker => worker.state === "working") === true);
 }
 
-/** Whether a working item's linked worker reported `done` and is now idle, awaiting coordinator review/close. */
+/** A done report can belong to an earlier session, including a one-off lookup. */
 export function itemWorkerDone(item: ListedItem): boolean {
 	if (item.status !== "working" || item.startup || itemLive(item)) return false;
 	return (
@@ -207,7 +207,7 @@ export function itemWorkerIndex<W extends BotWorker>(workers: readonly W[]) {
 	};
 }
 
-/** An idle worker can have a branch awaiting review even before its report reaches the item feed. */
+/** A standalone worker can have a branch awaiting review before it reaches the item feed. */
 export function workerMark(worker: BotWorker | undefined) {
 	if (!worker || worker.state === "closed") return undefined;
 	if (worker.startup) return worker.startup;
@@ -217,8 +217,8 @@ export function workerMark(worker: BotWorker | undefined) {
 	return undefined;
 }
 
-/** Sort and draw the same state. A live session takes precedence over an earlier worker's result, except one that
- * reviews it. A branchless worker needs a done report before its idle row can be ready for review. */
+/** Sort and draw the same state. Live work takes precedence over an earlier result.
+ * boardWork applies the item's explicit stage separately. */
 export function itemWork(
 	item: ListedItem,
 	{ worker, reviewer }: Pick<ItemWorkers, "worker" | "reviewer">,
@@ -234,7 +234,10 @@ export function itemWork(
 	if (reviewer?.state === "working") return "reviewing";
 	if (item.startup) return item.startup;
 	if (live) return "running";
-	if (mark === "review" || itemWorkerDone(item)) return reviewPassed(item) ? "merge" : "review";
+	// A branch can be idle during CI. A finished session alone says nothing about review.
+	const idleBranch = mark === "review" && item.workerPresence !== "notStarted" && item.workerPresence !== "missing";
+	if ((idleBranch || itemWorkerDone(item)) && reviewPassed(item)) return "merge";
+	if (worker?.reviewer || reviewer?.reviewer) return "review";
 	return undefined;
 }
 
@@ -311,11 +314,11 @@ export function botWorkCounts(
 ) {
 	const counts = { working: 0, review: 0, merge: 0, waiting: 0, planned: 0 };
 	const details = { starting: 0, queued: 0, reviewing: 0, merge: 0 };
-	function count(work: HomeWork | undefined, item?: ListedItem) {
+	function count(work: BoardWork | undefined, item?: ListedItem) {
 		const status = displayStatus(item?.status ?? "working", work, item && isSnoozed(item, now), !!item && paused);
 		if (status === "done" || status === "canceled") return;
 		counts[status]++;
-		if (work && work !== "review" && work !== "running") details[work]++;
+		if (work && work !== "review" && work !== "running" && work !== "done") details[work]++;
 	}
 	const findWorker = workers.length ? itemWorkerIndex(workers) : undefined;
 	const linkedTo = linkedWorkerIndex(workers);
@@ -323,6 +326,10 @@ export function botWorkCounts(
 	for (const item of items) {
 		const refs = findWorker ? itemSessionRefs(item) : [];
 		for (const ref of refs) for (const worker of linkedTo(ref, item.id)) linked.add(worker);
+		if (item.status === "done" && item.landing === "pending") {
+			count("merge", item);
+			continue;
+		}
 		if (item.closedAt || item.status === "done" || item.status === "canceled") continue;
 		const found = findWorker?.(item, refs) ?? NO_ITEM_WORKERS;
 		for (const guest of found.guests) linked.add(guest);

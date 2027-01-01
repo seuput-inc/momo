@@ -28,7 +28,7 @@ use super::super::host::HostState;
 use super::super::ptc::{self, OpStatus};
 use super::super::text::check_invocation;
 use super::super::types::ReportCheck;
-use super::super::types::{ControlTab, DeviceState, ItemArgs, TabStatus};
+use super::super::types::{ControlTab, DeviceState, ItemArgs, StoredWork, TabStatus};
 use super::super::util::{Flight, join};
 use super::auto::same_worker_session;
 use super::bots::new_id;
@@ -1143,25 +1143,108 @@ pub(super) fn needs_check(state: &HostState, item: &ItemRecord, bot: &BotRecord,
         "working" => {}
         _ => return false,
     }
-    // Reservations, termination and an unreachable worker host are not evidence of abandonment.
-    if let Some(work) = item.work.as_ref().filter(|work| !work.released)
-        && (work.revoked
-            || work.session.is_none()
-            || work.device.as_deref().is_some_and(|id| {
+    can_check_worker(state, item) && !has_active_session(state, item)
+}
+
+// Reservations, termination and an unreachable worker host are not evidence of abandonment.
+fn can_check_worker(state: &HostState, item: &ItemRecord) -> bool {
+    !item.work.as_ref().is_some_and(|work| {
+        !work.released
+            && (work.revoked
+                || work.session.is_none()
+                || work.device.as_deref().is_some_and(|id| {
+                    state
+                        .device(id)
+                        .is_none_or(|device| device.state != DeviceState::Online)
+                }))
+    })
+}
+
+/// Only a running host can confirm that its own worker has no tab. For a paired
+/// session the local tab may just be a sleeping view of work on the host.
+pub(super) fn worker_presence(state: &HostState, item: &ItemRecord) -> Option<&'static str> {
+    if item.bot_status() != "working"
+        || !can_check_worker(state, item)
+        || has_active_session(state, item)
+    {
+        return None;
+    }
+    let sessions = item_sessions(state, item);
+    let remote = item
+        .work
+        .as_ref()
+        .is_some_and(|w| !w.released && w.device.is_some())
+        || item
+            .links
+            .iter()
+            .any(|l| l.kind == "session" && item.link_device(l).is_some());
+    let mut presence = None;
+    for (tab, _) in sessions {
+        if tab.reconnecting
+            || tab.session_held
+            || tab.session_moved
+            || tab.viewing
+            || tab.device.as_deref().is_some_and(|id| {
                 state
                     .device(id)
-                    .is_none_or(|device| device.state != DeviceState::Online)
-            }))
-    {
-        return false;
+                    .is_none_or(|d| d.state != DeviceState::Online)
+            })
+        {
+            return None;
+        }
+        match tab.status {
+            TabStatus::Ready => presence = Some("idle"),
+            TabStatus::Asleep if tab.device.is_none() => presence = presence.or(Some("notStarted")),
+            TabStatus::Asleep if tab.host_work() == Some(StoredWork::Idle) => {
+                presence = Some("idle")
+            }
+            _ => return None,
+        }
     }
-    !has_active_session(state, item)
+    presence.or((!remote).then_some("missing"))
 }
 
 const FINISH_REMINDER: &str =
     "검토·병합이 끝나면 반드시 `momo_item done`으로 아이템을 닫아 보드를 최신화하세요.";
 
 impl ItemRecord {
+    /// Use the board's current assignment, excluding history owned by another item.
+    pub(in crate::agentctl::service) fn missing_worker(
+        &self,
+        state: &HostState,
+        store: &Items,
+        now: f64,
+    ) -> bool {
+        if self.bot_status() != "working"
+            || self.question.is_some()
+            || self.snoozed(now)
+            || waits_for(store, self).is_some()
+        {
+            return false;
+        }
+        let item = board_item(store, self);
+        // The finish reminder owns a done report, including its grace period.
+        if item
+            .events
+            .iter()
+            .rev()
+            .find(|e| {
+                e.kind == "worker"
+                    && item
+                        .work
+                        .as_ref()
+                        .is_none_or(|w| e.link.as_deref().is_some_and(|name| w.names(name)))
+            })
+            .is_some_and(|e| e.state.as_deref() == Some("done"))
+        {
+            return false;
+        }
+        matches!(
+            worker_presence(state, &item),
+            Some("missing" | "notStarted")
+        )
+    }
+
     /// Review evidence may contain several checks for one report. Only
     /// distinct reports on this assignment count as rounds.
     pub(in crate::agentctl::service) fn finish_notice(

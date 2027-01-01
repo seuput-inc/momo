@@ -223,6 +223,8 @@ export const BOT_PURPOSE_MAX = 200;
 export const BOT_CREATE_REFUSED = "[bot_create_refused] ";
 export const ITEM_STATUSES = ["planned", "working", "waiting", "needs_you", "done", "canceled"] as const;
 export const ITEM_STAGES = ["review", "merge"] as const;
+export const ITEM_LANDINGS = ["pending", "unpublished", "published", "merged", "none", "unknown"] as const;
+export const ITEM_WORKER_PRESENCE = ["idle", "missing", "notStarted"] as const;
 /** `waiting`: on something outside the bot and its owner; `needs_you`: on the owner's answer. */
 export type ItemStatus = (typeof ITEM_STATUSES)[number];
 export const ITEM_OPEN_STATUSES: readonly ItemStatus[] = ["planned", "working", "waiting", "needs_you"];
@@ -350,6 +352,9 @@ export interface Item {
 	/** Activity across all workers, including sessions omitted from the header. */
 	live?: true;
 	workerDone?: true;
+	/** Host observations for display. An older host omits both. */
+	landing?: (typeof ITEM_LANDINGS)[number];
+	workerPresence?: (typeof ITEM_WORKER_PRESENCE)[number];
 	/** Last recorded total across the item's linked worker sessions. */
 	usageTotal?: number;
 	startup?: WorkerStartup;

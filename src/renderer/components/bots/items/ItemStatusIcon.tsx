@@ -50,7 +50,7 @@ export function itemIndicator(
 		worker: session && workTarget(session, found),
 		live: group !== "working" || work === "running" || work === "starting",
 		badge: group === "review" || group === "merge" || work === "starting" || work === "queued" ? label : undefined,
-		reason: itemReason(item.status, work, paused, t),
+		reason: itemReason(item, work, paused, t),
 	};
 }
 

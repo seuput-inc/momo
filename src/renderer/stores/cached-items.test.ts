@@ -15,6 +15,8 @@ const row = {
 	startup: "queued",
 	reviewPassed: true,
 	stage: "merge",
+	landing: "unpublished",
+	workerPresence: "idle",
 	id: "i1",
 	bot: "one",
 	number: 1,

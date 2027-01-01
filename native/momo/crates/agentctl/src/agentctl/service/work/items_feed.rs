@@ -5,6 +5,7 @@ use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
@@ -24,6 +25,7 @@ use super::bots::{
     BotView, collect_worker_items, new_id, validate_item_batch, worker_links, worker_state,
     worker_tab,
 };
+use super::item_landing::Landings;
 use super::item_project::ItemProjects;
 use super::items::{
     active_reviews, board_item, board_links, board_session, item_sessions, item_store_error,
@@ -373,12 +375,12 @@ struct ReadReceipt {
     seq: u64,
 }
 
-struct View {
+pub(super) struct View {
     epoch: String,
     offset: u64,
     floor: u64,
     reads: VecDeque<ReadReceipt>,
-    stamp: Option<u64>,
+    pub(super) stamp: Option<u64>,
     read_at: f64,
     expires: f64,
 }
@@ -399,8 +401,10 @@ impl Default for View {
 
 #[derive(Default)]
 pub struct Views {
-    local: View,
-    peer: View,
+    pub(super) refresh: Arc<tokio::sync::Mutex<()>>,
+    pub(super) landings: Arc<Landings>,
+    pub(super) local: View,
+    pub(super) peer: View,
 }
 
 // An item write advances the store's revision. Each invalidated metadata projection adds one
@@ -459,7 +463,18 @@ fn dynamic_stamp(state: &HostState, bots: &[BotRecord], rosters: u64, projects: 
     rosters.hash(&mut hash);
     // What the rows call their projects.
     projects.hash(&mut hash);
+    for device in &state.devices {
+        (&device.id, device.state == DeviceState::Online).hash(&mut hash);
+    }
     for tab in &state.tabs {
+        (
+            tab.status.as_str(),
+            tab.recovering(),
+            tab.reconnecting,
+            tab.session_held,
+            tab.host_work() == Some(super::super::types::StoredWork::Idle),
+        )
+            .hash(&mut hash);
         (
             &tab.tab_id,
             &tab.former_ids,
@@ -688,6 +703,12 @@ pub(super) fn decorate_board_row(
             .any(|event| event.kind == "worker" && event.state.as_deref() == Some("done"))
     {
         row["workerDone"] = Value::Bool(true);
+    }
+    if !live
+        && startup.is_none()
+        && let Some(presence) = super::items::worker_presence(state, item)
+    {
+        row["workerPresence"] = json!(presence);
     }
     if detail && let Some(fields) = row.as_object_mut() {
         fields.remove("stale");
@@ -977,6 +998,12 @@ impl AgentControl {
     }
 
     async fn answer_items_v2(&self, query: Query<'_>, peer: bool) -> R<Value> {
+        if matches!(
+            query,
+            Query::Feed { .. } | Query::Page { .. } | Query::Detail { .. }
+        ) {
+            self.refresh_board_landings().await;
+        }
         // Both a local window and a paired viewer reach the owning host here. Return
         // the current snapshot immediately. A completed move publishes its replacement.
         if matches!(query, Query::Feed { since: None, .. })
@@ -1366,6 +1393,7 @@ impl AgentControl {
         } else {
             BTreeMap::new()
         };
+        let landings = self.items_feed.relock().landings.clone();
         let bots = self.bots();
         let items = self.items();
         let own = |id: &str| {
@@ -1382,7 +1410,7 @@ impl AgentControl {
                 unread,
             } => {
                 let bot = own(bot)?;
-                let mut page = items.items_page(&bot.id, before, unread, now);
+                let mut page = items.board_page(&bot.id, before, unread, now, &landings.pending);
                 decorate_rows(
                     &mut page["closed"],
                     &items,
@@ -1392,6 +1420,9 @@ impl AgentControl {
                     now,
                     &starts,
                 )?;
+                for row in page["closed"].as_array_mut().unwrap() {
+                    landings.decorate(row);
+                }
                 page
             }
             Query::Detail {
@@ -1417,6 +1448,7 @@ impl AgentControl {
                     &items,
                     &starts,
                 );
+                landings.decorate(&mut detail["item"]);
                 let mut evidence = item.evidence.clone();
                 drop(items);
                 drop(bots);
@@ -1453,6 +1485,7 @@ impl AgentControl {
         let state = self.host.state();
         let state = state.as_ref();
         let now = self.now();
+        let landings = views.landings.clone();
         let view = if peer {
             &mut views.peer
         } else {
@@ -1474,7 +1507,7 @@ impl AgentControl {
         }
         view.sync(revision, stamp, now);
         let base = since.and_then(|version| view.since(version, revision, room_seen));
-        let mut answer = items.feed_rows(base.map(|(items, _)| items));
+        let mut answer = items.board_rows(base.map(|(items, _)| items), &landings.pending);
         let seed = answer.get("open").is_some();
         let field = if seed { "open" } else { "set" };
         let expiry = decorate_rows(
@@ -1486,6 +1519,9 @@ impl AgentControl {
             now,
             &starts,
         )?;
+        for row in answer[field].as_array_mut().unwrap() {
+            landings.decorate(row);
+        }
         let worker_items = if seed {
             collect_worker_items(&items, bots.all(), &state.tabs)
         } else {
@@ -1587,7 +1623,7 @@ impl AgentControl {
         let rosters = self.rosters_stamp();
         let stamp = dynamic_stamp(state, self.bots().all(), rosters, &listed());
         let now = self.now();
-        let Views { local, peer } = &mut *views;
+        let Views { local, peer, .. } = &mut *views;
         let mut changed = self.items().refresh_archive_clock(now);
         for view in [local, peer] {
             if view.stamp.is_some() && !view.current(stamp, now) {

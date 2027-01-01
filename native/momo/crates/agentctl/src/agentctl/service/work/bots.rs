@@ -5,7 +5,7 @@
 //! V1 subscribers get `botsChanged {state}` or `botsShared {change}`. A paused bot's chats are in `Host::held`:
 //! a report to one is kept in the mail outbox and handed over by the pass its resume runs.
 
-use crate::relock::RelockRw;
+use crate::relock::{Relock, RelockRw};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -510,6 +510,7 @@ impl AgentControl {
         let now = self.now();
         let bots: Vec<BotRecord> = self.bots().all().to_vec();
         let state = self.host.state();
+        let landings = self.items_feed.relock().landings.clone();
         let (items, worker_items) = {
             let items = self.items();
             let worker_items = collect_worker_items(&items, &bots, &state.tabs);
@@ -522,6 +523,7 @@ impl AgentControl {
                     super::items_feed::decorate_board_row(
                         &mut row, &item, bot, &state, &items, now, None,
                     );
+                    landings.decorate(&mut row);
                     row
                 })
                 .collect();
@@ -1516,6 +1518,11 @@ impl AgentControl {
         loop {
             self.observe_bots();
             self.sweep_once().await;
+            // A merge or release can move refs without changing any tab or item.
+            if nudge && self.items_feed.relock().landings.observed() {
+                let control = self.clone();
+                tokio::spawn(async move { control.refresh_board_landings().await });
+            }
             // With no bot there is nothing to move, remember or feed, nor a context to carry the host line, whose read
             // goes through the heavy pool's files and the memory probe every 10 s (#757). The workers' and items'
             // part runs as before, and so does the routines' sync, which drops a removed bot's upkeep.
