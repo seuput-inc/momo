@@ -1071,3 +1071,4 @@ with [bot-row-owners.ts](../src/shared/bot-row-owners.ts) in both host modes.
 | owner_root | inBotRoot | 1,386 | 70.27 | invert exact root match |
 | owner_alias | replacementChat | 1,568 | 131.41 | invert exact alias lookup |
 | owner_registered | registeredBotPath | 1,568 | 24.14 | invert chat home fallback |
+| owner_index | botRowOwners and folder lookups | 1,610 | 58.71 | invert home presence |

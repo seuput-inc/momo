@@ -1,5 +1,13 @@
-import { inBotRoot, registeredBotPath, replacementChat } from "../../src/shared/bot-row-owners";
+import {
+	botChatFolder,
+	botFolderNamed,
+	botRowOwners,
+	inBotRoot,
+	registeredBotPath,
+	replacementChat,
+} from "../../src/shared/bot-row-owners";
 import { isNativeSessionId } from "../../src/shared/native-session";
+import { normalizeSessionPathKey } from "../../src/shared/session-path-match";
 import type { Compare } from "./verify";
 
 export function verifyOwners(compare: Compare) {
@@ -73,4 +81,49 @@ export function verifyOwners(compare: Compare) {
 	});
 	compare("owner_alias", registries, q => replacementChat(registry(q), q.path, q) ?? null);
 	compare("owner_registered", registries, q => registeredBotPath(registry(q), q.path, q) ?? null);
+	const bots: Parameters<typeof botRowOwners>[0] = [
+		{
+			name: "Alpha",
+			folder: "/tmp/.momo/bots/a",
+			home: "/home",
+			chatHome: "/chat",
+			sessions: ["thread_A", "/tmp/a"],
+			sessionAliases: { "/old": "thread_A", "C:\\Old": "thread_A", "/gone": "missing" },
+		},
+		{ folder: "/custom", home: null, sessions: ["/old", "thread_B"], sessionAliases: { "/home": "thread_B" } },
+		{
+			name: "Beta",
+			folder: "C:\\Users\\A\\.momo\\bots\\a",
+			home: "/home",
+			sessions: ["//host/share/x"],
+			sessionAliases: { "/old": "//host/share/x" },
+		},
+		{ folder: "/u/.omp/bots/a", home: "thread_B", sessions: [], sessionAliases: {} },
+	];
+	const groups = [[], ...bots.map(bot => [bot]), bots, [...bots].reverse()];
+	const indexed = hosts.flatMap(windows =>
+		groups.map(group => {
+			const records = group.map(({ sessionAliases, ...bot }) => {
+				const aliases = Object.entries(sessionAliases ?? {}).map(([old, current]) => ({ old, current }));
+				return {
+					...bot,
+					aliases,
+					native: aliases.flatMap(({ old, current }) => [old, current]).filter(isNativeSessionId),
+				};
+			});
+			return { windows, bots: records, owners: botRowOwners(group, { windows }) };
+		}),
+	);
+	const lookups = indexed.flatMap(({ windows, bots }, index) =>
+		[...paths, "/old", "/gone", ...dirs].map(path => ({ windows, bots, path, index })),
+	);
+	compare("owner_index", lookups, ({ index, path, windows }) => {
+		const { owners } = indexed[index];
+		return {
+			home: owners.homeName(path) ?? null,
+			chat: botChatFolder(owners, path) ?? null,
+			folder: botFolderNamed(owners, path) ?? null,
+			replacement: owners.replacements.get(normalizeSessionPathKey(path, { windows })) ?? null,
+		};
+	});
 }

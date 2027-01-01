@@ -1,0 +1,65 @@
+namespace pilots.owner_index
+
+@derive(std.Json)
+pub struct Bot {
+    folder: str, name: str = "", home: Option<str> = .None, chatHome: str = "",
+    sessions: Vec<str> = [], aliases: Vec<pilots.owner_alias.Alias> = [], native: Vec<str> = []
+}
+
+pub struct Index {
+    homes: Map<str, str>, chats: Map<str, str>, folders: Map<str, str>, replacements: Map<str, str>
+}
+
+pub fn build(bots: Vec<Bot>, windows: bool) -> Index {
+    let homes = Map.new<str, str>()
+    let chats = Map.new<str, str>()
+    let folders = Map.new<str, str>()
+    let replacements = Map.new<str, str>()
+    for bot in bots {
+        let home = bot.home ?? ""
+        if !home.is_empty() { homes.insert(pilots.session_path.key(home, windows), bot.name.clone()) }
+        folders.insert(pilots.session_path.key(bot.folder, windows), bot.folder.clone())
+        let files = bot.sessions.clone()
+        files.push(home.clone())
+        files.push(bot.chatHome.clone())
+        for file in files {
+            if !file.is_empty() { chats.insert(pilots.session_path.key(file, windows), bot.folder.clone()) }
+        }
+        for alias in bot.aliases {
+            let query = pilots.owner_alias.Query {
+                windows, path: alias.old.clone(), home: bot.home.clone(), sessions: bot.sessions.clone(),
+                aliases: bot.aliases.clone(), native: bot.native.clone()
+            }
+            let .Some(current) = pilots.owner_alias.replacement(query) else { continue }
+            let key = pilots.session_path.key(alias.old, windows)
+            replacements.insert(key.clone(), current.clone())
+            if chats.lookup(key) is .None { chats.insert(key.clone(), bot.folder.clone()) }
+        }
+    }
+    Index { homes: move homes, chats: move chats, folders: move folders, replacements: move replacements }
+}
+
+@derive(std.Json)
+struct Query { bots: Vec<Bot>, windows: bool, path: str }
+
+@derive(std.Json)
+struct ResultRow { home: Option<str>, chat: Option<str>, folder: Option<str>, replacement: Option<str> }
+
+fn lookup(q: Query) -> ResultRow {
+    let index = build(q.bots, q.windows)
+    let key = pilots.session_path.key(q.path, q.windows)
+    ResultRow { home: index.homes.lookup(key), chat: index.chats.lookup(key),
+        folder: index.folders.lookup(key), replacement: index.replacements.lookup(key) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, ResultRow>(lookup)?
+}
+
+test "an unnamed home still has an owner" {
+    assert build([Bot { folder: "/b", home: .Some("id") }], false).homes.lookup("id") == .Some("")
+}
+
+test "last listed chat wins" {
+    assert build([Bot { folder: "a", sessions: ["id"] }, Bot { folder: "b", chatHome: "id" }], false).chats.lookup("id") == .Some("b")
+}
