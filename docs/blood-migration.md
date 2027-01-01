@@ -1568,3 +1568,12 @@ One of two heavy slots was in use with five jobs waiting and 7.5 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 5,298 | 272 | 285,591 |
+
+## Milestone 56
+
+[Bot list fixtures](../native/blood/botlist.ts) compare synthetic rosters
+against [bot-view.ts](../src/renderer/components/bots/bot-view.ts).
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| bot_drag | reorderKeys | 1,188 | 34.69 | skip every other row |
