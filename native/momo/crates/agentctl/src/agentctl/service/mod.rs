@@ -857,9 +857,13 @@ impl AgentControl {
         if checked {
             self.arrived.notify_waiters();
         }
-        let Some(session) = session.filter(|s| s.device.is_none()) else {
+        let Some(session) = session else {
             return told;
         };
+        if session.device.is_some() {
+            self.reconcile_remote_workers(Some((tab_id, session)), None);
+            return told;
+        }
         let state = self.host.state();
         if state.tabs.iter().any(|t| {
             t.tab_id != tab_id

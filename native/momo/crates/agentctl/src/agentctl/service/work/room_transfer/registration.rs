@@ -584,7 +584,7 @@ impl AgentControl {
                 }
                 super::super::bot_folders::available(root, &bots, &entry.name, None)?
             };
-            let bot = incoming(id, entry, plan, &claim.peer, &folder, &shown)?;
+            let mut bot = incoming(id, entry, plan, &claim.peer, &folder, &shown)?;
             if !folders.insert(crate::paths::nfc(&bot.folder).to_lowercase())
                 || super::super::bot_folders::claimed(&self.bots(), &bot.folder, None)
             {
@@ -594,15 +594,16 @@ impl AgentControl {
             room_transfer_files::install_identity(cwd, &entry.files, false)?;
             let model = room_model::runs_on(&bot, None)
                 .ok_or_else(|| Fail::other("Missing destination model."))?;
-            if !self.transfer_model_available(&model)
-                || self.transfer_servers(cwd, bot.host_mcp.clone())
-                    != *entry
-                        .host_mcp
-                        .as_ref()
-                        .ok_or_else(|| Fail::other("Missing source MCP scope."))?
-            {
-                return fail("The destination account, model or MCP scope changed.");
+            if !self.transfer_model_available(&model) {
+                return fail("The destination account or model changed.");
             }
+            // incoming requires an explicit source scope, including the resolved
+            // all-servers case. An empty intersection must never mean unrestricted.
+            bot.host_mcp = Some(
+                self.transfer_servers(cwd, bot.host_mcp.take())
+                    .into_iter()
+                    .collect(),
+            );
             records.push(bot);
         }
         Ok(Pending { claim, records })

@@ -31,6 +31,28 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "Inconsistent bot history")
 }
 
+#[derive(Debug)]
+pub(crate) struct HeldWorker {
+    pub bot: String,
+    pub number: u32,
+    pub generation: u64,
+    pub device: Option<String>,
+    pub reserved: bool,
+    pub revoked: bool,
+}
+
+impl std::fmt::Display for HeldWorker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Item #{} worker generation {} has not stopped",
+            self.number, self.generation
+        )
+    }
+}
+
+impl std::error::Error for HeldWorker {}
+
 fn worker_busy() -> io::Error {
     io::Error::new(io::ErrorKind::WouldBlock, "A bot worker has not stopped")
 }
@@ -354,8 +376,18 @@ impl Snapshot {
             for h in &board.items {
                 // A reservation, including a revoked worker still stopping,
                 // blocks preview on the source and validation on the peer.
-                if h.assignment.as_ref().is_some_and(|work| !work.released) {
-                    return Err(worker_busy());
+                if let Some(work) = h.assignment.as_ref().filter(|work| !work.released) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        HeldWorker {
+                            bot: h.item.bot.clone(),
+                            number: h.item.number,
+                            generation: work.generation,
+                            device: work.device.clone(),
+                            reserved: work.session.is_none(),
+                            revoked: work.revoked,
+                        },
+                    ));
                 }
                 count += 1;
                 for e in &h.item.events {

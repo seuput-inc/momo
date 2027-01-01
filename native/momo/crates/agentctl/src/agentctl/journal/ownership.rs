@@ -14,6 +14,36 @@ use crate::agent::BackendId;
 
 pub const VERSION: u8 = 2;
 
+// Only typed transfer diagnostics may reach the preview. Storage and provider
+// errors can quote message content, paths, tokens or malformed JSON.
+#[derive(Debug)]
+pub(crate) struct HistoryIssue(String);
+
+impl std::fmt::Display for HistoryIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for HistoryIssue {}
+
+impl HistoryIssue {
+    pub(crate) fn error(kind: io::ErrorKind, message: impl Into<String>) -> io::Error {
+        io::Error::new(kind, Self(message.into()))
+    }
+
+    pub(crate) fn reason(error: &io::Error) -> String {
+        if let Some(issue) = error.get_ref().and_then(|e| e.downcast_ref::<Self>()) {
+            return issue.to_string();
+        }
+        match error.kind() {
+            io::ErrorKind::InvalidData => "inconsistent or unreadable history records".into(),
+            io::ErrorKind::WouldBlock => "worker termination is not confirmed".into(),
+            kind => kind.to_string(),
+        }
+    }
+}
+
 /// Allow-list instead of copying BotRecord (contains local handles, worker
 /// routes, creation receipts and folder identities). Project paths are labels,
 /// never authority to open a path supplied by a peer.

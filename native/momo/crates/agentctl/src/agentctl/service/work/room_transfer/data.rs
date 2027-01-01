@@ -63,10 +63,9 @@ fn decode_snapshot(bytes: &[u8]) -> R<Snapshot> {
     Ok(snapshot)
 }
 
-fn board_error(_: std::io::Error) -> Fail {
-    Fail::other(
-        "Could not verify the bot history. Check for active workers or hidden, deleted or unavailable conversations.",
-    )
+pub(super) fn board_error(error: std::io::Error) -> Fail {
+    let reason = crate::agentctl::journal::ownership::HistoryIssue::reason(&error);
+    Fail::other(format!("Could not verify the bot history. {reason}."))
 }
 
 impl AgentControl {
@@ -138,6 +137,9 @@ impl AgentControl {
     }
 
     pub(super) async fn capture(&self, ctx: &IpcContext, plan: &Plan) -> R<Vec<u8>> {
+        if !plan.move_bots.is_empty() {
+            self.reconcile_remote_workers(None, Some(&plan.move_bots));
+        }
         let registrations = if plan.move_bots.is_empty() {
             None
         } else {
@@ -200,6 +202,36 @@ impl AgentControl {
             let boards = {
                 let items = self.items();
                 boards::capture_for_move(&profile, &items, &plan.move_bots).map_err(|error| {
+                    // Resolve labels only against source records, never against a peer payload.
+                    if let Some(work) = error.get_ref().and_then(|e| {
+                        e.downcast_ref::<crate::agentctl::journal::items::transfer::HeldWorker>()
+                    }) && let Some(bot) = moving.iter().find(|bot| bot.id == work.bot)
+                    {
+                        let device = match work.device.as_deref() {
+                            None => "this computer".to_owned(),
+                            Some(id) => state
+                                .device(id)
+                                .filter(|d| !d.name.is_empty() && d.name != id)
+                                .map_or_else(|| id.to_owned(), |d| format!("{} ({id})", d.name)),
+                        };
+                        let reason = if work.reserved {
+                            "worker reservation is still pending"
+                        } else if work
+                            .device
+                            .as_deref()
+                            .is_some_and(|id| !state.summaries_known(Some(id)))
+                        {
+                            "cannot confirm remote worker termination"
+                        } else if work.revoked {
+                            "worker termination has not been confirmed"
+                        } else {
+                            "worker is still holding the assignment"
+                        };
+                        return Fail::other(format!(
+                            "{} · Item #{} generation {} on {device} · {reason}.",
+                            bot.name, work.number, work.generation
+                        ));
+                    }
                     let issues = boards::attachment_blockers(&profile, &items, &moving);
                     if issues.is_empty() {
                         board_error(error)
