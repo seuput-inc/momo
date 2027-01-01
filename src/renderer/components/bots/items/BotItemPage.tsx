@@ -77,7 +77,7 @@ import { openBotChat } from "../bot-launch";
 import { botChatHome, itemWorkerIndex } from "../bot-view";
 import { heldAnswers, holdAnswers } from "./held-answers";
 import { AnswerSendButton, ItemAnswerEditor } from "./ItemAnswerEditor";
-import { ItemStatusIcon, ItemWorkBadge, itemIndicator, statusName } from "./ItemStatusIcon";
+import { ItemStatusIcon, ItemWorkBadge, itemIndicator, statusName, WorkerStoppedBadge } from "./ItemStatusIcon";
 import {
 	answersText,
 	type DecisionAnswer,
@@ -279,8 +279,12 @@ export function BotItemPage({
 								) : (
 									indicator.label
 								)}
-								{indicator.reason && (
-									<span className="text-sc-xs text-(--sc-text-secondary)">{indicator.reason}</span>
+								{indicator.stopped ? (
+									<WorkerStoppedBadge device={bot.device} />
+								) : (
+									indicator.reason && (
+										<span className="text-sc-xs text-(--sc-text-secondary)">{indicator.reason}</span>
+									)
 								)}
 							</span>
 						)}

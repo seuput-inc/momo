@@ -166,6 +166,7 @@ const fields = {
 	startup,
 	reviewPassed: z.optional(z.literal(true)),
 	landing: z.optional(z.enum(ITEM_LANDINGS)),
+	activeWorkers: z.optional(nat),
 	workerPresence: z.optional(z.enum(ITEM_WORKER_PRESENCE)),
 	stage: z.optional(z.enum(ITEM_STAGES)),
 	id: key,
@@ -479,6 +480,7 @@ const reply = {
 	botHome: z.object({
 		...meta,
 		bot: key,
+		activeWorkers: z.optional(nat),
 		workers: z.array(worker),
 		live: z.array(z.extend(workerLive, { item: key, session: optionalText })),
 		routines: z.array(

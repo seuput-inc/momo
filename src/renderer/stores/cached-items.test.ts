@@ -16,6 +16,7 @@ const row = {
 	reviewPassed: true,
 	stage: "merge",
 	landing: "unpublished",
+	activeWorkers: 0,
 	workerPresence: "idle",
 	id: "i1",
 	bot: "one",

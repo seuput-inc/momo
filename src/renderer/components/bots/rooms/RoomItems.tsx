@@ -7,10 +7,10 @@
 import { ChevronDown, ChevronRight, ListChecks, ListFilter } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { type Bot, workerKey } from "../../../../shared/bots";
+import { type Bot, type RoomMember, workerKey } from "../../../../shared/bots";
 import type { ListedItem } from "../../../../shared/items-v2";
 import { useT } from "../../../lib/i18n";
-import { roomByKey } from "../../../lib/rooms";
+import { roomByKey, roomMembers } from "../../../lib/rooms";
 import { useListedBackground } from "../../../stores/bot-background";
 import { itemCounts, useBotsStore } from "../../../stores/bots";
 import { Button, Chip, type ContextMenuItem, EmptyState, MenuButton, WorkingArc } from "../../common";
@@ -20,6 +20,7 @@ import { homeItemOrder } from "../bot-home-order";
 import { botPageKey } from "../bot-page";
 import { HomeItemRow, type HomeItems, RECENT_DONE, useHomeItems, WorkerRow } from "../home-items";
 import { rowPlace } from "../items/item-place";
+import { workerStopped } from "../items/item-status";
 import { showOnly, useItemsUi } from "../items/item-store";
 import { useWorkingBots } from "../use-working-bots";
 
@@ -48,6 +49,19 @@ const MemberItems = memo(function MemberItems({
 });
 
 const closedAt = (item: ListedItem) => Date.parse(item.closedAt ?? item.updatedAt) || 0;
+
+const keyOf = (bot: RoomMember) => botPageKey(bot.id, bot.device);
+
+function memberWorkers(list: HomeItems | undefined, t: ReturnType<typeof useT>) {
+	if (!list?.online) return { text: t("remote.state.offline") };
+	const { home } = list;
+	if (!home.authoritative || !home.fresh) return { text: t("bots.items.worker.unknown") };
+	const count =
+		home.activeWorkers ?? home.workers.filter(worker => worker.state === "working" && !worker.startup).length;
+	if (count) return { text: t("bots.items.worker.running", { count }) };
+	const stopped = list.rest.some(item => workerStopped(item, list.groupOf(item), list.workOf(item)));
+	return { text: t(stopped ? "bots.items.worker.zero" : "bots.items.worker.none"), stopped };
+}
 
 export function RoomItems({
 	bots,
@@ -82,9 +96,18 @@ export function RoomItems({
 	open.current = onOpen;
 	const openRow = useCallback((_bot: Bot, item: ListedItem) => open.current(item), []);
 
-	const keyOf = (bot: Bot) => botPageKey(bot.id, bot.device);
-	const picked = bots.filter(bot => only?.includes(keyOf(bot)));
-	const members = picked.length > 0 ? picked : bots;
+	const room = useBotsStore(
+		useShallow(s => {
+			const current = active && roomByKey(s.state.rooms, owner);
+			if (!current) return;
+			const { members, roster, threads } = current;
+			return { members, roster, threads };
+		}),
+	);
+	const roster = useMemo(() => (room ? roomMembers(room, bots) : bots), [room, bots]);
+	const picked = roster.filter(bot => only?.includes(keyOf(bot)));
+	const visible = picked.length > 0 ? picked : roster;
+	const members = picked.length ? bots.filter(bot => only?.includes(keyOf(bot))) : bots;
 	const shown = members.flatMap(bot => lists.get(keyOf(bot)) ?? []);
 	const listOf = new Map<ListedItem, HomeItems>();
 	for (const list of shown)
@@ -94,21 +117,14 @@ export function RoomItems({
 		item => listOf.get(item)?.workOf(item),
 		item => listOf.get(item)?.bot.paused ?? false,
 	);
-	const workers = shown.flatMap(list => list.unlinkedWorkers.map(worker => ({ list, worker })));
+	const workers = shown.flatMap(list => (list.online ? list.unlinkedWorkers.map(worker => ({ list, worker })) : []));
 	const background = shown.flatMap(({ bot, home, online }) =>
 		online ? home.backgroundTasks.map(task => ({ ...task, bot })) : [],
 	);
-	const room = useBotsStore(
-		useShallow(s => {
-			const current = active && roomByKey(s.state.rooms, owner);
-			if (!current) return;
-			const { members, roster, threads } = current;
-			return { members, roster, threads };
-		}),
-	);
 	const { working } = useWorkingBots(active ? members : [], room ? [room] : [], { listed: true });
 	const chats = shown.filter(
-		({ bot, home, rest, needs }) =>
+		({ bot, home, rest, needs, online }) =>
+			online &&
 			working.has(bot) &&
 			!home.backgroundTasks.length &&
 			!home.workers.some(worker => worker.state === "working") &&
@@ -125,11 +141,11 @@ export function RoomItems({
 	useEffect(() => onOrder?.(JSON.parse(places), walk), [places, onOrder !== undefined]);
 
 	const counts = useBotsStore(
-		useShallow(() => (active ? bots.map(bot => itemCounts(bot.device, bot.id)?.openCount) : [])),
+		useShallow(() => (active ? roster.map(bot => itemCounts(bot.device, bot.id)?.openCount) : [])),
 	);
 	const filter = useMemo(
 		() =>
-			bots.map((bot, index): ContextMenuItem => {
+			roster.map((bot, index): ContextMenuItem => {
 				const key = botPageKey(bot.id, bot.device);
 				const kept = only?.filter(known => known !== key) ?? [];
 				return {
@@ -140,7 +156,7 @@ export function RoomItems({
 					onSelect: () => showOnly(owner, only?.includes(key) ? kept : [...kept, key]),
 				};
 			}),
-		[bots, counts, only, owner],
+		[roster, counts, only, owner],
 	);
 	const row = (item: ListedItem) => {
 		const list = listOf.get(item);
@@ -151,32 +167,47 @@ export function RoomItems({
 			{members.map(bot => (
 				<MemberItems active={active} bot={bot} earlier={earlier} key={keyOf(bot)} publish={publish} />
 			))}
-			{bots.length > 1 && (
+			{visible.length > 0 && (
 				<div className="-mr-1.5 flex min-h-(--sc-control-sm) items-center gap-1">
-					<div className="flex min-w-0 flex-1 flex-wrap gap-1">
-						{picked.map(bot => (
-							<Chip
-								key={keyOf(bot)}
-								onRemove={() =>
-									showOnly(
-										owner,
-										picked.map(keyOf).filter(key => key !== keyOf(bot)),
-									)
-								}
-								removeLabel={t("bots.items.filter.remove", { name: bot.name })}
-							>
-								{bot.name}
-							</Chip>
-						))}
+					<div className="flex min-w-0 flex-1 flex-wrap gap-1 [--hit-gap-x:4px] [--hit-gap-y:4px]">
+						{visible.map(bot => {
+							const key = keyOf(bot);
+							const { text, stopped } = memberWorkers(lists.get(key), t);
+							const label = `${bot.name} · ${text}`;
+							return (
+								<Chip
+									key={key}
+									data-member-workers=""
+									tooltip={label}
+									tone={stopped ? "warning" : "default"}
+									{...(picked.length
+										? {
+												onRemove: () =>
+													showOnly(
+														owner,
+														picked.map(keyOf).filter(id => id !== key),
+													),
+												removeLabel: t("bots.items.filter.remove", { name: bot.name }),
+											}
+										: roster.length > 1
+											? { onClick: () => showOnly(owner, [key]) }
+											: {})}
+								>
+									{label}
+								</Chip>
+							);
+						})}
 					</div>
-					<MenuButton
-						align="end"
-						icon={<ListFilter />}
-						items={filter}
-						label={t(picked.length > 0 ? "bots.items.filter.labelOn" : "bots.items.filter.label")}
-						size="sm"
-						variant={picked.length > 0 ? "secondary" : "ghost"}
-					/>
+					{roster.length > 1 && (
+						<MenuButton
+							align="end"
+							icon={<ListFilter />}
+							items={filter}
+							label={t(picked.length > 0 ? "bots.items.filter.labelOn" : "bots.items.filter.label")}
+							size="sm"
+							variant={picked.length > 0 ? "secondary" : "ghost"}
+						/>
+					)}
 				</div>
 			)}
 			{(openItems.length > 0 || workers.length > 0) && (

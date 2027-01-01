@@ -57,6 +57,8 @@ export type BotHomeBackgroundTask = NonNullable<BotHomeReply["backgroundTasks"]>
 export type BotHomeIdentity = BotHomeReply["identity"];
 
 export interface BotHomeModel {
+	/** The host counts all active workers before trimming the roster for display. */
+	activeWorkers?: number;
 	fresh: boolean;
 	workers: readonly HomeWorker[];
 	liveByItem: ReadonlyMap<string, ItemLiveLine>;
@@ -71,6 +73,7 @@ const NO_LIVE: ReadonlyMap<string, ItemLiveLine> = new Map();
 const NO_BACKGROUND: readonly BotHomeBackgroundTask[] = [];
 
 interface SnapshotState {
+	activeWorkers?: number;
 	fresh: boolean;
 	key: string;
 	workers: readonly HomeWorker[] | null;
@@ -242,6 +245,7 @@ export function useBotHome(
 					return {
 						key,
 						fresh: true,
+						activeWorkers: reply.activeWorkers,
 						workers: workingRates(workers, shown?.fresh ? shown.workers : null),
 						liveByItem: itemLiveLines(reply.live, shown?.liveByItem ?? NO_LIVE, now),
 						routines: reply.legacy ? null : reply.routines,
@@ -250,7 +254,10 @@ export function useBotHome(
 						authoritative: !reply.legacy,
 					};
 				});
-				const working = reply.live.length > 0 || reply.workers.some(w => w.state === "working");
+				const working =
+					(reply.activeWorkers ?? 0) > 0 ||
+					reply.live.length > 0 ||
+					reply.workers.some(w => w.state === "working");
 				const runningNow = hasRunningWork || working || (reply.backgroundTasks?.length ?? 0) > 0;
 				if (!reply.legacy && runningNow) return working ? METER_MS : LIVE_REVIEW_MS;
 			} catch (error) {
@@ -282,6 +289,7 @@ export function useBotHome(
 		const current = snap?.key === key ? snap : undefined;
 		return {
 			fresh: enabled && Boolean(current?.fresh),
+			activeWorkers: current?.activeWorkers,
 			workers: current?.workers ?? bot.workers ?? [],
 			liveByItem: current?.liveByItem ?? NO_LIVE,
 			routines: current?.routines ?? null,

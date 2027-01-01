@@ -65,8 +65,17 @@ export function statusName(status: ItemStatus | ItemGroupId, t: (key: string) =>
 	return status === "canceled" ? "" : t(`bots.items.status.${status === "needs_you" ? "waiting" : status}`);
 }
 
+/** Require both the stored and displayed status. Review and merge share working on the wire. */
+export function workerStopped(
+	item: Pick<Item, "status" | "activeWorkers" | "stage">,
+	group: ItemGroupId | "canceled",
+	work?: BoardWork,
+) {
+	return item.status === "working" && !item.stage && group === "working" && !work && item.activeWorkers === 0;
+}
+
 export function itemReason(
-	item: Pick<Item, "status" | "landing" | "workerPresence">,
+	item: Pick<Item, "status" | "landing" | "workerPresence" | "activeWorkers">,
 	work: BoardWork | undefined,
 	paused: boolean,
 	t: (key: string) => string,
@@ -77,7 +86,8 @@ export function itemReason(
 	if (work === "queued") return t("bots.items.queued");
 	if ((status === "done" || status === "merge") && item.landing === "unknown") return t("bots.items.landing.unknown");
 	if (status === "done" && item.landing === "unpublished") return t("bots.items.landing.unpublished");
-	if (status === "working" && !work && item.workerPresence) return t(`bots.items.worker.${item.workerPresence}`);
+	if (status === "working" && !work && item.activeWorkers === undefined && item.workerPresence)
+		return t(`bots.items.worker.${item.workerPresence}`);
 	return undefined;
 }
 

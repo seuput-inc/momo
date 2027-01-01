@@ -41,7 +41,7 @@ import { botPageKey } from "../bot-page";
 import { type ItemWorkers, itemWorkerIndex, listedItemWork, NO_ITEM_WORKERS } from "../bot-view";
 import { WorkerModel } from "../WorkerModel";
 import { ItemProjectMark } from "./ItemProjectMark";
-import { ItemStatusIcon, ItemWorkBadge, itemIndicator, statusName } from "./ItemStatusIcon";
+import { ItemStatusIcon, ItemWorkBadge, itemIndicator, statusName, WorkerStoppedBadge } from "./ItemStatusIcon";
 import { ArchiveReader, type ArchiveSlice } from "./item-archive";
 import {
 	filterItems,
@@ -483,7 +483,7 @@ function ItemRow({
 }) {
 	const t = useT();
 	const snoozed = isSnoozed(item, now);
-	const { status, live, label, badge, worker, reason } = itemIndicator(item, workers, t, now, paused);
+	const { status, live, label, badge, worker, reason, stopped } = itemIndicator(item, workers, t, now, paused);
 	const closed = status === "done" || status === "canceled";
 	const phase = snoozed ? undefined : badge;
 	const activity = !snoozed && (status === "working" || status === "reviewing") ? worker?.live : undefined;
@@ -537,7 +537,7 @@ function ItemRow({
 							<span className="shrink-0 tabular-nums text-(--sc-text-subtle)">#{item.number}</span>
 							<span className={cx("min-w-0 truncate", tone && "font-medium")}>{item.title}</span>
 						</span>
-						{(item.project || phase || reason || activity?.model) && (
+						{(item.project || phase || stopped || reason || activity?.model) && (
 							<span className="flex min-w-0 max-w-full items-center gap-1.5">
 								{item.project && (
 									<Badge
@@ -550,7 +550,11 @@ function ItemRow({
 										{item.project}
 									</Badge>
 								)}
-								{reason && <span className="truncate text-sc-xs text-(--sc-text-secondary)">{tip}</span>}
+								{stopped ? (
+									<WorkerStoppedBadge device={item.device} />
+								) : (
+									reason && <span className="truncate text-sc-xs text-(--sc-text-secondary)">{tip}</span>
+								)}
 								{phase && <ItemWorkBadge label={phase} status={status} />}
 								{activity?.model && (
 									<span className="max-w-40 min-w-0 text-sc-xs text-(--sc-text-secondary)">

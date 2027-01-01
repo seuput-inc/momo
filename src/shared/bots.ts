@@ -352,8 +352,9 @@ export interface Item {
 	/** Activity across all workers, including sessions omitted from the header. */
 	live?: true;
 	workerDone?: true;
-	/** Host observations for display. An older host omits both. */
+	/** Host observations for display. Omitted counts are unknown, never zero. */
 	landing?: (typeof ITEM_LANDINGS)[number];
+	activeWorkers?: number;
 	workerPresence?: (typeof ITEM_WORKER_PRESENCE)[number];
 	/** Last recorded total across the item's linked worker sessions. */
 	usageTotal?: number;

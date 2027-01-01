@@ -779,7 +779,10 @@ it("keeps the original create acknowledgement when the follow-up feed cannot be 
 	expect(command).toHaveBeenCalledTimes(1);
 });
 
-it("publishes a new state reference when an item's live flag flips in a delta (#90)", async () => {
+it.each([
+	["live", { live: true }],
+	["activeWorkers", { activeWorkers: 0 }],
+] as const)("publishes a new state reference when only %s changes in a delta", async (field, observation) => {
 	const f = fixture();
 	const working = { ...row(1), status: "working" as const };
 	f.itemsV2
@@ -789,7 +792,7 @@ it("publishes a new state reference when an item's live flag flips in a delta (#
 			kind: "delta",
 			base: "desk.1",
 			version: "desk.2",
-			set: [{ ...working, live: true as const }],
+			set: [{ ...working, ...observation }],
 			remove: [],
 			counts: {},
 		})
@@ -811,11 +814,11 @@ it("publishes a new state reference when an item's live flag flips in a delta (#
 	await settleFeed();
 	expect(useBotsStore.getState().state).not.toBe(initial);
 	const liveState = useBotsStore.getState().state;
-	expect(liveState.items[0]).toMatchObject({ id: "row-1", live: true });
+	expect(liveState.items[0]).toMatchObject({ id: "row-1", ...observation });
 	f.change(null);
 	await settleFeed();
 	expect(useBotsStore.getState().state).not.toBe(liveState);
-	expect(useBotsStore.getState().state.items[0]).not.toHaveProperty("live");
+	expect(useBotsStore.getState().state.items[0]).not.toHaveProperty(field);
 });
 
 describe("this computer's feed read refused at launch (#139)", () => {

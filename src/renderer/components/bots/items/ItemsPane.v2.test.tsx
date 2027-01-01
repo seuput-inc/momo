@@ -30,6 +30,7 @@ const bot: Bot = {
 	staleDays: null,
 	createdAt: at,
 };
+const { hostLive } = useBotsStore.getState();
 const remote: Bot = { ...bot, device: "desk" };
 const owner = botPageKey(remote.id, remote.device);
 let root: Root;
@@ -106,6 +107,7 @@ afterEach(async () => {
 	await act(async () => root.unmount());
 	remote.workers = undefined;
 	resetBotsForTest();
+	useBotsStore.setState({ hostLive });
 	useItemsUi.setState({ open: {}, order: {}, drafts: {} });
 	vi.unstubAllGlobals();
 });
@@ -1179,4 +1181,17 @@ it("keeps the wait reason beside Paused and leaves approved branches ready to me
 	expect(document.querySelector('[data-bot-items-group="merge"] [data-bot-item="2"]')?.textContent).toContain(
 		"Ready to merge",
 	);
+});
+
+it("shows a confirmed zero on the paired board and detail until disconnected", async () => {
+	useBotsStore.setState({ hostLive: () => true });
+	item.activeWorkers = 0;
+	item.workerPresence = "idle";
+	publish();
+	await mount();
+	expect(document.querySelector("[data-worker-stopped]")?.textContent).toBe("Worker stopped · Check needed");
+	await click('[data-bot-item-open="i"]');
+	expect(document.querySelector("[data-bot-item-status] [data-worker-stopped]")).toBeTruthy();
+	act(() => useBotsStore.setState({ hostLive: () => false }));
+	expect(document.querySelector("[data-worker-stopped]")).toBeNull();
 });
