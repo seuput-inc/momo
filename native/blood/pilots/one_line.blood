@@ -15,7 +15,7 @@ pub fn collapse(text: str) -> str {
     out
 }
 
-fn line(text: str) -> str { collapse(pilots.js_text.trim(text)) }
+pub fn line(text: str) -> str { collapse(pilots.js_text.trim(text)) }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     pilots.batch<str, str>(line)?
