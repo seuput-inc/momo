@@ -1,4 +1,4 @@
-import { escapeNoteBody, quoteExcerpt } from "../../src/renderer/lib/review-notes";
+import { escapeNoteBody, formatFileNote, quoteExcerpt } from "../../src/renderer/lib/review-notes";
 import type { Compare } from "./verify";
 
 export function verifyNotes(compare: Compare) {
@@ -11,4 +11,17 @@ export function verifyNotes(compare: Compare) {
 		).flat(),
 	);
 	compare("note_quote", excerpts, quoteExcerpt);
+	const files: Parameters<typeof formatFileNote>[0][] = [];
+	for (const path of ["docs/a.md", "한 글/🚀.ts", "C:\\demo\\a.ts"])
+		for (const lines of [null, { start: 1, end: 1 }, { start: 2, end: 24 }, { start: 999, end: 1000 }]) {
+			files.push({ kind: "diff", path, lines });
+			for (const markdown of [true, false])
+				for (const excerpt of ["", " \t", "a\r\nb", "1\n2\n3\n4\n5\n6\n7\n8\n9"])
+					files.push({ kind: "text", path, lines, markdown, excerpt });
+		}
+	compare(
+		"note_file",
+		files.flatMap(anchor => tokens.map(body => ({ anchor, body }))),
+		({ anchor, body }) => formatFileNote(anchor, body),
+	);
 }

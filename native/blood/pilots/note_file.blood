@@ -1,0 +1,39 @@
+namespace pilots.note_file
+
+@derive(Copy, std.Json)
+pub struct Lines { start: u64, end: u64 }
+
+@derive(std.Json)
+struct Anchor {
+    kind: str, path: str, lines: Option<Lines> = .None,
+    markdown: bool = false, excerpt: str = "",
+}
+
+@derive(std.Json)
+struct Note { anchor: Anchor, body: str }
+
+fn place(range: Lines) -> str {
+    if range.start == range.end { return "Line: ${range.start}" }
+    "Lines: ${range.start}-${range.end}"
+}
+
+fn format(q: Note) -> str {
+    let a = q.anchor
+    let parts: Vec<str> = ["File: ${a.path}"]
+    let passage = a.kind == "text"
+    if passage && a.markdown { parts.push("Source: markdown") }
+    if a.lines is .Some(range) { parts.push(place(range)) }
+    else if !passage { parts.push("Scope: file") }
+    if passage && !pilots.js_text.trim(a.excerpt).is_empty() {
+        parts.push("Excerpt:\n${pilots.note_quote.quote(a.excerpt)}")
+    }
+    parts.push("User comment: \"${pilots.note_escape.escape(q.body)}\"")
+    std.text.join(parts, "\n")
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Note, str>(format)?
+}
+
+test "one line" { assert place(Lines { start: 1, end: 1 }) == "Line: 1" }
+test "range" { assert place(Lines { start: 1, end: 3 }) == "Lines: 1-3" }

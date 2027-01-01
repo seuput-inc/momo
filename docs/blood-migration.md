@@ -1444,3 +1444,4 @@ against [review-notes.ts](../src/renderer/lib/review-notes.ts).
 | --- | --- | ---: | ---: | --- |
 | note_escape | escapeNoteBody | 1,728 | 35.37 | change carriage return replacement |
 | note_quote | quoteExcerpt | 648 | 36.36 | keep nine lines intact |
+| note_file | formatFileNote | 1,296 | 37.21 | assign file scope to unnumbered text |
