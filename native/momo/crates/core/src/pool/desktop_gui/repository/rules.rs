@@ -422,8 +422,10 @@ impl Pass<'_> {
         let profile = self.profile.to_owned();
         let (checkout, primary, expected) = (path.clone(), repo.to_owned(), identity.to_owned());
         let layout = snapshot.sidebar;
-        let go = last_word(&claim, sessions, move || {
-            scope.cancelled()
+        let control = snapshot.users.control.clone();
+        let go = last_word(&claim, sessions.ids(), move || {
+            !sessions.unchanged(&control)
+                || scope.cancelled()
                 || !current()
                 || windows_lifecycle::pending_exit_in(port, &checkout)
                 || managed_worker(&home, &primary, Path::new(&checkout)).as_deref()

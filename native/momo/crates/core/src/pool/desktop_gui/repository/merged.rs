@@ -232,18 +232,15 @@ impl Pending {
         if due.is_empty() {
             return Ok(());
         }
-        let mut users = BuildSweep::read(ctx).await?;
+        let control = crate::agentctl::service::instance(desktop_control::PORT)?;
         let mut total = Sweep::default();
         for worker in due {
             crate::disk::tree::live(scope)?;
             if !ctx.out.open() || ctx.with(|pool| pool.quitting) {
                 break;
             }
-            if !users.current() {
-                users = BuildSweep::read(ctx).await?;
-            }
             let previous = self.readers.remove(&worker);
-            match worker.run(&users, git, scope).await {
+            match worker.run(ctx, &control, git, scope).await {
                 Ok(Next::Reader) => {
                     self.readers.insert(
                         worker,
@@ -276,7 +273,20 @@ enum Next {
 }
 
 impl Worker {
-    async fn run(&self, users: &BuildSweep<'_>, git: &Git, scope: &Scope) -> R<Next> {
+    async fn run(
+        &self,
+        ctx: &Ctx,
+        control: &crate::agentctl::service::AgentControl,
+        git: &Git,
+        scope: &Scope,
+    ) -> R<Next> {
+        // This exception exists only on the verified integrated-tip path.
+        // Capture the exact identity for every subsequent assignment recheck.
+        let (path, branch) = (self.path.clone(), self.branch.clone());
+        let users = BuildSweep::holding(ctx, control.clone(), move |control| {
+            control.merged_build_users(&path, &branch)
+        })
+        .await?;
         if users.working.uses_branch(&self.branch) || users.protected(&self.path) {
             crate::disk::report_build_hold(Path::new(&self.path), "open_item");
             return Ok(Next::Retry);

@@ -342,9 +342,80 @@ pub(super) async fn stored_folders(ctx: &Ctx) -> R<Vec<String>> {
     Ok(super::real_folders(held).await)
 }
 
-/// Keep the conversation. A fresh, open or
-/// unreadable session record or a pending reopen also keeps the folder.
+/// After a saved transcript has cleared a checkout, any write to it
+/// cancels that decision, including a turn that ended during Git checks.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Histories(Vec<(String, (u64, std::time::SystemTime))>);
+
+impl Histories {
+    pub(super) async fn verify(&mut self, users: &BuildSweep<'_>, id: &str) -> bool {
+        if self
+            .0
+            .iter()
+            .any(|(path, _)| crate::agentctl::service::work::BuildUsers::same_session(id, path))
+        {
+            return true;
+        }
+        let Some(stamp) = users.control.stored_worker_stamp(id) else {
+            return false;
+        };
+        if users.control.stored_worker_input(id).await.protected() {
+            return false;
+        }
+        self.0.push((id.to_owned(), stamp));
+        true
+    }
+
+    pub(super) fn ids(&self) -> Vec<String> {
+        self.0.iter().map(|(id, _)| id.clone()).collect()
+    }
+
+    pub(super) fn unchanged(&self, control: &crate::agentctl::service::AgentControl) -> bool {
+        self.0
+            .iter()
+            .all(|(id, stamp)| control.stored_worker_stamp(id) == Some(*stamp))
+    }
+}
+
 pub(super) async fn idle_sessions(
+    users: &BuildSweep<'_>,
+    path: &str,
+    cutoff: u64,
+) -> R<Option<Histories>> {
+    let Some(sessions) = quiet_sessions(users, path, cutoff).await? else {
+        return Ok(None);
+    };
+    let mut saved = Histories(Vec::new());
+    for id in sessions {
+        if !saved.verify(users, &id).await {
+            return Ok(None);
+        }
+    }
+    Ok(Some(saved))
+}
+
+/// Only the build-only path tolerates past input or unreadable history.
+pub(super) async fn protected_input(users: &BuildSweep<'_>, path: &str) -> R<bool> {
+    let catalog = desktop_control::stored_sessions(users.ctx).await?;
+    for row in catalog.as_array().ok_or_else(crate::pool::no_desktop)? {
+        let cwd = row["cwd"].as_str().ok_or_else(crate::pool::no_desktop)?;
+        if !cleanup_holds(path, cwd)
+            && !cleanup_holds(
+                path,
+                &disk::nearest_real(Path::new(cwd)).await.to_string_lossy(),
+            )
+        {
+            continue;
+        }
+        let id = row["path"].as_str().ok_or_else(crate::pool::no_desktop)?;
+        if users.control.stored_worker_input(id).await.protected() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) async fn quiet_sessions(
     users: &BuildSweep<'_>,
     path: &str,
     cutoff: u64,
@@ -730,8 +801,10 @@ impl Pass<'_, '_> {
             let checkout = path.to_owned();
             let primary = repo.to_owned();
             let settings = self.dir.to_owned();
-            let go = super::last_word(&claim, sessions, move || {
-                scope.cancelled()
+            let control = self.users.control.clone();
+            let go = super::last_word(&claim, sessions.ids(), move || {
+                !sessions.unchanged(&control)
+                    || scope.cancelled()
                     || !current()
                     || windows_lifecycle::pending_exit_in(port, &checkout)
                     || !matches!(workers_enabled(&settings, &primary), Ok(true))
@@ -887,7 +960,10 @@ mod tests {
         let unknown =
             |tree: &Path| json!([{"path":"missing","cwd":tree,"modified":"2020-01-01T00:00:00Z"}]);
         assert!(!swept(unknown, async |_, _| {}).await);
-        assert_eq!(fs::read_to_string(session).unwrap(), input);
+        assert_eq!(fs::read_to_string(&session).unwrap(), input);
+        fs::write(&session, r#"{"role":"assistant","content":"Result: ok"}"#).unwrap();
+        let automated = move |tree: &Path| json!([{"path":session,"cwd":tree,"modified":"2020-01-01T00:00:00Z"}]);
+        assert!(swept(automated, async |_, _| {}).await);
     }
 
     #[tokio::test]

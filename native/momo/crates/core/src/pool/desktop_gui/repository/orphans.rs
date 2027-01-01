@@ -209,7 +209,7 @@ impl Pass<'_> {
                 && self.idle(tree, cutoff)
                 && tree.moved(self.home, held.path())
         };
-        let commit = super::last_word(claim, sessions.clone(), || false);
+        let commit = super::last_word(claim, sessions.ids(), || false);
         if !valid()
             || !self.permitted(tree)?
             || tree.tip(self.git).await?.as_deref() != Some(tip)
@@ -222,6 +222,7 @@ impl Pass<'_> {
             || unused(self.events, held.path()).await.is_err()
             || !valid()
             || !self.permitted(tree)?
+            || !sessions.unchanged(&self.users.control)
             || !hidden.commit(|| false)()
             || !commit()
         {
@@ -268,7 +269,7 @@ impl Pass<'_> {
                 "process_unknown"
             }));
         }
-        let Some(sessions) = retired::idle_sessions(self.users, &tree.path, cutoff).await? else {
+        let Some(sessions) = retired::quiet_sessions(self.users, &tree.path, cutoff).await? else {
             return Ok(Kept("session"));
         };
         let Some(tip) = tree.tip(self.git).await? else {
@@ -283,7 +284,7 @@ impl Pass<'_> {
                 && self.permitted(tree)?
                 && tree.tip(self.git).await?.as_ref() == Some(&tip)
                 && retired::branch_idle(self.git, &tree.primary, &reference, cutoff).await?
-                && retired::idle_sessions(self.users, &tree.path, cutoff)
+                && retired::quiet_sessions(self.users, &tree.path, cutoff)
                     .await?
                     .as_ref()
                     == Some(&sessions)
@@ -296,11 +297,20 @@ impl Pass<'_> {
                     .all(|id| !crate::sessions::deleted::asked(id))
         };
         if empty {
+            let Some(history) = retired::idle_sessions(self.users, &tree.path, cutoff).await?
+            else {
+                return Ok(Kept("session"));
+            };
             if !branches::worker_integrated(self.git, &tree.primary, &tree.branch, &tip).await? {
                 return Ok(Kept("unmerged"));
             }
             let commit = super::last_word(&claim, sessions.clone(), || false);
-            if !ready().await? || !tree.idle(cutoff) || !go() || !self.permitted(tree)? || !commit()
+            if !ready().await?
+                || !tree.idle(cutoff)
+                || !go()
+                || !self.permitted(tree)?
+                || !history.unchanged(&self.users.control)
+                || !commit()
             {
                 return Ok(Kept("orphan_changed"));
             }
@@ -328,6 +338,7 @@ impl Pass<'_> {
             &tree.path,
             &tip,
             cutoff,
+            retired::protected_input(self.users, &tree.path).await?,
             self.scope,
         )
         .await?;
@@ -344,6 +355,10 @@ impl Pass<'_> {
         if !valid().await? || !self.permitted(tree)? {
             return Ok(Kept("orphan_changed"));
         }
+        let Some(aside) = settled else {
+            return Ok(Kept("orphan_changed"));
+        };
+        let settled = aside.still_idle(&index.git).await?;
         let commit = super::last_word(&claim, sessions.clone(), || false);
         Ok(settled
             .and_then(|aside| aside.confirm(&|| willing() && commit()))

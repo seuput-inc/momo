@@ -41,7 +41,7 @@ mod unlanded;
 pub mod worktree;
 
 pub use fingerprints::forget as forget_fingerprints;
-pub use orphans::{momo_made_below, workspace_roots};
+pub use orphans::{linked_build_folders, momo_made_below, workspace_roots};
 #[cfg(any(test, feature = "test-support"))]
 pub use scm::test_support::{repo_at, sh};
 

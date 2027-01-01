@@ -101,11 +101,11 @@ fn git_failure(message: String) -> Fault {
 /// `readWorktreeFiles`: status and the untracked files, then the evidence the rules read (the tracked files and
 /// `check-ignore -v` of the ignored entries), then each entry classified.
 pub async fn files(git: &Git, worktree: &str) -> Result<Files, Fault> {
-    read_files(git, worktree, false).await
+    read_files(git, worktree, false, false).await
 }
 
 /// `files`; `strict`: what is proven regenerable goes without anybody having asked for it (`Evidence::strict`).
-async fn read_files(git: &Git, worktree: &str, strict: bool) -> Result<Files, Fault> {
+async fn read_files(git: &Git, worktree: &str, strict: bool, caches: bool) -> Result<Files, Fault> {
     let status_args = [
         "status",
         "--porcelain=v1",
@@ -183,7 +183,9 @@ async fn read_files(git: &Git, worktree: &str, strict: bool) -> Result<Files, Fa
     let root = worktree.to_owned();
     let tracked_set: HashSet<String> = tracked.iter().cloned().collect();
     let (ignored, untracked) = blocking(move || {
-        let ignored = if strict {
+        let ignored = if caches {
+            super::aside::cache_entries(Path::new(&root), ignored)
+        } else if strict {
             super::aside::build_entries(Path::new(&root), ignored)
         } else {
             ignored
@@ -276,6 +278,8 @@ pub struct Activity {
     /// Never skip an ordinary file when deciding whether its checkout can go.
     #[serde(skip)]
     builds_only: bool,
+    #[serde(skip)]
+    internal: Option<Internal>,
     sessions_root: std::path::PathBuf,
     temp: std::path::PathBuf,
     home: std::path::PathBuf,
@@ -348,6 +352,55 @@ fn session_name(worktree: &str, temp: &Path, home: &Path) -> String {
     name
 }
 
+/// Early pressure can reach a linked checkout outside Momo. Require a
+/// complete walk on the measured volume, including all other outputs.
+/// After a move the target's parent has our own timestamp.
+struct Internal {
+    device: u64,
+    git_dir: String,
+    parents: HashSet<std::path::PathBuf>,
+}
+
+impl Internal {
+    fn latest(&self, worktree: &str, moved: bool, scope: &Scope) -> Option<f64> {
+        let mut newest = 0.0_f64;
+        let mut dirs = vec![std::path::PathBuf::from(worktree)];
+        let mut inspect = |path: &Path| {
+            let meta = path.symlink_metadata().ok()?;
+            #[cfg(unix)]
+            let device = std::os::unix::fs::MetadataExt::dev(&meta);
+            #[cfg(not(unix))]
+            let device = super::sizes::lstat(path)?.dev;
+            if device != self.device || meta.modified().is_err() {
+                return None;
+            }
+            if !moved || !self.parents.contains(path) {
+                newest = newest.max(mtime_ms(&meta));
+            }
+            Some(meta)
+        };
+        for name in ["HEAD", "index", "logs/HEAD"] {
+            if !inspect(&under(&self.git_dir, name))?.is_file() {
+                return None;
+            }
+        }
+        inspect(Path::new(worktree))?;
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).ok()? {
+                if scope.cancelled() {
+                    return None;
+                }
+                let path = entry.ok()?.path();
+                let meta = inspect(&path)?;
+                if meta.is_dir() && !crate::fs::disk::linked(&meta) {
+                    dirs.push(path);
+                }
+            }
+        }
+        Some(newest)
+    }
+}
+
 impl Activity {
     fn stamps(&self) -> impl Iterator<Item = &String> {
         self.tracked.iter().chain(&self.untracked_files)
@@ -356,33 +409,54 @@ impl Activity {
     /// Recheck the same files after moving builds aside. Our own moves update the checkout directory,
     /// so only the first inspection (`last_activity`) includes its mtime.
     pub(super) fn latest_write(&self, worktree: &str, scope: &Scope) -> Result<Option<f64>, Fault> {
+        self.writes(worktree, scope, true)
+    }
+
+    fn writes(&self, worktree: &str, scope: &Scope, moved: bool) -> Result<Option<f64>, Fault> {
         let mut newest = 0.0_f64;
-        for (index, relative) in self.stamps().enumerate() {
-            if index % 256 == 0 {
-                super::tree::live(scope)?;
-            }
-            if let Ok(meta) = std::fs::symlink_metadata(under(worktree, relative)) {
-                newest = newest.max(mtime_ms(&meta));
-            }
-        }
-        let mut left = ACTIVITY_WALK_LIMIT;
-        for entry in &self.ignored {
-            super::tree::live(scope)?;
-            let path = under(worktree, entry.trim_end_matches('/'));
-            let (time, complete) = newest_under(&path, &mut left);
-            newest = newest.max(time);
-            if !complete && !self.builds_only {
+        if let Some(internal) = &self.internal {
+            let Some(latest) = internal.latest(worktree, moved, scope) else {
                 return Ok(None);
+            };
+            newest = latest;
+        } else {
+            for (index, relative) in self.stamps().enumerate() {
+                if index % 256 == 0 {
+                    super::tree::live(scope)?;
+                }
+                if let Ok(meta) = std::fs::symlink_metadata(under(worktree, relative)) {
+                    newest = newest.max(mtime_ms(&meta));
+                }
+            }
+            let mut left = ACTIVITY_WALK_LIMIT;
+            for entry in &self.ignored {
+                super::tree::live(scope)?;
+                let path = under(worktree, entry.trim_end_matches('/'));
+                let (time, complete) = newest_under(&path, &mut left);
+                newest = newest.max(time);
+                if !complete && !self.builds_only {
+                    return Ok(None);
+                }
             }
         }
         let name = session_name(worktree, &self.temp, &self.home);
         let sessions = self.sessions_root.join(name);
-        if let Ok(entries) = std::fs::read_dir(sessions) {
-            for entry in entries.flatten() {
-                if let Ok(meta) = std::fs::metadata(entry.path()) {
-                    newest = newest.max(mtime_ms(&meta));
+        match std::fs::read_dir(sessions) {
+            Ok(entries) => {
+                for entry in entries {
+                    match entry.and_then(|e| std::fs::metadata(e.path())) {
+                        Ok(meta) if meta.modified().is_ok() => newest = newest.max(mtime_ms(&meta)),
+                        _ if self.internal.is_some() => return Ok(None),
+                        _ => (),
+                    }
                 }
             }
+            Err(error)
+                if self.internal.is_some() && error.kind() != std::io::ErrorKind::NotFound =>
+            {
+                return Ok(None);
+            }
+            Err(_) => (),
         }
         Ok(Some(newest))
     }
@@ -413,16 +487,22 @@ async fn activity_at(
     let (committed, dir) = tokio::join!(git.text(worktree, &log), git_dir(git, worktree));
     let dir = dir?;
     let committed = match committed {
+        Ok(text) if activity.internal.is_some() => {
+            let Ok(at) = js_trim(&text).parse::<u64>() else {
+                return Ok(None);
+            };
+            at as f64
+        }
         Ok(text) => js_number(js_trim(&text)),
         // An unborn checkout can still have build output. An orphan, on
         // the other hand, must have a readable commit at its verified tip.
-        Err(_) if revision == "HEAD" => 0.0,
+        Err(_) if revision == "HEAD" && activity.internal.is_none() => 0.0,
         Err(error) => return Err(error),
     };
     let worktree = worktree.to_owned();
     let scope = scope.clone();
     blocking(move || {
-        let Some(writes) = activity.latest_write(&worktree, &scope)? else {
+        let Some(writes) = activity.writes(&worktree, &scope, false)? else {
             return Ok(None);
         };
         let mut newest = writes.max(committed * 1000.0);
@@ -527,6 +607,46 @@ pub async fn inspect_artifacts(
     judge(git, primary, worktree, cutoff, scope, Inspection::Builds).await
 }
 
+pub async fn inspect_targets(
+    git: &Git,
+    primary: &str,
+    worktree: &str,
+    cutoff: u64,
+    device: u64,
+    scope: &Scope,
+) -> Result<Reclaim<Judged>, Fault> {
+    judge(
+        git,
+        primary,
+        worktree,
+        cutoff,
+        scope,
+        Inspection::Targets(device),
+    )
+    .await
+}
+
+pub async fn inspect_caches(
+    git: &Git,
+    primary: &str,
+    worktree: &str,
+    cutoff: u64,
+    scope: &Scope,
+) -> Result<Reclaim<Judged>, Fault> {
+    judge(git, primary, worktree, cutoff, scope, Inspection::Caches).await
+}
+
+pub async fn inspect_merged_caches(
+    git: &Git,
+    primary: &str,
+    worktree: &str,
+    branch: &str,
+    tip: &str,
+    scope: &Scope,
+) -> Result<Reclaim<Judged>, Fault> {
+    merged_builds(git, primary, worktree, branch, tip, scope, true).await
+}
+
 /// Only an integrated worker is exempt from the usual idle window.
 /// Establish the proof independently of callers' clocks and recheck it
 /// after moving builds out of the way, before confirming deletion.
@@ -538,6 +658,18 @@ pub async fn inspect_merged(
     tip: &str,
     scope: &Scope,
 ) -> Result<Reclaim<Judged>, Fault> {
+    merged_builds(git, primary, worktree, branch, tip, scope, false).await
+}
+
+async fn merged_builds(
+    git: &Git,
+    primary: &str,
+    worktree: &str,
+    branch: &str,
+    tip: &str,
+    scope: &Scope,
+    caches: bool,
+) -> Result<Reclaim<Judged>, Fault> {
     if crate::git::branches::integrated_worker_tip(git, primary, worktree, branch)
         .await?
         .as_deref()
@@ -547,7 +679,15 @@ pub async fn inspect_merged(
     }
     // Compared with the times of files, which a manual clock never moves.
     let cutoff = crate::clock::wall_ms().saturating_add(1);
-    judge(git, primary, worktree, cutoff, scope, Inspection::Merged).await
+    judge(
+        git,
+        primary,
+        worktree,
+        cutoff,
+        scope,
+        Inspection::Merged { caches },
+    )
+    .await
 }
 
 /// Only the bot registry can offer an integration checkout. It may be
@@ -579,6 +719,7 @@ pub async fn judge_orphan_artifacts(
     worktree: &str,
     tip: &str,
     cutoff: u64,
+    caches: bool,
     scope: &Scope,
 ) -> Result<Option<Judged>, Fault> {
     Ok(judge(
@@ -587,7 +728,7 @@ pub async fn judge_orphan_artifacts(
         worktree,
         cutoff,
         scope,
-        Inspection::OrphanBuilds(tip),
+        Inspection::OrphanBuilds { tip, caches },
     )
     .await?
     .ready())
@@ -597,8 +738,10 @@ enum Inspection<'a> {
     Worker,
     Builds,
     Integration,
-    Merged,
-    OrphanBuilds(&'a str),
+    Merged { caches: bool },
+    Caches,
+    Targets(u64),
+    OrphanBuilds { tip: &'a str, caches: bool },
 }
 
 /// A worker removal has to account for *every* ignored entry. Hold the
@@ -635,13 +778,15 @@ impl Judged {
 }
 
 fn project_output(entry: &str) -> bool {
-    entry
-        .trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .is_some_and(|name| {
-            matches!(name, "target" | "node_modules" | "out" | "dist") || name.starts_with(".next")
-        })
+    regenerable::node_cache_entry(entry.trim_end_matches('/'))
+        || entry
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| {
+                matches!(name, "target" | "node_modules" | "out" | "dist")
+                    || name.starts_with(".next")
+            })
 }
 
 /// Keep local environment files and databases even when someone added
@@ -669,7 +814,14 @@ async fn judge(
     use crate::git::worktree::registered_linked;
     let whole = matches!(inspection, Inspection::Worker);
     let integration = matches!(inspection, Inspection::Integration);
-    let merged = matches!(inspection, Inspection::Merged);
+    let merged = matches!(inspection, Inspection::Merged { .. });
+    let caches = matches!(
+        inspection,
+        Inspection::Caches
+            | Inspection::Merged { caches: true }
+            | Inspection::OrphanBuilds { caches: true, .. }
+    );
+    let targets = matches!(inspection, Inspection::Targets(_));
     let (repo, real, revision) = match inspection {
         Inspection::Integration if primary == worktree => {
             use crate::git::read;
@@ -691,7 +843,7 @@ async fn judge(
         }
         // The scratch index shares objects with the primary. Its HEAD is
         // unrelated to the folder being inspected.
-        Inspection::OrphanBuilds(tip) => (primary.to_owned(), worktree.to_owned(), tip),
+        Inspection::OrphanBuilds { tip, .. } => (primary.to_owned(), worktree.to_owned(), tip),
         _ => {
             let (repo, real) = registered_linked(git, worktree).await?;
             (repo, real, "HEAD")
@@ -700,11 +852,11 @@ async fn judge(
     if repo != primary || real != worktree || in_progress(git, worktree).await?.is_some() {
         return Ok(Reclaim::Keep("git_or_identity"));
     }
-    if !whole {
+    if !whole && !targets && !caches {
         let (cut_off, held) = (real.clone(), scope.clone());
         blocking(move || drop_confirmed(Path::new(&cut_off), &held, !integration)).await?;
     }
-    let mut files = read_files(git, worktree, true).await?;
+    let mut files = read_files(git, worktree, true, caches).await?;
     if integration {
         // A bot home can also contain personal software. Restrict this
         // exception to Cargo's build in the native Momo workspace.
@@ -738,13 +890,27 @@ async fn judge(
     let mut entries = Vec::new();
     let mut ignored = Vec::new();
     for entry in files.ignored {
-        if merged && !worker_output(&entry.path) {
+        let name = entry.path.trim_end_matches('/');
+        let target = Path::new(name).ends_with("target");
+        let node_cache = regenerable::node_cache_entry(name);
+        if (merged && !worker_output(&entry.path))
+            || (targets && !target)
+            || (caches
+                && (!project_output(&entry.path)
+                    || (!node_cache && name.split('/').any(|s| s == "node_modules"))))
+            || ((targets || caches)
+                && target
+                && entry
+                    .regenerable
+                    .as_ref()
+                    .is_none_or(|r| r.reason != "cachedir-tag"))
+        {
             ignored.push(entry.path);
             continue;
         }
         // A generic cache tag can describe a folder unrelated to a
         // build. Only a tracked Rust workspace proves a tagged target.
-        if merged
+        if (merged || targets || caches)
             && let Some(rule) = &entry.regenerable
             && rule.reason == "cachedir-tag"
             && !entry.path.strip_suffix("target/").is_some_and(|parent| {
@@ -762,7 +928,9 @@ async fn judge(
             Some(rule)
                 if entry.path.ends_with('/') && (!integration || rule.reason == "cachedir-tag") =>
             {
-                let reason = if integration || (merged && rule.reason == "cachedir-tag") {
+                let reason = if targets {
+                    "idle-cargo-build".to_owned()
+                } else if integration || ((merged || caches) && rule.reason == "cachedir-tag") {
                     "cargo-build".to_owned()
                 } else {
                     rule.reason
@@ -786,11 +954,35 @@ async fn judge(
         unproven = ignored
             .iter()
             .chain(files.untracked.iter().map(|v| &v.path))
-            .filter(|path| path.ends_with('/') && worker_output(path))
+            .filter(|path| {
+                path.ends_with('/')
+                    && worker_output(path)
+                    && (!caches || !Path::new(path).ends_with("node_modules"))
+                    && (!targets || Path::new(path).ends_with("target"))
+            })
             .count();
     }
     let required = entries.len() + unproven;
+    let internal = if let Inspection::Targets(device) = inspection {
+        if cfg!(not(target_os = "macos"))
+            || device == 0
+            || super::sizes::lstat(Path::new(worktree)).is_none_or(|m| !m.dir || m.dev != device)
+        {
+            return Ok(Reclaim::Keep("volume"));
+        }
+        Some(Internal {
+            device,
+            git_dir: git_dir(git, worktree).await?,
+            parents: entries
+                .iter()
+                .filter_map(|(entry, _)| under(worktree, entry).parent().map(Path::to_owned))
+                .collect(),
+        })
+    } else {
+        None
+    };
     let activity = Arc::new(Activity {
+        internal,
         tracked: files.tracked,
         untracked_files: files.untracked_files,
         ignored,
@@ -842,7 +1034,9 @@ async fn judge(
     let candidates = blocking(move || {
         let mut candidates = Vec::new();
         for (entry, reason) in entries {
-            if let Some(candidate) = reclaimable(&root, entry, reason, cutoff, merged, &held)? {
+            if let Some(candidate) =
+                reclaimable(&root, entry, reason, cutoff, merged, caches, &held)?
+            {
                 candidates.push(candidate);
             }
         }
@@ -933,6 +1127,7 @@ fn reclaimable(
     reason: String,
     cutoff: u64,
     merged: bool,
+    caches: bool,
     scope: &Scope,
 ) -> std::io::Result<Option<Candidate>> {
     use regenerable::Source;
@@ -963,11 +1158,19 @@ fn reclaimable(
         proof: match reason.as_str() {
             "momo-build" => super::aside::Proof::Stamp,
             "cargo-build" => super::aside::Proof::Cargo,
+            "idle-cargo-build" => super::aside::Proof::IdleCargo,
+            _ if caches || (merged && reason != "lockfile-dependencies") => {
+                super::aside::Proof::Cache
+            }
             _ => super::aside::Proof::Basic,
         },
     };
     let mut locks = Vec::new();
-    let cargo = matches!(reason.as_str(), "cachedir-tag" | "cargo-build").then_some(&mut locks);
+    let cargo = matches!(
+        reason.as_str(),
+        "cachedir-tag" | "cargo-build" | "idle-cargo-build"
+    )
+    .then_some(&mut locks);
     if let Some(why) = kept.or(at::keeps(at, Some(&place), installed, cargo, scope)?) {
         super::report_build_hold(at.0, &format!("{entry}: {why}"));
         return Ok(None);

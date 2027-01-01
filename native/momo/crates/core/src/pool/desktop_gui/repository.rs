@@ -704,11 +704,24 @@ async fn worker_worktree_on(
     }
     // An open wins until the archive hook starts, or until Git removes the folder without a hook.
     let claim = claim(ctx, path, true).await?;
+    let Some(mut history) = retired::idle_sessions(&users, &tree.path, u64::MAX).await? else {
+        return Ok(Value::Null);
+    };
+    // A closing worker can disappear from the published catalog before
+    // its checkout claim. Require its own transcript independently.
+    if let Some(id) = session.as_deref()
+        && !history.verify(&users, id).await
+    {
+        return Ok(Value::Null);
+    }
     let current = users.recheck();
     let port = ctx.out.id();
     let checkout = tree.path.clone();
-    let go = last_word(&claim, session.into_iter().collect(), move || {
-        !current()
+    let mut ids = history.ids();
+    ids.extend(session);
+    let go = last_word(&claim, ids, move || {
+        !history.unchanged(&users.control)
+            || !current()
             || crate::pool::windows_lifecycle::pending_exit_in(port, &checkout)
             || worktree::managed_worker(&home, &repo, Path::new(&checkout)).as_ref()
                 != Some(&identity)
@@ -889,9 +902,13 @@ pub(in crate::pool) async fn discard(ctx: &super::Ctx, worktree: &Value) -> R<Va
 /// Held by the one reclaim that runs.
 static FREEING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-type Holds = fn(
-    &crate::agentctl::service::AgentControl,
-) -> Option<crate::agentctl::service::work::BuildUsers>;
+type Holds = Arc<
+    dyn Fn(
+            &crate::agentctl::service::AgentControl,
+        ) -> Option<crate::agentctl::service::work::BuildUsers>
+        + Send
+        + Sync,
+>;
 
 /// Open items hold incremental builds. Even an idle tab holds the checkout itself.
 struct BuildSweep<'a> {
@@ -918,7 +935,12 @@ impl<'a> BuildSweep<'a> {
     async fn holding(
         ctx: &'a super::Ctx,
         control: crate::agentctl::service::AgentControl,
-        holds: Holds,
+        holds: impl Fn(
+            &crate::agentctl::service::AgentControl,
+        ) -> Option<crate::agentctl::service::work::BuildUsers>
+        + Send
+        + Sync
+        + 'static,
     ) -> R<Self> {
         let working = holds(&control)
             .ok_or_else(|| Fault::new("items_unknown", "Cannot check worker assignments"))?;
@@ -946,7 +968,7 @@ impl<'a> BuildSweep<'a> {
         occupied.extend(real);
         Ok(Self {
             ctx,
-            holds,
+            holds: Arc::new(holds),
             control,
             working,
             occupied,
@@ -967,7 +989,7 @@ impl<'a> BuildSweep<'a> {
 
     /// The final git check can run off the pool thread. Only take the item bindings with it.
     fn recheck(&self) -> impl Fn() -> bool + Send + Sync + 'static + use<> {
-        let (control, holds) = (self.control.clone(), self.holds);
+        let (control, holds) = (self.control.clone(), self.holds.clone());
         let working = self.working.clone();
         move || holds(&control).as_ref() == Some(&working)
     }
@@ -1113,6 +1135,7 @@ async fn reclaim_before(ctx: &super::Ctx, args: &Value, cutoff: u64) -> R<Value>
 enum BuildKind<'a> {
     Idle(u64),
     Integration(u64),
+    Targets { cutoff: u64, device: u64 },
     Merged { branch: &'a str, tip: &'a str },
 }
 
@@ -1162,10 +1185,45 @@ impl BuildSweep<'_> {
         let Some(turns) = self.idle(&inside) else {
             return Ok(Reclaim::Keep("active_session"));
         };
+        if matches!(kind, BuildKind::Idle(_)) && merged::occupied(self, checkout).await? {
+            return Ok(Reclaim::Keep("active_session"));
+        }
+        let folder = Path::new(checkout);
+        let Ok(checkout_id) = disk::directory_identity(folder) else {
+            return Ok(Reclaim::Keep("checkout_identity"));
+        };
+        let target_sessions = if let BuildKind::Targets { cutoff, device } = kind {
+            if !turns.is_empty() || !same_volume(checkout, device) {
+                return Ok(Reclaim::Keep("volume_or_session"));
+            }
+            let Some(sessions) = retired::quiet_sessions(self, checkout, cutoff).await? else {
+                return Ok(Reclaim::Keep("active_session"));
+            };
+            Some(sessions)
+        } else {
+            None
+        };
+        // An open lane can contain input not yet persisted. An earlier message
+        // (or an unavailable transcript) protects dependencies and Momo data.
+        let owner_input = self.ctx.with(|pool| {
+            pool.entries.iter().any(|entry| {
+                entry.device.is_none()
+                    && (entry.prompted > 0 || entry.touched > 0)
+                    && folders(entry).any(|path| inside.get(path) == Some(&true))
+            })
+        });
+        let caches = self.working.excepts_merged_worker()
+            || owner_input
+            || (matches!(kind, BuildKind::Merged { .. } | BuildKind::Idle(_))
+                && retired::protected_input(self, checkout).await?);
         let go = || {
             !scope.cancelled()
                 && !claim.wanted()
                 && allowed(&turns)
+                && disk::directory_identity(folder).as_ref().ok() == Some(&checkout_id)
+                && target_sessions
+                    .as_ref()
+                    .is_none_or(|ids| ids.iter().all(|id| !crate::sessions::deleted::asked(id)))
                 && !crate::pool::windows_lifecycle::pending_exit_in(self.ctx.out.id(), checkout)
                 && identity.as_ref().is_none_or(|(home, id)| {
                     worktree::managed_worker(home, repo, Path::new(checkout)).as_ref() == Some(id)
@@ -1176,6 +1234,15 @@ impl BuildSweep<'_> {
             return Ok(Reclaim::Keep("state_changed"));
         }
         let inspection = match kind {
+            BuildKind::Targets { cutoff, device } => {
+                crate::disk::inspect_targets(git, repo, checkout, cutoff, device, scope).await?
+            }
+            BuildKind::Merged { branch, tip } if caches => {
+                crate::disk::inspect_merged_caches(git, repo, checkout, branch, tip, scope).await?
+            }
+            BuildKind::Idle(cutoff) if caches => {
+                crate::disk::inspect_caches(git, repo, checkout, cutoff, scope).await?
+            }
             BuildKind::Merged { branch, tip } => {
                 crate::disk::inspect_merged(git, repo, checkout, branch, tip, scope).await?
             }
@@ -1219,6 +1286,16 @@ impl BuildSweep<'_> {
         #[cfg(test)]
         tests::judged(checkout).await;
         let settled = match (settled, kind) {
+            (Some(aside), BuildKind::Targets { cutoff, device }) => {
+                if !same_volume(checkout, device)
+                    || retired::quiet_sessions(self, checkout, cutoff).await? != target_sessions
+                    || worktree::registered_linked(git, checkout).await?
+                        != (repo.to_owned(), checkout.to_owned())
+                {
+                    return Ok(Reclaim::Keep("state_changed"));
+                }
+                aside.still_idle(git).await?
+            }
             (Some(aside), BuildKind::Merged { branch, tip }) => {
                 if branches::integrated_worker_tip(git, repo, checkout, branch)
                     .await?
@@ -1230,7 +1307,13 @@ impl BuildSweep<'_> {
                 if merged::occupied(self, checkout).await? {
                     return Ok(Reclaim::Keep("active_session"));
                 }
-                aside.still_idle().await?
+                aside.still_idle(git).await?
+            }
+            (Some(aside), BuildKind::Idle(_)) => {
+                if merged::occupied(self, checkout).await? {
+                    return Ok(Reclaim::Keep("active_session"));
+                }
+                aside.still_idle(git).await?
             }
             (settled, _) => settled,
         };
@@ -1249,7 +1332,7 @@ impl BuildSweep<'_> {
         Ok(
             match settled.and_then(|aside| aside.confirm(&|| go() && commit())) {
                 Some(confirmed) => {
-                    if !matches!(kind, BuildKind::Integration(_)) {
+                    if !matches!(kind, BuildKind::Integration(_) | BuildKind::Targets { .. }) {
                         let tip = if let BuildKind::Merged { tip, .. } = kind {
                             Some(tip)
                         } else {
@@ -1272,26 +1355,50 @@ impl BuildSweep<'_> {
 pub(crate) fn sweep_artifacts(
     scope: Scope,
     cutoff: u64,
+    target_device: Option<u64>,
 ) -> crate::server::Closing<'static, R<Sweep>> {
     use super::super::{DESKTOP, no_desktop, on_pool};
     Box::pin(async move {
         on_pool(Some(DESKTOP), move |ctx| {
-            Box::pin(
-                async move { sweep_in(ctx.ok_or_else(no_desktop)?, scope, cutoff, None).await },
-            )
+            Box::pin(async move {
+                sweep_in(ctx.ok_or_else(no_desktop)?, scope, cutoff, target_device).await
+            })
         })
         .await?
     })
+}
+
+fn same_volume(folder: &str, device: u64) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let path = Path::new(folder);
+        device != 0
+            && path.is_absolute()
+            && path
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_dir() && m.dev() == device)
+            && path.canonicalize().as_deref().ok() == Some(path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (folder, device);
+        false
+    }
 }
 
 async fn sweep_in(
     ctx: super::Ctx,
     scope: Scope,
     cutoff: u64,
-    _target_device: Option<u64>,
+    target_device: Option<u64>,
 ) -> R<Sweep> {
-    let events = ctx
-        .with(|p| p.desktop.as_ref().map(|d| d.events.clone()))
+    let (events, prefs) = ctx
+        .with(|p| {
+            p.desktop
+                .as_ref()
+                .map(|d| (d.events.clone(), d.profile.join("prefs.json")))
+        })
         .ok_or_else(super::super::no_desktop)?;
     let Some(runner) = default_git_runner().await else {
         return Err(Fault::new("git_missing", "Git is unavailable"));
@@ -1302,7 +1409,9 @@ async fn sweep_in(
     let mut total = Sweep::default();
     // A bot integration build can be the only private copy of a large
     // Cargo target. These live outside both workspace roots.
-    integration::sweep(&mut users, &git, &scope, cutoff, &mut total).await?;
+    if target_device.is_none() {
+        integration::sweep(&mut users, &git, &scope, cutoff, &mut total).await?;
+    }
     let home = momo_base::paths::momo_home();
     let roots = workspace_roots(&home).await;
     let repos = call_in(
@@ -1320,21 +1429,60 @@ async fn sweep_in(
             return Ok(total);
         }
     };
-    for repo in repos
+    let mut repos: std::collections::BTreeSet<String> = repos
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-    {
+        .map(str::to_owned)
+        .collect();
+    if let Some(device) = target_device {
+        let registered =
+            crate::prefs::get(&prefs.to_string_lossy(), "sidebarProjects")?.unwrap_or_default();
+        for project in registered["projects"].as_array().into_iter().flatten() {
+            let Some(path) = project["path"].as_str() else {
+                continue;
+            };
+            if project["missing"] == true || !same_volume(path, device) {
+                continue;
+            }
+            if let Ok(primary) = read::primary_root(&git, path).await
+                && same_volume(&primary, device)
+            {
+                repos.insert(primary);
+            }
+        }
+    }
+    for repo in &repos {
+        if target_device.is_some_and(|device| !same_volume(repo, device)) {
+            continue;
+        }
         crate::disk::tree::live(&scope)?;
-        let found = match call_in(
-            &events,
-            "git.orphanCandidates",
-            json!({"git":runner,"primary":repo,"roots":roots,"open":[],"includeLocked":true}),
-            &scope,
-        )
-        .await
-        {
+        let found = if target_device.is_some() {
+            crate::git::linked_build_folders(&git, repo).await
+        } else {
+            call_in(
+                &events,
+                "git.orphanCandidates",
+                json!({"git":runner,"primary":repo,"roots":roots,"open":[],"includeLocked":true}),
+                &scope,
+            )
+            .await
+            .map(|found| {
+                found["candidates"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|row| {
+                        Some((
+                            row["path"].as_str()?.to_owned(),
+                            row["branch"].as_str().map(str::to_owned),
+                        ))
+                    })
+                    .collect()
+            })
+        };
+        let found = match found {
             Ok(value) => value,
             Err(error) => {
                 crate::disk::tree::live(&scope)?;
@@ -1342,12 +1490,16 @@ async fn sweep_in(
                 continue;
             }
         };
-        for wt in found["candidates"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|row| row["path"].as_str())
-        {
+        for (path, branch) in found {
+            let wt = path.as_str();
+            let kind = if let Some(device) = target_device {
+                if !same_volume(wt, device) {
+                    continue;
+                }
+                BuildKind::Targets { cutoff, device }
+            } else {
+                BuildKind::Idle(cutoff)
+            };
             crate::disk::tree::live(&scope)?;
             if !users.current() {
                 match BuildSweep::read(&ctx).await {
@@ -1358,10 +1510,18 @@ async fn sweep_in(
                     }
                 }
             }
+            if target_device.is_some()
+                && branch
+                    .as_deref()
+                    .is_some_and(|branch| users.working.uses_branch(branch))
+            {
+                total.keep("open_item");
+                continue;
+            }
             let aside = {
                 let _lock = checkout::lock(repo).await;
                 users
-                    .idle_artifacts(&git, repo, wt, BuildKind::Idle(cutoff), &scope, &|_| true)
+                    .idle_artifacts(&git, repo, wt, kind, &scope, &|_| true)
                     .await
             };
             let freed = match aside {
@@ -1598,6 +1758,7 @@ mod tests {
             .join("worker.jsonl")
             .to_string_lossy()
             .into_owned();
+        std::fs::write(&file, r#"{"role":"assistant","content":"Result: ok"}"#).unwrap();
         let branch = "momo/agent/worker";
         repo_at(&base);
         sh(&base, &["worktree", "add", "-qb", branch, &tree]);
@@ -1621,8 +1782,10 @@ mod tests {
             let control = own_control(&self.ctx, Some(self._dirs[0].path().to_owned()));
             let removed = worker_worktree_on(&self.ctx, "removeSafeWorktree", &self.args, || {
                 Ok(control.clone())
-            })
-            .await;
+            });
+            let removed = desktop_control::LISTED
+                .scope(Box::new(|| json!([])), removed)
+                .await;
             control.host.port().close();
             removed.unwrap()
         }
@@ -1682,6 +1845,16 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_closing_workers_own_input_or_missing_history_stops_checkout_removal() {
+        let worker = retired();
+        std::fs::write(&worker.file, r#"{"role":"user","content":"keep this"}"#).unwrap();
+        assert!(worker.remove().await.is_null());
+        std::fs::remove_file(&worker.file).unwrap();
+        assert!(worker.remove().await.is_null());
+        assert!(Path::new(&worker.tree).join(".git").is_file());
+    }
+
     /// v0.18.35's `win-e2e (3)`: a paired computer opened a closed worker while its automatic retirement removed the
     /// worktree. The open was refused with `worktree_removing`, and the session deleted a second later.
     #[tokio::test]
@@ -1733,6 +1906,7 @@ mod tests {
         let remove = worker_worktree_on(&worker.ctx, "removeSafeWorktree", &worker.args, || {
             Ok(control.clone())
         });
+        let remove = desktop_control::LISTED.scope(Box::new(|| json!([])), remove);
         let (result, ()) = tokio::join!(paused_at(&worker.tree, remove), async {
             before.await.unwrap();
             proceed.send(()).unwrap();
@@ -1880,14 +2054,37 @@ mod tests {
             journal::system_clock,
             service::{AgentControl, Files},
         };
-        let desktop = ctx.with(|p| {
-            let desktop = p.desktop.as_ref().unwrap();
-            (desktop.events.clone(), desktop.profile.clone())
-        });
+        let profile = ctx.with(|p| p.desktop.as_ref().unwrap().profile.clone());
         let state = serde_json::from_value(json!({"enabled":true,"tabs":[]})).unwrap();
-        let port = crate::ports::Port::open(&desktop.0, port, state).unwrap();
+        let (events, sender, mut frames) = Events::capture();
+        let port = crate::ports::Port::open(&events, port, state).unwrap();
+        let responder = port.clone();
+        tokio::spawn(async move {
+            let _sender = sender;
+            loop {
+                let frame = tokio::select! {
+                    _ = responder.until_closed() => break,
+                    Some(frame) = frames.recv() => frame,
+                };
+                let event: Value = serde_json::from_slice(frame.parts().0).unwrap();
+                let request = &event["data"];
+                let Some(id) = request["ask"].as_u64() else {
+                    continue;
+                };
+                let messages = request["args"]["session"]["path"]
+                    .as_str()
+                    .filter(|_| request["method"] == "storedMessages")
+                    .and_then(|p| std::fs::read_to_string(p).ok())
+                    .map(|message| format!("[{message}]"));
+                crate::ports::apply_answer(
+                    &responder,
+                    id,
+                    messages.as_deref().ok_or(("missing history", None)),
+                );
+            }
+        });
         let files = Files {
-            items: Some(desktop.1.join("items.json")),
+            items: Some(profile.join("items.json")),
             momo_home,
             ..Default::default()
         };
@@ -1976,8 +2173,6 @@ mod tests {
         assert_eq!(fs::read(ledger).unwrap(), bytes);
     }
 
-    /// The hourly sweep uses the real repository discovery, even with an empty session catalog. Neither a tab
-    /// the owner typed in nor a missing transcript should decide which build products can go.
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn early_pressure_takes_only_an_idle_registered_projects_cargo_target() {
@@ -2038,6 +2233,22 @@ mod tests {
         running[0]["status"] = json!("running");
         assert_eq!(check(dev, u64::MAX, running).await.unwrap().count, 0);
         assert!(target.is_dir());
+        let tag = target.join("CACHEDIR.TAG");
+        let cargo = fs::read(&tag).unwrap();
+        fs::write(&tag, "Signature: 8a477f597d28d172789f06886806bc55\n").unwrap();
+        assert_eq!(check(dev, u64::MAX, old.clone()).await.unwrap().count, 0);
+        fs::write(&tag, cargo).unwrap();
+        let lock = target.join("debug/.cargo-lock");
+        fs::remove_file(&lock).unwrap();
+        assert_eq!(check(dev, u64::MAX, old.clone()).await.unwrap().count, 0);
+        fs::write(lock, "").unwrap();
+        let output = tree.join("dist/index.html");
+        fs::File::open(&output)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3600))
+            .unwrap();
+        let cutoff = momo_base::clock::wall_ms() + 60_000;
+        assert_eq!(check(dev, cutoff, old.clone()).await.unwrap().count, 0);
         assert_eq!(check(dev, u64::MAX, old).await.unwrap().count, 1);
         assert!(!target.exists());
         assert!(tree.join("dist/index.html").is_file());
@@ -2045,6 +2256,8 @@ mod tests {
         assert_eq!(sh(&tree, &["rev-parse", "HEAD"]), tip);
     }
 
+    /// The hourly sweep uses the real repository discovery, even with an empty session catalog. Neither a tab
+    /// the owner typed in nor a missing transcript should decide which build products can go.
     #[cfg(unix)]
     #[tokio::test]
     async fn idle_builds_go_even_with_owner_input_or_no_session_and_the_checkout_stays() {
@@ -2080,7 +2293,7 @@ mod tests {
             fs::create_dir_all(&target).unwrap();
             fs::write(
                 target.join("CACHEDIR.TAG"),
-                "Signature: 8a477f597d28d172789f06886806bc55\n",
+                "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n",
             )
             .unwrap();
         };
