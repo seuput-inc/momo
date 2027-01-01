@@ -402,8 +402,8 @@ fn release_tag(name: &str) -> bool {
 }
 
 /// The tree cache takes immutable commit IDs, including for annotated tags.
-/// A negative tree check can also mean a conflict or unsupported merge-tree.
-/// Only an actual predecessor proves that the worker is ahead in that case.
+/// For diverged histories, distinguish a clean merge that adds work from a
+/// conflict or an unavailable prediction.
 async fn contains_work(
     git: &Git,
     repo: &str,
@@ -428,10 +428,9 @@ async fn contains_work(
     if ancestor(git, repo, target, tip).await? {
         return Some(false);
     }
-    branches::merged_by_tree(git, repo, target, tip)
+    branches::tree_merge_verdict(git, repo, target, tip)
         .await
         .ok()?
-        .then_some(true)
 }
 
 async fn ancestor(git: &Git, repo: &str, tip: &str, base: &str) -> Option<bool> {

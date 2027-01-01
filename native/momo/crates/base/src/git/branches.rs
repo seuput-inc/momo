@@ -643,25 +643,34 @@ async fn merge_tree(
 }
 
 /// The tree a merge of `tip` into `target` would make is `target`'s own tree: merging adds nothing.
-async fn merges_add_nothing(git: &Git, cwd: &str, target: &str, tip: &str) -> Result<bool, Fault> {
+async fn merges_add_nothing(
+    git: &Git,
+    cwd: &str,
+    target: &str,
+    tip: &str,
+) -> Result<Option<bool>, Fault> {
     let scratch = Scratch::new().await?;
     let stores = object_stores(git, cwd).await?;
     // Exit 0 prints the merged tree first; a conflict exits 1, and git older than 2.38 has no `--write-tree`.
     let args = ["merge-tree", "--write-tree", target, tip];
     let merged = merge_tree(git, cwd, &args, &scratch, &stores).await?;
-    if merged.code != 0 {
-        return Ok(false);
+    if merged.code != 0 || merged.truncated {
+        return Ok(None);
     }
     let text = merged.text();
     let merged_tree = js_trim(text.split('\n').next().unwrap_or_default());
     if merged_tree.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
     let wanted = format!("{target}^{{tree}}");
     let target_tree = git
         .raw(cwd, &["rev-parse", "--verify", "-q", &wanted])
         .await?;
-    Ok(target_tree.code == 0 && trimmed(&target_tree) == merged_tree)
+    if target_tree.code != 0 || target_tree.truncated {
+        return Ok(None);
+    }
+    let original = trimmed(&target_tree);
+    Ok((!original.is_empty()).then_some(original == merged_tree))
 }
 
 /// Whether `target` already holds what `tip` changed although `tip` is not in its history (a squash, a rebase, a
@@ -671,12 +680,25 @@ async fn merges_add_nothing(git: &Git, cwd: &str, target: &str, tip: &str) -> Re
 /// merged tree that differs anywhere, says no, so work `target` edited the same lines of since reads as not landed.
 /// Both are commit ids, so the verdict is kept.
 pub async fn merged_by_tree(git: &Git, cwd: &str, target: &str, tip: &str) -> Result<bool, Fault> {
+    Ok(tree_merge_verdict(git, cwd, target, tip).await? == Some(true))
+}
+
+/// Only a clean merge can prove that content is present or missing. Leave
+/// conflicts and failed reads uncached so a later observation can retry.
+pub async fn tree_merge_verdict(
+    git: &Git,
+    cwd: &str,
+    target: &str,
+    tip: &str,
+) -> Result<Option<bool>, Fault> {
     let key = format!("tree {target} {tip}");
     if let Some(known) = verdicts().known.get(&key) {
-        return Ok(*known);
+        return Ok(Some(*known));
     }
     let verdict = merges_add_nothing(git, cwd, target, tip).await?;
-    remember(key, verdict);
+    if let Some(known) = verdict {
+        remember(key, known);
+    }
     Ok(verdict)
 }
 
