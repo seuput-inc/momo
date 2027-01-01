@@ -1,0 +1,33 @@
+namespace pilots.worker_done
+
+@derive(std.Json)
+pub struct Item {
+    status: str, startup: str = "", activity: pilots.worker_live.Activity,
+    reported: bool, events: Vec<pilots.worker_live.Link>,
+}
+
+pub fn done(q: Item) -> bool {
+    if q.status != "working" || !q.startup.is_empty() || pilots.worker_live.active(q.activity) { return false }
+    if q.reported { return true }
+    let finished = for link in q.activity.links {
+        if link.kind == "session" && link.state == "done" { break true }
+    } else { false }
+    if !finished { return false }
+    for event in q.events {
+        if event.kind == "worker" && event.state == "done" { return true }
+    }
+    false
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Item, bool>(done)?
+}
+
+test "active beats report" {
+    let a = pilots.worker_live.Activity { live: true, links: [] }
+    assert !done(Item { status: "working", activity: a, reported: true, events: [] })
+}
+test "idle with report" {
+    let a = pilots.worker_live.Activity { live: false, links: [] }
+    assert done(Item { status: "working", activity: a, reported: true, events: [] })
+}

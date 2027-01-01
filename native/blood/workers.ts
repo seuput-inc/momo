@@ -1,5 +1,12 @@
-import { itemLive, workerMark, workTarget } from "../../src/renderer/components/bots/bot-view";
-import { type BotWorker, ITEM_LINK_KINDS, ITEM_LINK_STATES, type Item, WORKER_STARTS } from "../../src/shared/bots";
+import { itemLive, itemWorkerDone, workerMark, workTarget } from "../../src/renderer/components/bots/bot-view";
+import {
+	type BotWorker,
+	ITEM_LINK_KINDS,
+	ITEM_LINK_STATES,
+	ITEM_STATUSES,
+	type Item,
+	WORKER_STARTS,
+} from "../../src/shared/bots";
 import type { Compare } from "./verify";
 
 const at = "2026-01-01T00:00:00Z";
@@ -80,4 +87,37 @@ export function verifyWorkers(compare: Compare) {
 		return { live: !!item.live, links: item.links.map(({ kind, state }) => ({ kind, state })) };
 	}
 	compare("worker_live", details.map(activity), (_, i) => itemLive(details[i]));
+	const report: Item["events"][number] = { id: 1, at, actor: "bot", kind: "worker", state: "done" };
+	const histories: Item["events"][] = [
+		[],
+		[report],
+		[{ ...report, state: "blocked" }],
+		[{ ...report, kind: "status" }],
+	];
+	const finished: Item["links"][number] = { kind: "session", state: "done", ref: "x" };
+	const samples: Item["links"][] = [
+		[],
+		[finished],
+		[{ ...finished, kind: "file" }],
+		[finished, { ...finished, state: "waiting", ref: "y" }],
+		[{ ...finished, state: "working" }],
+	];
+	const items: Item[] = [];
+	for (const status of ITEM_STATUSES)
+		for (const startup of starts)
+			for (const live of flags)
+				for (const workerDone of flags)
+					for (const links of samples)
+						for (const events of histories)
+							items.push({ ...base, status, startup, live, workerDone, links, events });
+	function completion(item: Item) {
+		return {
+			status: item.status,
+			startup: item.startup,
+			activity: activity(item),
+			reported: !!item.workerDone,
+			events: item.events.map(({ kind, state }) => ({ kind, state })),
+		};
+	}
+	compare("worker_done", items.map(completion), (_, i) => itemWorkerDone(items[i]));
 }

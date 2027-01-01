@@ -1605,3 +1605,4 @@ in [bot-view.ts](../src/renderer/components/bots/bot-view.ts).
 | worker_mark | workerMark | 163 | 50.23 | invert reviewer flag |
 | worker_target | workTarget | 2,023 | 35.73 | invert reviewer test |
 | worker_live | itemLive | 2,522 | 36.28 | replace waiting with queued |
+| worker_done | itemWorkerDone | 1,440 | 39.57 | invert completion report |
