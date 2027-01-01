@@ -28,8 +28,8 @@ mod fence;
 pub use aside::{Confirmed, Judged, SetAside};
 
 pub use facts::{
-    Reclaim, in_progress, inspect_artifacts, inspect_integration, inspect_merged, judge_artifacts,
-    judge_orphan_artifacts,
+    Reclaim, in_progress, inspect_artifacts, inspect_caches, inspect_integration, inspect_merged,
+    inspect_merged_caches, inspect_targets, judge_artifacts, judge_orphan_artifacts,
 };
 pub use fence::{Removing, arrived, arriving, restoring, restoring_any};
 pub mod history_usage;
@@ -317,35 +317,44 @@ struct CarePortParams {
 struct Pressure {
     folders: Vec<PathBuf>,
     below_bytes: Option<u64>,
+    // Startup can be the last reading before the first five-minute check.
+    #[serde(skip)]
+    samples: Mutex<Vec<Option<u64>>>,
 }
 
 impl Pressure {
+    fn sample(
+        &self,
+        read: impl Fn(&std::path::Path) -> Option<(u64, u64)>,
+    ) -> Option<(u64, u64, bool)> {
+        let mut previous = self.samples.relock();
+        previous.resize(self.folders.len(), None);
+        let mut dropped = false;
+        let (free, total) = self
+            .folders
+            .iter()
+            .zip(previous.iter_mut())
+            .filter_map(|(folder, slot)| {
+                let (free, total) = read(folder)?;
+                let before = slot.replace(free);
+                let low = care::under_pressure(free, total)
+                    || self.below_bytes.is_some_and(|limit| free < limit);
+                let data =
+                    cfg!(target_os = "macos") && folder == std::path::Path::new(care::DATA_VOLUME);
+                dropped |= low && before.is_some_and(|old| space_dropped(old, free, data));
+                low.then_some((free, total))
+            })
+            .min()?;
+        Some((free, total, dropped))
+    }
+
     /// Compare each volume with its own size. The smallest number of free bytes
     /// need not be on the volume that is running short.
-    async fn low(&self, owner: &Care, previous: &mut Vec<Option<u64>>) -> Option<(u64, bool)> {
-        let folders = self.folders.clone();
-        let bound = self.below_bytes;
-        let mut samples = previous.clone();
-        let (low, updated, dropped) = blocking(move || {
-            let mut dropped = false;
-            let low = folders
-                .iter()
-                .enumerate()
-                .filter_map(|(index, folder)| {
-                    let (free, total) = volume_space(folder)?;
-                    let before = samples.get_mut(index).and_then(|slot| slot.replace(free));
-                    let low = care::under_pressure(free, total)
-                        || bound.is_some_and(|limit| free < limit);
-                    dropped |= low && before.is_some_and(|old| space_dropped(old, free));
-                    low.then_some((free, total))
-                })
-                .min();
-            (low, samples, dropped)
-        })
-        .await
-        .ok()?;
-        *previous = updated;
-        let (free, total) = low?;
+    async fn low(self: &Arc<Self>, owner: &Care) -> Option<(u64, bool)> {
+        let pressure = self.clone();
+        let (free, total, dropped) = blocking(move || pressure.sample(volume_space))
+            .await
+            .ok()??;
         if let Care::Desktop(service) = owner {
             service.report("pressure", json!({"freeBytes": free, "totalBytes": total}));
         }
@@ -435,8 +444,11 @@ pub(super) const HOURLY_MS: u64 = 3_600_000;
 const PRESSURE_CHECK_MS: u64 = 5 * 60_000;
 const PRESSURE_RERUN_MS: u64 = 60_000;
 
-fn space_dropped(before: u64, free: u64) -> bool {
-    free < before && (before - free >= 1 << 30 || free <= before / 2)
+fn space_dropped(before: u64, free: u64, data: bool) -> bool {
+    free < before
+        && (before - free >= 1 << 30
+            || free <= before / 2
+            || data && before >= care::TARGET_THRESHOLD && free < care::TARGET_THRESHOLD)
 }
 
 fn defer_pressure(state: &Value, now: u64, pause_empty: bool) -> bool {
@@ -544,7 +556,7 @@ async fn ticks(port: Care, pressure: Option<Arc<Pressure>>, mut due: u64) {
     let mut failures = 0;
     while wait_for_tick(&port, due).await {
         let low = match &pressure {
-            Some(check) => check.low(&port, &mut Vec::new()).await.is_some(),
+            Some(check) => check.low(&port).await.is_some(),
             None => false,
         };
         let mut delay = HOURLY_MS;
@@ -566,10 +578,9 @@ async fn ticks(port: Care, pressure: Option<Arc<Pressure>>, mut due: u64) {
 
 /// Only an actual pressure run needs the host's live claims.
 async fn pressure_checks(port: Care, pressure: Arc<Pressure>, mut due: u64) {
-    let mut previous = vec![None; pressure.folders.len()];
     while wait_for_run(&port, due).await {
         if port.state()["running"] != true
-            && let Some((free, dropped)) = pressure.low(&port, &mut previous).await
+            && let Some((free, dropped)) = pressure.low(&port).await
         {
             let state = port.state();
             let now = crate::clock::now_ms();
@@ -682,10 +693,55 @@ mod ipc_tests {
         }});
         assert!(!pressure_due(&state, PRESSURE_CHECK_MS, false));
         assert!(pressure_due(&state, PRESSURE_CHECK_MS, true));
-        assert!(space_dropped(8 << 30, 7 << 30));
-        assert!(space_dropped(100, 50));
-        assert!(!space_dropped(100, 99));
-        assert!(!space_dropped(0, 0));
+        assert!(space_dropped(8 << 30, 7 << 30, false));
+        assert!(space_dropped(100, 50, false));
+        assert!(!space_dropped(100, 99, false));
+        assert!(!space_dropped(0, 0, false));
+    }
+
+    #[test]
+    fn crossing_fifteen_gib_breaks_the_empty_run_pause_even_for_a_single_byte() {
+        let threshold = 15 << 30;
+        let state = json!({"lastRun":{
+            "trigger":"pressure", "endedAt":0, "actions":[], "freedBytes":0
+        }});
+        let due = |before, free| {
+            pressure_due(&state, PRESSURE_CHECK_MS, space_dropped(before, free, true))
+        };
+        assert!(!due(threshold + 1, threshold));
+        assert!(due(threshold, threshold - 1));
+        assert!(!due(threshold - 1, threshold - 2));
+        assert!(!space_dropped(threshold, threshold - 1, false));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_first_pressure_check_sees_a_crossing_since_startup_even_with_a_lower_external_volume() {
+        let pressure = Pressure {
+            folders: vec![care::DATA_VOLUME.into(), "/Volumes/External".into()],
+            below_bytes: None,
+            samples: Default::default(),
+        };
+        let check = |data, external| {
+            pressure
+                .sample(|folder| {
+                    Some((
+                        if folder == std::path::Path::new(care::DATA_VOLUME) {
+                            data
+                        } else {
+                            external
+                        },
+                        240 << 30,
+                    ))
+                })
+                .unwrap()
+                .2
+        };
+        let limit = 15 << 30;
+        assert!(!check(limit, limit));
+        assert!(!check(limit, limit - 2));
+        assert!(check(limit - 1, limit - 2));
+        assert!(!check(limit - 1, limit - 2));
     }
 
     #[test]

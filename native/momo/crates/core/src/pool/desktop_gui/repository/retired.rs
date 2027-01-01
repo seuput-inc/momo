@@ -342,9 +342,80 @@ pub(super) async fn stored_folders(ctx: &Ctx) -> R<Vec<String>> {
     Ok(super::real_folders(held).await)
 }
 
-/// Keep the conversation. A fresh, open or
-/// unreadable session record or a pending reopen also keeps the folder.
+/// After a saved transcript has cleared a checkout, any write to it
+/// cancels that decision, including a turn that ended during Git checks.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Histories(Vec<(String, (u64, std::time::SystemTime))>);
+
+impl Histories {
+    pub(super) async fn verify(&mut self, users: &BuildSweep<'_>, id: &str) -> bool {
+        if self
+            .0
+            .iter()
+            .any(|(path, _)| crate::agentctl::service::work::BuildUsers::same_session(id, path))
+        {
+            return true;
+        }
+        let Some(stamp) = users.control.stored_worker_stamp(id) else {
+            return false;
+        };
+        if users.control.stored_worker_input(id).await.protected() {
+            return false;
+        }
+        self.0.push((id.to_owned(), stamp));
+        true
+    }
+
+    pub(super) fn ids(&self) -> Vec<String> {
+        self.0.iter().map(|(id, _)| id.clone()).collect()
+    }
+
+    pub(super) fn unchanged(&self, control: &crate::agentctl::service::AgentControl) -> bool {
+        self.0
+            .iter()
+            .all(|(id, stamp)| control.stored_worker_stamp(id) == Some(*stamp))
+    }
+}
+
 pub(super) async fn idle_sessions(
+    users: &BuildSweep<'_>,
+    path: &str,
+    cutoff: u64,
+) -> R<Option<Histories>> {
+    let Some(sessions) = quiet_sessions(users, path, cutoff).await? else {
+        return Ok(None);
+    };
+    let mut saved = Histories(Vec::new());
+    for id in sessions {
+        if !saved.verify(users, &id).await {
+            return Ok(None);
+        }
+    }
+    Ok(Some(saved))
+}
+
+/// Only the build-only path tolerates past input or unreadable history.
+pub(super) async fn protected_input(users: &BuildSweep<'_>, path: &str) -> R<bool> {
+    let catalog = desktop_control::stored_sessions(users.ctx).await?;
+    for row in catalog.as_array().ok_or_else(crate::pool::no_desktop)? {
+        let cwd = row["cwd"].as_str().ok_or_else(crate::pool::no_desktop)?;
+        if !cleanup_holds(path, cwd)
+            && !cleanup_holds(
+                path,
+                &disk::nearest_real(Path::new(cwd)).await.to_string_lossy(),
+            )
+        {
+            continue;
+        }
+        let id = row["path"].as_str().ok_or_else(crate::pool::no_desktop)?;
+        if users.control.stored_worker_input(id).await.protected() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) async fn quiet_sessions(
     users: &BuildSweep<'_>,
     path: &str,
     cutoff: u64,
@@ -730,8 +801,10 @@ impl Pass<'_, '_> {
             let checkout = path.to_owned();
             let primary = repo.to_owned();
             let settings = self.dir.to_owned();
-            let go = super::last_word(&claim, sessions, move || {
-                scope.cancelled()
+            let control = self.users.control.clone();
+            let go = super::last_word(&claim, sessions.ids(), move || {
+                !sessions.unchanged(&control)
+                    || scope.cancelled()
                     || !current()
                     || windows_lifecycle::pending_exit_in(port, &checkout)
                     || !matches!(workers_enabled(&settings, &primary), Ok(true))
@@ -792,7 +865,8 @@ mod tests {
 
     /// One landed worker's worktree nobody uses as the pass begins. `before` runs before the pass claims it, `meanwhile`
     /// once it has.
-    async fn swept_after(
+    async fn swept_on(
+        ctx: &Ctx,
         before: impl AsyncFnOnce(&Path),
         rows: impl Fn(&Path) -> serde_json::Value + 'static,
         meanwhile: impl AsyncFnOnce(&Ctx, &Path),
@@ -809,16 +883,15 @@ mod tests {
             &base,
             &["worktree", "add", "-qb", "momo/agent/worker", &path],
         );
-        let (_profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
         let (git, saved, dir) = (git(), BTreeSet::new(), home.join("disk-care"));
         let mut pass = Pass {
-            ctx: &ctx,
+            ctx,
             cutoff: momo_base::clock::now_ms() + 60_000,
             trigger: "hourly",
             git: &git,
             repo: base.to_str().unwrap(),
             home: &home,
-            users: &mut board(&ctx).await,
+            users: &mut board(ctx).await,
             scope: &Scope::detached(),
             saved: &saved,
             dir: &dir,
@@ -831,7 +904,7 @@ mod tests {
         let (run, ()) = tokio::join!(paused_at(&path, run), async {
             at.await.expect("the pass never judged the worktree");
             go.send(()).unwrap();
-            meanwhile(&ctx, &tree).await;
+            meanwhile(ctx, &tree).await;
         });
         let count = run.unwrap().count;
         pass.users.control.host.port().close();
@@ -841,6 +914,15 @@ mod tests {
             !sh(&base, &["branch", "--list", "momo/agent/worker"]).is_empty()
         );
         !tree.exists()
+    }
+
+    async fn swept_after(
+        before: impl AsyncFnOnce(&Path),
+        rows: impl Fn(&Path) -> serde_json::Value + 'static,
+        meanwhile: impl AsyncFnOnce(&Ctx, &Path),
+    ) -> bool {
+        let (_profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
+        swept_on(&ctx, before, rows, meanwhile).await
     }
 
     async fn swept(
@@ -876,15 +958,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn old_owner_input_does_not_hold_a_clean_worker_or_delete_its_history() {
-        let dir = tempfile::tempdir().unwrap();
+    async fn owner_input_or_unreadable_history_protects_the_checkout() {
+        let (dir, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
         let session = dir.path().join("worker.jsonl");
         let input = r#"{"role":"user","content":"owner's old request"}"#;
         fs::write(&session, input).unwrap();
         let id = session.clone();
         let old = move |tree: &Path| json!([{"path":id,"cwd":tree,"modified":"2020-01-01T00:00:00Z","prompted":true}]);
-        assert!(swept(old, async |_, _| {}).await);
-        assert_eq!(fs::read_to_string(session).unwrap(), input);
+        assert!(!swept_on(&ctx, async |_| {}, old, async |_, _| {}).await);
+        let unknown =
+            |tree: &Path| json!([{"path":"missing","cwd":tree,"modified":"2020-01-01T00:00:00Z"}]);
+        assert!(!swept_on(&ctx, async |_| {}, unknown, async |_, _| {}).await);
+        assert_eq!(fs::read_to_string(&session).unwrap(), input);
+        fs::write(&session, r#"{"role":"assistant","content":"Result: ok"}"#).unwrap();
+        let automated = move |tree: &Path| json!([{"path":session,"cwd":tree,"modified":"2020-01-01T00:00:00Z"}]);
+        assert!(swept_on(&ctx, async |_| {}, automated, async |_, _| {}).await);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_review_status_neither_pins_an_idle_tree_nor_waives_history() {
+        let (dir, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
+        let session = dir.path().join("review.jsonl");
+        let review = || {
+            let id = session.clone();
+            move |tree: &Path| json!([{"path":id,"cwd":tree,"modified":"2020-01-01T00:00:00Z","status":"unknown","autoClosedChild":true}])
+        };
+        assert!(!swept_on(&ctx, async |_| {}, review(), async |_, _| {}).await);
+        fs::write(
+            &session,
+            r#"{"role":"user","content":"Please check this."}"#,
+        )
+        .unwrap();
+        assert!(!swept_on(&ctx, async |_| {}, review(), async |_, _| {}).await);
+        fs::write(&session, r#"{"role":"assistant","content":"APPROVE"}"#).unwrap();
+        assert!(swept_on(&ctx, async |_| {}, review(), async |_, _| {}).await);
     }
 
     #[tokio::test]

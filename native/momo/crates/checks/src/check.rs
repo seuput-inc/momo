@@ -76,6 +76,18 @@ pub fn prune_idle_inputs(dir: &Path, now: u64, cancelled: impl Fn() -> bool) -> 
     .expire_inputs(now, &cancelled)
 }
 
+/// Allocated bytes and completed directories removed. Skip everything if
+/// the process inventory is unavailable.
+#[cfg(target_os = "macos")]
+pub fn prune_idle_runs(dir: &Path, now: u64, cancelled: impl Fn() -> bool) -> (u64, usize) {
+    Store {
+        dir: dir.to_owned(),
+    }
+    .expire_runs(now, cancelled, |exempt| {
+        crate::open_files::files(exempt).ok()
+    })
+}
+
 pub(crate) fn open_store() -> io::Result<Store> {
     Store::open(checks_dir())
 }
@@ -1327,6 +1339,8 @@ pub fn run_runner(id: &str) -> i32 {
     }
     let code = execute(&mut rt, forced_full);
     drop(alive);
+    #[cfg(target_os = "macos")]
+    prune_idle_runs(&store.dir, now_ms(), || false);
     code
 }
 
@@ -2196,6 +2210,148 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
+    fn disk_care_reclaims_only_complete_check_runs_older_than_a_day() {
+        let store = cache_store("runs");
+        let old = now_ms();
+        let now = old + 2 * DAY;
+        let make = |n, state, at| {
+            let mut run = cached_run(&store, n, &format!("checkout-{n}"), state, at);
+            run.pid = 999_999;
+            store.write(&run).unwrap();
+            run
+        };
+        let passed = make(1, "passed", old);
+        let failed = make(2, "failed", old);
+        let locked = make(3, "passed", old);
+        let alive = fs::File::open(store.file(&locked.id, "alive")).unwrap();
+        alive.lock().unwrap();
+        let mut active = make(4, "passed", old);
+        active.pid = std::process::id();
+        store.write(&active).unwrap();
+        let link = make(5, "passed", old);
+        let linked = store.file(&link.id, "results.jsonl");
+        std::os::unix::fs::symlink(store.file(&active.id, "log"), &linked).unwrap();
+        let extra = make(6, "passed", old);
+        fs::write(store.file(&extra.id, "notes"), "mine").unwrap();
+        let queued = make(7, "waiting", old);
+        let mut previous = make(8, "passed", old);
+        previous.root.clone_from(&queued.root);
+        previous.cwd.clone_from(&queued.cwd);
+        previous.key.clone_from(&queued.key);
+        store.write(&previous).unwrap();
+        let child = make(13, "passed", old);
+        fs::write(
+            store.file(&child.id, "child"),
+            std::process::id().to_string(),
+        )
+        .unwrap();
+        let source = make(14, "passed", old);
+        let mut recent = make(15, "passed", now - 1);
+        recent.plan.from = Some(source.id.clone());
+        store.write(&recent).unwrap();
+        let linked_input = make(16, "passed", old);
+        fs::hard_link(
+            store.file(&linked_input.id, "inputs.tsv"),
+            store.dir.join("keep"),
+        )
+        .unwrap();
+        let modified = make(17, "passed", old);
+        write_at(&store.file(&modified.id, "log"), "late", now - 1);
+        let kept = [
+            locked,
+            active,
+            link,
+            extra,
+            queued,
+            previous,
+            make(9, "starting", old),
+            make(10, "running", old),
+            make(11, "passed", now - DAY),
+            make(12, "failed", now - 1),
+            child,
+            source,
+            recent,
+            linked_input,
+            modified,
+        ];
+        for folder in ["flaky", "reporters"] {
+            fs::create_dir(store.dir.join(folder)).unwrap();
+            fs::write(store.dir.join(folder).join("keep"), "keep").unwrap();
+        }
+        assert_eq!(prune_idle_runs(&store.dir, now, || true), (0, 0));
+        assert_eq!(store.expire_runs(now, || false, |_| None), (0, 0));
+        // An open log or a process with the run as its working directory
+        // protects its entire record, including its inputs.
+        let pinned = [store.file(&passed.id, "log"), store.run_dir(&failed.id)].map(|path| {
+            use std::os::unix::fs::MetadataExt;
+            let meta = fs::metadata(path).unwrap();
+            crate::open_files::identity(meta.dev(), meta.ino())
+        });
+        assert_eq!(
+            store.expire_runs(now, || false, |_| Some(pinned.into_iter().collect())),
+            (0, 0)
+        );
+        let (bytes, count) = store.expire_runs(
+            now,
+            || false,
+            |fds| {
+                assert!(!fds.is_empty());
+                Some(Default::default())
+            },
+        );
+        assert_eq!(count, 2);
+        assert!(bytes > 0);
+        for run in [passed, failed] {
+            assert!(!store.run_dir(&run.id).exists());
+            assert!(inputs::stat_cache_path(&store.dir, &run.root).is_file());
+        }
+        for run in kept {
+            assert!(store.file(&run.id, "run.json").is_file(), "{}", run.id);
+        }
+        for folder in ["flaky", "reporters"] {
+            assert_eq!(
+                fs::read(store.dir.join(folder).join("keep")).unwrap(),
+                b"keep"
+            );
+        }
+        assert!(linked.is_symlink());
+        drop(alive);
+        fs::remove_dir_all(store.dir).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn disk_care_rechecks_the_journal_after_the_last_open_file_check() {
+        let store = cache_store("runs-changed");
+        let old = now_ms();
+        let mut run = cached_run(&store, 1, "root", "passed", old);
+        run.pid = 999_999;
+        store.write(&run).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let removed = store.expire_runs(
+            old + 2 * DAY,
+            || false,
+            |_| {
+                calls.set(calls.get() + 1);
+                let mut busy = run.clone();
+                busy.state = State::Waiting;
+                busy.ended = None;
+                fs::write(
+                    store.file(&run.id, "run.json"),
+                    serde_json::to_vec(&busy).unwrap(),
+                )
+                .unwrap();
+                Some(Default::default())
+            },
+        );
+        assert!(calls.get() > 0);
+        assert_eq!(removed, (0, 0));
+        assert!(store.file(&run.id, "log").is_file());
+        fs::remove_dir_all(store.dir).unwrap();
+    }
+
+    #[test]
     fn disk_care_expires_only_idle_input_payloads() {
         let store = cache_store("expiry");
         let old = CACHE_NOW - 4 * DAY;
@@ -2301,8 +2457,16 @@ mod tests {
         assert_eq!(history.len(), 11);
         assert_eq!(history.last().unwrap().id, a.id);
         store.prune(&a.key, CACHE_NOW);
-        assert!(!store.run_dir(&a.id).exists());
-        assert_eq!(store.of_key(&a.key).len(), 10);
+        if cfg!(target_os = "macos") {
+            // The age pass now owns whole runs. The per-key cap on input
+            // payloads still applies even while retaining recent records.
+            assert!(store.run_dir(&a.id).exists());
+            assert!(!store.file(&a.id, "inputs.tsv").exists());
+            assert_eq!(store.of_key(&a.key).len(), 11);
+        } else {
+            assert!(!store.run_dir(&a.id).exists());
+            assert_eq!(store.of_key(&a.key).len(), 10);
+        }
         assert!(store.file(&other.id, "run.json").is_file());
         fs::remove_dir_all(store.dir).unwrap();
     }

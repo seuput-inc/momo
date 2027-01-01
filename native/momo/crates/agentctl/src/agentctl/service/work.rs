@@ -66,6 +66,7 @@ mod watch;
 mod worker_opener;
 
 pub use app::{ServicePorts, UtilityTabs, command_timeout};
+pub use auto::WorkerInput;
 pub(super) use items::ReviewTarget;
 pub use items::{item_request_key, waits_for};
 pub use retire::BuildUsers;

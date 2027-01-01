@@ -15,6 +15,9 @@ use tokio::sync::watch;
 
 const USAGE_TTL_MS: u64 = 5 * 60_000;
 pub const PRESSURE_IDLE_MS: u64 = 30 * 60_000;
+pub(super) const DATA_VOLUME: &str = "/System/Volumes/Data";
+pub(super) const TARGET_THRESHOLD: u64 = 15 << 30;
+const TARGET_IDLE_MS: u64 = 24 * 3_600_000;
 
 pub(super) fn under_pressure(free: u64, total: u64) -> bool {
     const GIB: u64 = 1 << 30;
@@ -24,11 +27,62 @@ pub(super) fn under_pressure(free: u64, total: u64) -> bool {
 fn pressure_folders(profile: &Path) -> Vec<PathBuf> {
     let home = crate::paths::momo_home();
     vec![
+        // Keep the trusted mount point as the baseline for this device even
+        // when a profile folder on it disappears during the sweep.
+        #[cfg(target_os = "macos")]
+        DATA_VOLUME.into(),
         crate::paths::workspaces_root(&home),
         home,
         profile.to_owned(),
         std::env::temp_dir(),
     ]
+}
+
+/// A Mac can boot from an external disk. Require the system's internal flag
+/// for the actual Data mount before authorizing a wider search for targets.
+#[cfg(target_os = "macos")]
+async fn internal_data(scope: &Scope) -> Option<()> {
+    use crate::run::{Exec, Opts, Runner};
+    let tool = |bin: &str| {
+        Exec::new(
+            Runner {
+                bin: bin.into(),
+                timeout_ms: 5_000,
+                max_bytes: 128 * 1024,
+                ..Default::default()
+            },
+            scope.clone(),
+            "disk-care",
+        )
+    };
+    let info = tool("/usr/sbin/diskutil")
+        .run("/", &["info", "-plist", DATA_VOLUME], Opts::default())
+        .await
+        .ok()?;
+    if info.code != 0 || info.truncated {
+        return None;
+    }
+    let json = tool("/usr/bin/plutil")
+        .run(
+            "/",
+            &["-convert", "json", "-o", "-", "-"],
+            Opts {
+                input: Some(&info.stdout),
+                ..Default::default()
+            },
+        )
+        .await
+        .ok()?;
+    if json.code != 0 || json.truncated {
+        return None;
+    }
+    let volume: Value = serde_json::from_slice(&json.stdout).ok()?;
+    is_internal_data(&volume).then_some(())
+}
+
+#[cfg(target_os = "macos")]
+fn is_internal_data(volume: &Value) -> bool {
+    volume["Internal"] == true && volume["MountPoint"] == DATA_VOLUME
 }
 
 /// The bot integration checkout can be on another mount. Only query its
@@ -58,6 +112,14 @@ pub(super) struct FreeSpace {
 }
 
 impl FreeSpace {
+    #[cfg(target_os = "macos")]
+    fn low_data_device(&self) -> Option<u64> {
+        self.volumes.iter().find_map(|(&device, (path, free, _))| {
+            (device != 0 && path == Path::new(DATA_VOLUME) && *free < TARGET_THRESHOLD)
+                .then_some(device)
+        })
+    }
+
     fn read(path: &Path, root: sizes::Entry) -> Option<(u64, u64, u64)> {
         if !root.dir {
             return None;
@@ -284,7 +346,7 @@ type Receipt = watch::Receiver<Option<Result<Value, Fault>>>;
 type SessionFiles = fn(PathBuf) -> crate::server::Closing<'static, Option<Vec<String>>>;
 type Pass = crate::server::Closing<'static, Result<Sweep, Fault>>;
 struct DesktopHooks {
-    artifacts: fn(Scope, u64) -> Pass,
+    artifacts: fn(Scope, u64, Option<u64>) -> Pass,
     worktrees: fn(Scope, u64, u64, &'static str) -> Pass,
     temps: fn(Scope, bool) -> Pass,
     watch_merged: fn(Scope),
@@ -297,7 +359,7 @@ static HOOKS: OnceLock<DesktopHooks> = OnceLock::new();
 /// index keeps every terminal's history.
 pub fn bind_desktop(
     sessions: SessionFiles,
-    artifacts: fn(Scope, u64) -> Pass,
+    artifacts: fn(Scope, u64, Option<u64>) -> Pass,
     worktrees: fn(Scope, u64, u64, &'static str) -> Pass,
     temps: fn(Scope, bool) -> Pass,
     watch_merged: fn(Scope),
@@ -407,6 +469,7 @@ pub fn open_desktop(
         let pressure = (!isolated).then(|| Pressure {
             folders: pressure_folders(profile),
             below_bytes: None,
+            samples: Default::default(),
         });
         owner.schedule(pressure);
     }
@@ -618,6 +681,7 @@ impl Desktop {
         hooks: &DesktopHooks,
         started: u64,
         trigger: &'static str,
+        target_device: Option<u64>,
         tally: &mut Tally,
     ) -> Result<(), Fault> {
         let pressure = trigger == "pressure";
@@ -627,6 +691,19 @@ impl Desktop {
         } else {
             cutoff
         };
+        // Reclaim long-idle Cargo targets first. Keep one artifacts row in
+        // the saved summary even if the ordinary sweep fails later.
+        let mut early = None;
+        if let Some(device) = target_device {
+            tree::live(&self.scope)?;
+            let idle = started.saturating_sub(TARGET_IDLE_MS);
+            let sweep = (hooks.artifacts)(self.scope.clone(), idle, Some(device)).await;
+            tree::live(&self.scope)?;
+            match sweep {
+                Ok(result) => early = Some(result),
+                Err(error) => tally.totals.fail("idle-targets", &error),
+            }
+        }
         for (kind, run) in [
             ("temp-folders", (hooks.temps)(self.scope.clone(), pressure)),
             (
@@ -635,7 +712,7 @@ impl Desktop {
             ),
             (
                 "artifacts",
-                (hooks.artifacts)(self.scope.clone(), artifacts),
+                (hooks.artifacts)(self.scope.clone(), artifacts, None),
             ),
         ] {
             if kind == "artifacts" && cfg!(windows) {
@@ -645,8 +722,17 @@ impl Desktop {
             // The pool owns the claim until the action has actually stopped.
             // Cancellation reaches the hook through its scope. Drain its
             // answer before releasing the desktop generation.
-            let sweep = run.await;
+            let mut sweep = run.await;
             tree::live(&self.scope)?;
+            if kind == "artifacts"
+                && let Some(mut targets) = early.take()
+            {
+                match sweep {
+                    Ok(result) => targets.merge(result),
+                    Err(error) => targets.fail(kind, &error),
+                }
+                sweep = Ok(targets);
+            }
             match sweep {
                 Ok(result) => self.report(kind, tally.record(kind, result)),
                 Err(error) => {
@@ -684,16 +770,33 @@ impl Desktop {
             && (self.automatic || trigger == "user")
             && let Some(hooks) = HOOKS.get()
         {
-            self.workspace_steps(hooks, started, trigger, &mut tally)
+            #[cfg(target_os = "macos")]
+            let target_device = if let Some(device) = baseline.low_data_device() {
+                internal_data(&self.scope).await.map(|()| device)
+            } else {
+                None
+            };
+            #[cfg(not(target_os = "macos"))]
+            let target_device = None;
+            self.workspace_steps(hooks, started, trigger, target_device, &mut tally)
                 .await?;
         }
         if checks {
             let scope = self.scope.clone();
-            let (inputs, sweep) = blocking(move || {
+            let (inputs, runs, sweep) = blocking(move || {
                 tree::live(&scope)?;
                 let temp = temp_sweep::sweep_report(&std::env::temp_dir(), SystemTime::now());
                 let inputs = prune_inputs(&scope)?;
-                Ok::<_, Fault>((inputs, temp))
+                #[cfg(target_os = "macos")]
+                let runs = momo_checks::check::prune_idle_runs(
+                    &momo_checks::check::checks_dir(),
+                    now_ms(),
+                    || scope.cancelled(),
+                );
+                #[cfg(not(target_os = "macos"))]
+                let runs = (0_u64, 0_usize);
+                tree::live(&scope)?;
+                Ok::<_, Fault>((inputs, runs, temp))
             })
             .await??;
             if let Err(error) = self.terminal_history(&mut tally).await {
@@ -710,6 +813,10 @@ impl Desktop {
             if inputs > 0 {
                 self.report("check-inputs", json!({"bytes":inputs}));
                 tally.add("check-inputs", inputs, 1);
+            }
+            if runs.1 > 0 {
+                self.report("check-runs", json!({"removed":runs.1,"bytes":runs.0}));
+                tally.add("check-runs", runs.0, runs.1);
             }
         }
 
@@ -1037,6 +1144,32 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
+    fn pressure_samples_the_data_volume_even_when_all_momo_paths_are_external() {
+        let paths = pressure_folders(Path::new("/Volumes/External/profile"));
+        assert!(paths.contains(&PathBuf::from("/System/Volumes/Data")));
+        let sample = |free| {
+            let mut baseline = FreeSpace::default();
+            baseline.add("/Volumes/External".into(), (1, 1, 240 << 30));
+            assert_eq!(baseline.low_data_device(), None);
+            baseline.add(DATA_VOLUME.into(), (2, free, 240 << 30));
+            baseline.low_data_device()
+        };
+        assert_eq!(sample(15 << 30), None);
+        assert_eq!(sample((15 << 30) - 1), Some(2));
+        assert!(is_internal_data(
+            &json!({"MountPoint":DATA_VOLUME, "Internal":true})
+        ));
+        assert!(!is_internal_data(
+            &json!({"MountPoint":DATA_VOLUME, "Internal":false})
+        ));
+        assert!(!is_internal_data(&json!({"MountPoint":DATA_VOLUME})));
+        assert!(!is_internal_data(
+            &json!({"MountPoint":"/", "Internal":true})
+        ));
+    }
+
+    #[test]
     fn a_926_gib_volume_with_14_gib_free_is_under_pressure() {
         let gib = 1 << 30;
         assert!(under_pressure(14 * gib, 926 * gib));
@@ -1087,7 +1220,7 @@ mod tests {
         assert!(log.relock().iter().any(|row| row["message"] == "removed"
             && row["details"]
                 == json!({"step":"worker-builds","worker":"worker","folder":"native/target","sizeBytes":7})));
-        const START: u64 = 12 * 3_600_000;
+        const START: u64 = 48 * 3_600_000;
         let hooks = DesktopHooks {
             sessions: |_| Box::pin(async { None }),
             paired: |_, _| {},
@@ -1103,9 +1236,15 @@ mod tests {
                     Ok(landed)
                 })
             },
-            artifacts: |_, cutoff| {
+            artifacts: |_, cutoff, device| {
                 Box::pin(async move {
                     let mut outputs = Sweep::default();
+                    if let Some(device) = device {
+                        assert_eq!(device, 7);
+                        assert_eq!(START - cutoff, 24 * 3_600_000);
+                        outputs.add(123, 1);
+                        return Ok(outputs);
+                    }
                     outputs.keep("recent_activity");
                     outputs.add(START - cutoff, 1);
                     Ok(outputs)
@@ -1119,7 +1258,7 @@ mod tests {
         ] {
             let mut tally = Tally::default();
             service
-                .workspace_steps(&hooks, START, trigger, &mut tally)
+                .workspace_steps(&hooks, START, trigger, None, &mut tally)
                 .await
                 .unwrap();
             let mut baseline = FreeSpace::default();
@@ -1144,6 +1283,15 @@ mod tests {
                 json!({"unmerged":2,"session_or_item":1,"recent_activity":1})
             );
         }
+        let mut low = Tally::default();
+        service
+            .workspace_steps(&hooks, START, "pressure", Some(7), &mut low)
+            .await
+            .unwrap();
+        assert_eq!(low.actions.len(), 2);
+        assert_eq!(low.actions[1]["kind"], "artifacts");
+        assert_eq!(low.actions[1]["bytes"], 1_800_123);
+        assert_eq!(low.actions[1]["count"], 2);
         assert!(
             log.relock()
                 .iter()

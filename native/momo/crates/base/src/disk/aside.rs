@@ -23,8 +23,21 @@ use crate::server::{Fault, Scope};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Proof {
     Basic,
+    Cache,
     Stamp,
     Cargo,
+    IdleCargo,
+}
+
+#[cfg(unix)]
+impl Proof {
+    fn requires_cargo(self) -> bool {
+        matches!(self, Self::Cargo | Self::IdleCargo)
+    }
+
+    fn permits_links(self, entry: &str) -> bool {
+        self == Self::Basic && !super::regenerable::node_cache_entry(entry)
+    }
 }
 
 /// A folder of the checkout that the project makes again, as it was judged.
@@ -70,7 +83,8 @@ pub(super) fn in_use(folder: (&Path, &str), locked: bool, scope: &Scope) -> bool
 pub(super) fn build_entries(root: &Path, ignored: Vec<String>) -> Vec<String> {
     #[cfg(unix)]
     if let Some(index) = ignored.iter().position(|name| name == ".cache/")
-        && let Some(children) = at::cache_children(root)
+        && let Some(children) =
+            at::cache_children(root, ".cache", super::regenerable::momo_cache_entry)
     {
         let mut expanded = ignored;
         expanded.splice(index..=index, children);
@@ -78,6 +92,30 @@ pub(super) fn build_entries(root: &Path, ignored: Vec<String>) -> Vec<String> {
     }
     #[cfg(not(unix))]
     let _ = root;
+    ignored
+}
+
+/// In a cache-only pass, expose the direct cache even when Git collapses
+/// all of node_modules. Other children still count towards activity.
+pub(super) fn cache_entries(root: &Path, ignored: Vec<String>) -> Vec<String> {
+    let ignored = build_entries(root, ignored);
+    #[cfg(unix)]
+    {
+        let mut expanded = Vec::new();
+        for entry in ignored {
+            if let Some(parent) = entry.strip_suffix('/')
+                && Path::new(parent).ends_with("node_modules")
+                && let Some(children) =
+                    at::cache_children(root, parent, super::regenerable::node_cache_entry)
+            {
+                expanded.extend(children);
+            } else {
+                expanded.push(entry);
+            }
+        }
+        expanded
+    }
+    #[cfg(not(unix))]
     ignored
 }
 
@@ -340,29 +378,27 @@ impl SetAside {
         let Some(aside) = settled else {
             return Ok(None);
         };
-        // An external git add -f can change the index between judgement and the move. The old names
-        // are now out of reach, so recheck the whole group before committing the deletion.
-        if !aside.moved.is_empty() {
-            let tree = aside.worktree.to_str().expect("UTF-8 worktree");
-            let names: Vec<_> = aside
-                .moved
-                .iter()
-                .map(|m| m.candidate.entry.as_str())
-                .collect();
-            if super::facts::ignored_only(git, tree, &names).await?.len() != names.len()
-                || super::facts::in_progress(git, tree).await?.is_some()
-            {
-                return Ok(None);
-            }
-        }
-        aside.still_idle().await
+        aside.still_idle(git).await
     }
 
     /// A merge proof can involve several more Git reads and a session
     /// inventory. A reader that arrived during them must still win.
-    pub async fn still_idle(self) -> Result<Option<Self>, Fault> {
+    pub async fn still_idle(self, git: &crate::git::run::Git) -> Result<Option<Self>, Fault> {
         if self.moved.is_empty() {
             return Ok(Some(self));
+        }
+        // An external git add -f can change the index during a merge
+        // proof too. Check the original names at the last inspection.
+        let tree = self.worktree.to_str().expect("UTF-8 worktree");
+        let names: Vec<_> = self
+            .moved
+            .iter()
+            .map(|m| m.candidate.entry.as_str())
+            .collect();
+        if super::facts::ignored_only(git, tree, &names).await?.len() != names.len()
+            || super::facts::in_progress(git, tree).await?.is_some()
+        {
+            return Ok(None);
         }
         blocking(move || {
             let mut folders = vec![self.worktree.clone()];
@@ -409,7 +445,13 @@ impl SetAside {
                     if Path::new(&moved.candidate.entry).ends_with("node_modules") {
                         dependencies.push(moved.candidate.entry.clone());
                     }
-                    folders.push((name, id, moved.candidate.entry));
+                    folders.push(Deletion {
+                        name,
+                        id,
+                        #[cfg(unix)]
+                        links: moved.candidate.proof.permits_links(&moved.candidate.entry),
+                        entry: moved.candidate.entry,
+                    });
                 }
                 Err(error) => {
                     super::report_build_hold(
@@ -437,8 +479,16 @@ pub struct Confirmed {
     beside: PathBuf,
     worktree: PathBuf,
     /// Its name now, its identity and what it was in the checkout.
-    folders: Vec<(String, at::Id, String)>,
+    folders: Vec<Deletion>,
     dependencies: Vec<String>,
+}
+
+struct Deletion {
+    name: String,
+    id: at::Id,
+    entry: String,
+    #[cfg(unix)]
+    links: bool,
 }
 
 impl Confirmed {
@@ -489,17 +539,21 @@ impl Confirmed {
                     .kept
                     .insert("protected_cache".into(), self.expected - self.folders.len());
             }
-            for (name, id, entry) in &self.folders {
+            for folder in &self.folders {
                 live(&scope)?;
-                let path = self.beside.join(name);
+                let path = self.beside.join(&folder.name);
                 let bytes = super::sizes::measure(&path, None, 0.0, &scope).and_then(|usage| {
-                    at::remove((&self.beside, name), *id, &scope)
-                        .map_err(|error| super::tree::fault(&error, "rm", &path))?;
+                    let at = (self.beside.as_path(), folder.name.as_str());
+                    #[cfg(unix)]
+                    let result = at::remove_build(at, folder.id, &scope, folder.links);
+                    #[cfg(windows)]
+                    let result = at::remove(at, folder.id, &scope);
+                    result.map_err(|error| super::tree::fault(&error, "rm", &path))?;
                     Ok(usage.bytes)
                 });
                 match bytes {
                     Ok(bytes) => {
-                        super::report_build_removed(&self.worktree, entry, bytes);
+                        super::report_build_removed(&self.worktree, &folder.entry, bytes);
                         freed.add(bytes, 1);
                     }
                     Err(error) => {
@@ -721,7 +775,7 @@ pub(super) mod at {
     use std::io::{self, Read};
     use std::os::fd::OwnedFd;
     use std::os::unix::ffi::OsStrExt;
-    use std::path::{Component, Path, PathBuf};
+    use std::path::{Component, Path};
     use std::time::{Duration, SystemTime};
 
     use rustix::fs::{
@@ -779,18 +833,33 @@ pub(super) mod at {
     /// The folder that holds `relative` below `root`, and the last name.
     fn holder<'a>((root, relative): (&Path, &'a str)) -> io::Result<(OwnedFd, &'a str)> {
         let (parents, name) = relative.rsplit_once('/').unwrap_or(("", relative));
-        if matches!(name, "" | "." | "..") {
+        if relative.starts_with('/') || matches!(name, "" | "." | "..") {
             return Err(other("not a name in the checkout"));
         }
-        let mut path = PathBuf::from(root);
-        path.push(parents);
-        Ok((folder(&path)?, name))
+        let mut dir = folder(root)?;
+        for part in Path::new(parents).components() {
+            let Component::Normal(child) = part else {
+                return Err(other("not a name in the checkout"));
+            };
+            dir = child_dir(&dir, child)?;
+        }
+        Ok((dir, name))
+    }
+
+    fn child_dir(parent: &OwnedFd, name: &OsStr) -> io::Result<OwnedFd> {
+        let dir = openat(parent, name, FOLDER, Mode::empty())?;
+        if fstat(&dir)?.st_dev != fstat(parent)?.st_dev {
+            return Err(other("nested mount"));
+        }
+        Ok(dir)
     }
 
     /// The folder `name` of `dir`: a link or a file is an error.
     fn id_in(dir: &OwnedFd, name: &str) -> io::Result<Id> {
         let stat = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
-        if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
+        if FileType::from_raw_mode(stat.st_mode) != FileType::Directory
+            || stat.st_dev != fstat(dir)?.st_dev
+        {
             return Err(other("no longer a folder"));
         }
         Ok(Id::of(&stat))
@@ -862,10 +931,15 @@ pub(super) mod at {
         Ok(found)
     }
 
-    /// Traditional porcelain collapses a root /.cache/ ignore into a
-    /// single entry. Keep every sibling visible to whole-checkout checks.
-    pub(in crate::disk) fn cache_children(root: &Path) -> Option<Vec<String>> {
-        let dir = folder(&root.join(".cache")).ok()?;
+    /// Traditional porcelain can collapse an ignored cache's parent into
+    /// one entry. Keep every sibling visible when expanding the parent.
+    pub(in crate::disk) fn cache_children(
+        root: &Path,
+        parent: &str,
+        recognized: fn(&str) -> bool,
+    ) -> Option<Vec<String>> {
+        let (dir, name) = holder((root, parent)).ok()?;
+        let dir = child_dir(&dir, OsStr::new(name)).ok()?;
         let mut children = Vec::new();
         let mut known = false;
         for item in entries(&dir).ok()? {
@@ -873,9 +947,9 @@ pub(super) mod at {
             if name.contains('\\') || name.chars().any(char::is_control) {
                 return None;
             }
-            let mut path = format!(".cache/{name}");
+            let mut path = format!("{parent}/{name}");
             if item.kind == FileType::Directory {
-                known |= super::super::regenerable::momo_cache_entry(&path);
+                known |= recognized(&path);
                 path.push('/');
             }
             children.push(path);
@@ -1057,8 +1131,8 @@ pub(super) mod at {
 
     /// Why the folder has to stay whole, or none: something in it is a person's by its name (`personal`), a file or
     /// folder of it cannot be read, a link leads out of the checkout or nowhere, or there is a socket or device. A key
-    /// counts too, unless a package came with it (`installed`: when the packages did). A link that stays in the
-    /// checkout holds nothing: package managers and builds are made of them, and deleting one follows none. `place`
+    /// counts too, unless a package came with it (`installed`: when the packages did). Only a basic inspection can
+    /// accept links that stay inside the checkout, e.g. package-manager shims. `place`
     /// none: a previously confirmed deletion. A recent write or an incomplete activity check returns an error so
     /// the caller keeps every folder of the checkout, including those already moved.
     pub fn keeps(
@@ -1068,8 +1142,8 @@ pub(super) mod at {
         locks: Option<&mut Vec<Held>>,
         scope: &Scope,
     ) -> io::Result<Option<String>> {
-        let (dir, name) = holder(at)?;
-        let dir = openat(&dir, name, FOLDER, Mode::empty())?;
+        let (parent, name) = holder(at)?;
+        let dir = child_dir(&parent, OsStr::new(name))?;
         if let Some(place) = place
             && super::super::regenerable::momo_cache_entry(place.entry)
             && !generated::verified(&dir, place.entry, scope)?
@@ -1078,13 +1152,21 @@ pub(super) mod at {
         }
         let cargo =
             place.is_some_and(|p| Path::new(p.entry).ends_with("target") && cargo_build(&dir, p));
-        if place.is_some_and(|p| p.proof == super::Proof::Cargo) && !cargo {
+        if place.is_some_and(|p| p.proof.requires_cargo()) && !cargo {
             return Ok(Some("unverified Cargo build".to_owned()));
         }
         let stamped = place.is_some_and(|p| p.proof == super::Proof::Stamp);
         let stamp = stamped.then(|| Stamp::read(&dir)).flatten();
+        let node_cache =
+            place.is_some_and(|p| super::super::regenerable::node_cache_entry(p.entry));
         let mut look = Look {
             cargo,
+            cargo_output: false,
+            node_cache,
+            tagged_node_cache: node_cache
+                && contents(&dir, "CACHEDIR.TAG").is_some_and(|tag| {
+                    tag.starts_with(super::super::regenerable::CACHEDIR_SIGNATURE)
+                }),
             // Under pressure a cache may otherwise be only 30 minutes old.
             // A compiler's incremental state still gets its normal grace.
             incremental_cutoff: place.filter(|place| !place.merged).and_then(|place| {
@@ -1100,6 +1182,11 @@ pub(super) mod at {
             stamp,
         };
         look.idle(&fstat(&dir)?)?;
+        // Expanding node_modules for the activity check omitted the
+        // parent itself. Our own move updates it, so check it only here.
+        if node_cache && place.is_some_and(|p| p.moved.is_empty()) {
+            look.idle(&fstat(&parent)?)?;
+        }
         if place.is_some()
             && let Some(receipt) = installed
             && !super::super::saved::installed_untouched(&at.0.join(at.1), receipt, generated)
@@ -1107,6 +1194,11 @@ pub(super) mod at {
             look.kept = Some("changed after its install".to_owned());
         }
         look.inside(&dir, Path::new(""), None)?;
+        // In another project's linked checkout a tag and manifest alone
+        // do not identify a Cargo run. Require its output on both walks.
+        if place.is_some_and(|p| p.proof == super::Proof::IdleCargo) && !look.cargo_output {
+            return Ok(Some("no Cargo output".to_owned()));
+        }
         if look.stamp.is_some_and(|stamp| !stamp.out.is_empty()) {
             return Ok(Some("incomplete build output".to_owned()));
         }
@@ -1115,6 +1207,9 @@ pub(super) mod at {
 
     struct Look<'a> {
         cargo: bool,
+        cargo_output: bool,
+        node_cache: bool,
+        tagged_node_cache: bool,
         incremental_cutoff: Option<Duration>,
         place: Option<&'a super::Place<'a>>,
         installed: Option<SystemTime>,
@@ -1147,6 +1242,33 @@ pub(super) mod at {
     }
 
     impl Look<'_> {
+        // Momo writes node_modules/.cache/tsc/check.tsbuildinfo. A
+        // matching extension alone never proves an incremental build.
+        fn node_output(&self, dir: &OwnedFd, at: &Path, name: &str) -> bool {
+            if self.tagged_node_cache
+                && (at == Path::new("CACHEDIR.TAG")
+                    || matches!(
+                        at.extension().and_then(OsStr::to_str),
+                        Some("bin" | "cache" | "pack")
+                    ))
+            {
+                return true;
+            }
+            at.extension().is_some_and(|e| e == "tsbuildinfo")
+                && contents(dir, name)
+                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                    .is_some_and(|record| {
+                        record["version"].is_string()
+                            && record["fileNames"].as_array().is_some_and(|files| {
+                                !files.is_empty()
+                                    && files.iter().all(serde_json::Value::is_string)
+                                    && record["fileInfos"]
+                                        .as_array()
+                                        .is_some_and(|info| info.len() == files.len())
+                            })
+                    })
+        }
+
         fn idle(&self, stat: &Stat) -> io::Result<()> {
             if let Some(place) = self.place
                 && written(stat)
@@ -1182,7 +1304,7 @@ pub(super) mod at {
             {
                 return true;
             }
-            if place.proof == super::Proof::Cargo {
+            if place.proof.requires_cargo() {
                 return super::cargo_input(path, name);
             }
             !(cache == "target" && super::script_output(path)) && super::source_file(path, name)
@@ -1220,7 +1342,10 @@ pub(super) mod at {
                     self.kept = Some("recent incremental compilation".to_owned());
                 }
                 if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
-                    let inner = openat(dir, entry.os(), FOLDER, Mode::empty())?;
+                    let inner = child_dir(dir, entry.os())?;
+                    if Id::of(&fstat(&inner)?) != Id::of(&stat) {
+                        return Err(other("nested folder changed"));
+                    }
                     // The same run covers all descendants, including a nested out/.
                     let generated = if script.is_none() && self.cargo && entry.os() == "out" {
                         script_run(dir, path)
@@ -1249,9 +1374,15 @@ pub(super) mod at {
                 }
                 match FileType::from_raw_mode(stat.st_mode) {
                     FileType::RegularFile => {
+                        self.cargo_output |= self.cargo
+                            && (profile_lock(&name) || at == Path::new(".rustc_info.json"));
                         let generated = name.ends_with(".rs")
                             && script.is_some_and(|end| written(&stat).is_some_and(|at| at <= end));
-                        if !generated && self.unexpected_input(&at, &name) {
+                        if self.node_cache
+                            && (entry.os().to_str().is_none() || !self.node_output(dir, &at, &name))
+                        {
+                            self.kept = holds("an unverified cache file");
+                        } else if !generated && self.unexpected_input(&at, &name) {
                             self.kept = holds("an unverified source or local file");
                         } else if accessat(dir, entry.os(), Access::READ_OK, AtFlags::empty())
                             .is_err()
@@ -1266,11 +1397,12 @@ pub(super) mod at {
                         }
                     }
                     FileType::Directory => {}
-                    FileType::Symlink if self.stamp.is_some() => {
-                        self.kept = holds("an unstamped link")
-                    }
                     FileType::Symlink => {
-                        let Some(place) = self.place else { continue };
+                        let Some(place) = self.place.filter(|p| p.proof.permits_links(p.entry))
+                        else {
+                            self.kept = holds("a link in a build cache");
+                            continue;
+                        };
                         let to = readlinkat(dir, entry.os(), Vec::new())?;
                         let to = Path::new(OsStr::from_bytes(to.to_bytes()));
                         if !place.leads_inside(&Path::new(place.entry).join(&at), to) {
@@ -1319,17 +1451,29 @@ pub(super) mod at {
 
     /// Deletes the folder `id` and what is in it, following no link.
     pub fn remove(at: (&Path, &str), id: Id, scope: &Scope) -> io::Result<()> {
-        let (holder, name) = holder(at)?;
-        let dir = match openat(&holder, name, FOLDER, Mode::empty()) {
+        remove_build(at, id, scope, false)
+    }
+
+    pub(super) fn remove_build(
+        at: (&Path, &str),
+        id: Id,
+        scope: &Scope,
+        links: bool,
+    ) -> io::Result<()> {
+        let (parent, name) = holder(at)?;
+        let dir = match child_dir(&parent, OsStr::new(name)) {
             // Another pass finished it.
-            Err(rustix::io::Errno::NOENT) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             dir => dir?,
         };
         if Id::of(&fstat(&dir)?) != id {
             return Err(other("replaced since it was moved out"));
         }
-        empty(&dir, scope)?;
-        gone(unlinkat(&holder, name, AtFlags::REMOVEDIR))
+        empty(&dir, scope, links)?;
+        if id_in(&parent, name)? != id {
+            return Err(other("replaced during deletion"));
+        }
+        gone(unlinkat(&parent, name, AtFlags::REMOVEDIR))
     }
 
     fn gone(done: rustix::io::Result<()>) -> io::Result<()> {
@@ -1339,16 +1483,27 @@ pub(super) mod at {
         }
     }
 
-    fn empty(dir: &OwnedFd, scope: &Scope) -> io::Result<()> {
+    fn empty(dir: &OwnedFd, scope: &Scope, links: bool) -> io::Result<()> {
         if scope.cancelled() {
             return Err(other("cancelled"));
         }
         for entry in entries(dir)? {
+            let stat = statat(dir, entry.os(), AtFlags::SYMLINK_NOFOLLOW)?;
+            let kind = FileType::from_raw_mode(stat.st_mode);
+            let allowed = matches!(kind, FileType::RegularFile | FileType::Directory)
+                || links && kind == FileType::Symlink;
+            if kind != entry.kind || !allowed {
+                return Err(other("unexpected entry during deletion"));
+            }
             let mut flags = AtFlags::empty();
-            if entry.kind == FileType::Directory {
-                match openat(dir, entry.os(), FOLDER, Mode::empty()) {
-                    Err(rustix::io::Errno::NOENT) => continue,
-                    inner => empty(&inner?, scope)?,
+            if kind == FileType::Directory {
+                let inner = child_dir(dir, entry.os())?;
+                if Id::of(&fstat(&inner)?) != Id::of(&stat) {
+                    return Err(other("replaced before descent"));
+                }
+                empty(&inner, scope, links)?;
+                if Id::of(&statat(dir, entry.os(), AtFlags::SYMLINK_NOFOLLOW)?) != Id::of(&stat) {
+                    return Err(other("replaced during deletion"));
                 }
                 flags = AtFlags::REMOVEDIR;
             }
@@ -1370,3 +1525,100 @@ mod windows;
 #[cfg(test)]
 #[path = "aside/windows_tests.rs"]
 mod windows_tests;
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn cache_only_splits_node_modules_without_following_links_or_hiding_siblings() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let modules = root.join("web/node_modules");
+        fs::create_dir_all(modules.join(".cache")).unwrap();
+        fs::create_dir(modules.join("pkg")).unwrap();
+        fs::write(modules.join("notes"), "mine").unwrap();
+        let ignored = vec!["web/node_modules/".to_owned()];
+        assert_eq!(build_entries(&root, ignored.clone()), ignored);
+        assert_eq!(
+            cache_entries(&root, ignored.clone()),
+            [
+                "web/node_modules/.cache/",
+                "web/node_modules/notes",
+                "web/node_modules/pkg/"
+            ]
+        );
+        fs::rename(&modules, root.join("real")).unwrap();
+        symlink("../real", &modules).unwrap();
+        assert_eq!(cache_entries(&root, ignored.clone()), ignored);
+    }
+
+    #[test]
+    fn cache_only_keeps_unknown_files_and_links_even_inside_the_checkout() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let check = |entry, proof| {
+            let place = Place {
+                worktree: &root,
+                entry,
+                cutoff: u64::MAX,
+                proof,
+                merged: true,
+                moved: &[],
+            };
+            at::keeps((&root, entry), Some(&place), None, None, &Scope::detached()).unwrap()
+        };
+        let node = "web/node_modules/.cache";
+        let cache = root.join(node);
+        fs::create_dir_all(cache.join("tsc")).unwrap();
+        fs::write(
+            cache.join("tsc/check.tsbuildinfo"),
+            r#"{"version":"6.0","fileNames":["a.ts"],"fileInfos":["a"]}"#,
+        )
+        .unwrap();
+        assert_eq!(check(node, Proof::Basic), None);
+        fs::write(cache.join("notes.txt"), "mine").unwrap();
+        assert!(check(node, Proof::Basic).is_some());
+        fs::remove_file(cache.join("notes.txt")).unwrap();
+        fs::write(cache.join("malformed.tsbuildinfo"), "mine").unwrap();
+        assert!(check(node, Proof::Basic).is_some());
+        fs::remove_file(cache.join("malformed.tsbuildinfo")).unwrap();
+        symlink("tsc", cache.join("link")).unwrap();
+        assert!(check(node, Proof::Basic).is_some());
+    }
+
+    #[test]
+    fn cache_only_keeps_a_cargo_build_with_an_internal_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("target/debug")).unwrap();
+        fs::write(root.join("Cargo.toml"), "[workspace]").unwrap();
+        fs::write(root.join("target/CACHEDIR.TAG"), CARGO_TAG).unwrap();
+        let place = Place {
+            worktree: &root,
+            entry: "target",
+            cutoff: u64::MAX,
+            proof: Proof::Cargo,
+            merged: true,
+            moved: &[],
+        };
+        let keeps = || {
+            at::keeps(
+                (&root, "target"),
+                Some(&place),
+                None,
+                None,
+                &Scope::detached(),
+            )
+            .unwrap()
+        };
+        assert_eq!(keeps(), None);
+        symlink("debug", root.join("target/alias")).unwrap();
+        assert!(keeps().is_some());
+        let at = (root.as_path(), "target");
+        assert!(at::remove(at, at::id(at).unwrap(), &Scope::detached()).is_err());
+        assert!(root.join("target/alias").is_symlink());
+    }
+}

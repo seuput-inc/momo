@@ -734,6 +734,16 @@ pub(super) async fn remove(
             true
         }
     };
+    #[cfg(unix)]
+    let links = match protect {
+        Protect::All => None,
+        Protect::Worker { cutoff } | Protect::Automatic { cutoff } => {
+            let Some(links) = orphan::tracked_links(git, &now, cutoff).await? else {
+                return Err(keep("Unverified checkout links"));
+            };
+            Some(links)
+        }
+    };
     let outputs = if let Protect::Worker { cutoff } | Protect::Automatic { cutoff } = protect {
         let Some(outputs) =
             super::facts::judge_worker(git, &now.primary, &now.path, cutoff).await?
@@ -778,6 +788,12 @@ pub(super) async fn remove(
         let Some(ignored) = super::local_files::ignored_entries(git, &now.path).await? else {
             return Err(keep("Unable to verify ignored files"));
         };
+        #[cfg(unix)]
+        if let Some(links) = links
+            && !links.unchanged().await?
+        {
+            return Err(keep("Checkout links changed during inspection"));
+        }
         if !outputs.matches(ignored) || !super::facts::worker_idle(&now.path, git.scope()).await? {
             return Err(keep("Files or processes changed"));
         }
@@ -1449,6 +1465,42 @@ pub mod tests {
             .lock()
             .unwrap()
             .push((path.to_owned(), Box::new(write)));
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn clean_worker_refuses_an_external_tracked_link_even_after_merge() {
+        use std::os::unix::fs::symlink;
+        for (to, safe) in [("a.txt", true), ("../repo/a.txt", false), ("alias", false)] {
+            let temp = tempfile::tempdir().unwrap();
+            let branch = "momo/agent/link";
+            let (repo, tree) = repo_with(temp.path(), "worker", branch);
+            symlink(to, tree.join("alias")).unwrap();
+            run(&tree, &["add", "alias"]);
+            run(&tree, &["commit", "-qm", "tracked link"]);
+            run(&repo, &["merge", "-q", "--ff-only", branch]);
+            #[cfg(target_os = "macos")]
+            let _listing = {
+                use crate::disk::open_files::{Files, show};
+                show(&tree, &[Files::Unused])
+            };
+            let git = git();
+            let expect = identity(&git, &s(&tree)).await.unwrap();
+            let request = request(expect, false);
+            let remove_worker = async || {
+                remove(
+                    &git,
+                    &request,
+                    Protect::Worker { cutoff: u64::MAX },
+                    &|| true,
+                )
+                .await
+            };
+            let result = remove_worker().await;
+            assert_eq!(result.is_ok(), safe, "{to}: {result:?}");
+            assert_eq!(tree.join("alias").is_symlink(), !safe);
+            assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "a\n");
+        }
     }
 
     #[tokio::test]

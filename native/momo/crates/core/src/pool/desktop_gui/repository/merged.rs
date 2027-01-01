@@ -232,18 +232,15 @@ impl Pending {
         if due.is_empty() {
             return Ok(());
         }
-        let mut users = BuildSweep::read(ctx).await?;
+        let control = crate::agentctl::service::instance(desktop_control::PORT)?;
         let mut total = Sweep::default();
         for worker in due {
             crate::disk::tree::live(scope)?;
             if !ctx.out.open() || ctx.with(|pool| pool.quitting) {
                 break;
             }
-            if !users.current() {
-                users = BuildSweep::read(ctx).await?;
-            }
             let previous = self.readers.remove(&worker);
-            match worker.run(&users, git, scope).await {
+            match worker.run(ctx, &control, git, scope).await {
                 Ok(Next::Reader) => {
                     self.readers.insert(
                         worker,
@@ -276,7 +273,16 @@ enum Next {
 }
 
 impl Worker {
-    async fn run(&self, users: &BuildSweep<'_>, git: &Git, scope: &Scope) -> R<Next> {
+    async fn run(
+        &self,
+        ctx: &Ctx,
+        control: &crate::agentctl::service::AgentControl,
+        git: &Git,
+        scope: &Scope,
+    ) -> R<Next> {
+        // This exception exists only on the verified integrated-tip path.
+        // Capture the exact identity for every subsequent assignment recheck.
+        let users = BuildSweep::merged(ctx, control.clone(), &self.path, &self.branch).await?;
         if users.working.uses_branch(&self.branch) || users.protected(&self.path) {
             crate::disk::report_build_hold(Path::new(&self.path), "open_item");
             return Ok(Next::Retry);
@@ -802,6 +808,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_working_merge_item_releases_its_own_verified_build_only_after_landing() {
+        use super::{Git, Pending, Scope, default_git_runner, worktree};
+        use crate::agentctl::journal::{
+            bots::{BotRecord, BotWorker, WorkerOrigin},
+            items::{ItemRecord, ItemStage},
+        };
+        if !isolated("a_working_merge_item_releases_its_own_verified_build_only_after_landing") {
+            return;
+        }
+        let (wt, outputs) = built_worker();
+        let (_profile, ctx) = test_desktop_without_omp();
+        let control = build_control(&ctx);
+        control.0.bots().add(BotRecord {
+            id: "bot".into(),
+            name: "Worker".into(),
+            workers: vec![BotWorker {
+                session: "worker".into(),
+                origin: Some(WorkerOrigin::Opened),
+                cwd: wt.path.clone(),
+                branch: Some(wt.branch.clone()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        control
+            .0
+            .items()
+            .add(ItemRecord {
+                id: "item".into(),
+                bot: "bot".into(),
+                session: "home".into(),
+                status: "working".into(),
+                stage: Some(ItemStage::Merge),
+                work: Some(
+                    serde_json::from_value(json!({
+                        "generation":1,"requestedBy":"home","acceptedTab":"tab",
+                        "session":"worker","effectKey":"effect-tab"
+                    }))
+                    .unwrap(),
+                ),
+                ..Default::default()
+            })
+            .unwrap();
+        let scope = Scope::detached();
+        let runner = worktree::local_runner(default_git_runner().await.unwrap());
+        let git = Git::new(runner.clone(), scope.clone());
+        let mut pass = Pending::default();
+        let _files = momo_base::disk::open_files::show(
+            Path::new(&wt.path),
+            &[momo_base::disk::open_files::Files::Unused],
+        );
+        desktop_control::LISTED
+            .scope(Box::new(|| json!([])), async {
+                pass.discover(&ctx, &git, &runner, &scope).await.unwrap();
+                pass.run(&ctx, &git, &scope).await.unwrap();
+                assert!(outputs[0].exists());
+                sh(
+                    Path::new(&wt.base_cwd),
+                    &["merge", "--no-edit", "-Xtheirs", &wt.branch],
+                );
+                pass.discover(&ctx, &git, &runner, &scope).await.unwrap();
+                control
+                    .0
+                    .items()
+                    .change("item", |item| item.stage = Some(ItemStage::Review))
+                    .unwrap();
+                pass.run(&ctx, &git, &scope).await.unwrap();
+                assert!(outputs[0].exists());
+                control
+                    .0
+                    .items()
+                    .change("item", |item| item.stage = Some(ItemStage::Merge))
+                    .unwrap();
+                pass.run(&ctx, &git, &scope).await.unwrap();
+            })
+            .await;
+        assert!(!outputs[0].exists());
+        assert!(outputs[1].join("vite/package.json").exists());
+        assert!(Path::new(&wt.path).join("README.md").is_file());
+        assert_eq!(
+            sh(Path::new(&wt.path), &["branch", "--show-current"]),
+            wt.branch
+        );
+    }
+
+    #[tokio::test]
     async fn merged_builds_go_beside_the_idle_native_tab_kept_after_user_input() {
         if !isolated("merged_builds_go_beside_the_idle_native_tab_kept_after_user_input") {
             return;
@@ -876,10 +968,17 @@ mod tests {
         };
         let cache = outputs[0].join("debug/incremental/unit/query-cache.bin");
         fs::write(&cache, vec![1u8; 1024 * 1024]).unwrap();
+        let node_cache = outputs[1].join(".cache");
+        fs::create_dir_all(node_cache.join("tsc")).unwrap();
+        fs::write(
+            node_cache.join("tsc/check.tsbuildinfo"),
+            r#"{"version":"6.0","fileNames":["a.ts"],"fileInfos":["a"]}"#,
+        )
+        .unwrap();
         let files = [
             cache.clone(),
             outputs[0].join("CACHEDIR.TAG"),
-            outputs[1].join("vite/package.json"),
+            node_cache.join("tsc/check.tsbuildinfo"),
             outputs[2].join("index.html"),
             outputs[3].join("index.html"),
             outputs[4].join("cache/index"),
@@ -916,13 +1015,14 @@ mod tests {
         run(&mut pass, row.clone()).await;
         assert!(link.is_symlink() && cache.exists());
         assert!(
-            outputs[1..].iter().all(|p| !p.exists()),
+            outputs[2..].iter().all(|p| !p.exists()) && !node_cache.exists(),
             "idle owner retained verified builds"
         );
         fs::remove_file(link).unwrap();
         pass.discover(&ctx, &git, &runner, &scope).await.unwrap();
         run(&mut pass, row).await;
-        assert!(outputs.iter().all(|p| !p.exists()));
+        assert!(!outputs[0].exists());
+        assert!(outputs[1].join("vite/package.json").is_file());
         eprintln!("Verified build files: {before} -> {} bytes", bytes());
         assert_eq!(bytes(), 0);
         assert_eq!(fs::read_to_string(history).unwrap(), "user prompt");

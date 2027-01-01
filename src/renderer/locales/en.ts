@@ -7008,6 +7008,7 @@ export const en: Record<string, string> = {
 	"diskCare.action.bun-transpiler-cache": "Bun transpiler cache cleared: {count} ({size})",
 	"diskCare.action.npm-cache": "npm cache cleared: {count} ({size})",
 	"diskCare.action.check-inputs": "Unused check input cache cleared ({size})",
+	"diskCare.action.check-runs": "Removed {count} completed check records ({size})",
 	"diskCare.action.scratch": "Closed sessions' scratch files removed: {count} ({size})",
 	"diskCare.action.terminal-history": "Terminal history of deleted sessions removed: {count} ({size})",
 	"diskCare.action.temp-folders": "Temporary folders removed: {count} ({size})",

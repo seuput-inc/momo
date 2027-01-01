@@ -6992,6 +6992,7 @@ export const ko: Record<string, string> = {
 	"diskCare.action.bun-transpiler-cache": "Bun 트랜스파일 캐시 비움: {count}회 ({size})",
 	"diskCare.action.npm-cache": "npm 캐시 비움: {count}회 ({size})",
 	"diskCare.action.check-inputs": "쓰지 않는 검사 입력 캐시 정리 ({size})",
+	"diskCare.action.check-runs": "완료된 검사 기록 {count}건 삭제 ({size})",
 	"diskCare.action.scratch": "닫힌 세션의 임시 파일 삭제: {count}개 ({size})",
 	"diskCare.action.terminal-history": "삭제된 세션의 터미널 기록 삭제: {count}개 ({size})",
 	"diskCare.action.temp-folders": "임시 폴더 삭제: {count}개 ({size})",

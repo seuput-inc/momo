@@ -106,6 +106,15 @@ describe("DiskCareRow", () => {
 		expect(info).not.toContain(translate("diskCare.action.worktree-landed", { count: 0, size: "0 B" }));
 	});
 
+	it("reports expired check records separately from the input cache", async () => {
+		const state = diskState();
+		state.lastRun?.actions.push({ kind: "check-runs", count: 12, bytes: GB });
+		await mount(state);
+		expect(document.body.textContent).toContain(
+			translate("diskCare.action.check-runs", { count: 12, size: "1.0 GB" }),
+		);
+	});
+
 	it("shows the total and what the last run freed, with the breakdown in the info text", async () => {
 		await mount(diskState());
 		expect(status()).toContain("12.0 GB");

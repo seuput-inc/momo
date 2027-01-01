@@ -5,6 +5,67 @@
 use std::ffi::OsStr;
 use std::process::Command;
 
+#[cfg(target_os = "macos")]
+pub(crate) fn own_uid() -> u32 {
+    // SAFETY: getuid takes no arguments and cannot fail.
+    unsafe { libc::getuid() }
+}
+
+/// Check both a recorded runner or child and any surviving members of
+/// its detached process group. A permission error is not proof of exit.
+#[cfg(target_os = "macos")]
+pub(crate) fn group_gone(pid: u32) -> bool {
+    let Ok(pid @ 2..) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    [pid, -pid].into_iter().all(|id| {
+        // SAFETY: signal 0 only tests existence.
+        (unsafe { libc::kill(id, 0) != 0 })
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    })
+}
+
+/// Remove a single inspected entry relative to a held directory. Never
+/// recurse, and never follow a link that replaced a file or a folder.
+#[cfg(target_os = "macos")]
+pub(crate) fn unlink_entry(
+    parent: &std::fs::File,
+    name: &str,
+    expected: &std::fs::Metadata,
+) -> bool {
+    use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+    let Ok(name) = std::ffi::CString::new(name) else {
+        return false;
+    };
+    let mut entry = std::mem::MaybeUninit::<libc::stat>::uninit();
+    let dir = parent.as_raw_fd();
+    // SAFETY: the parent and NUL-terminated name stay live and fstatat
+    // initializes the stat on success. Callers pass only single names.
+    if unsafe {
+        libc::fstatat(
+            dir,
+            name.as_ptr(),
+            entry.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return false;
+    }
+    // SAFETY: fstatat succeeded above.
+    let entry = unsafe { entry.assume_init() };
+    if entry.st_dev as u64 != expected.dev() || entry.st_ino != expected.ino() {
+        return false;
+    }
+    let flags = if expected.is_dir() {
+        libc::AT_REMOVEDIR
+    } else {
+        0
+    };
+    // SAFETY: the same parent and name are still live.
+    unsafe { libc::unlinkat(dir, name.as_ptr(), flags) == 0 }
+}
+
 /// Inherit an attached console (even with redirected stdio) so Ctrl-C still reaches the child.
 pub(crate) fn child_command(program: impl AsRef<OsStr>) -> Command {
     let command = Command::new(program);

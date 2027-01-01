@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::agentctl::journal::items::{
-    ItemRecord, lists_conversation, same_local_worker, worker_session_key,
+    ItemRecord, ItemStage, Items, lists_conversation, same_local_worker, worker_session_key,
 };
 use crate::relock::Relock;
 
@@ -197,6 +197,89 @@ enum Judged {
     Held,
 }
 
+/// The omitted binding must also match when disk care repeats its checks.
+/// Closing a tab releases its lane but leaves the current generation on the item.
+#[derive(Clone, PartialEq, Eq)]
+struct MergedWorker {
+    item: String,
+    generation: u64,
+    session: String,
+    tab: String,
+    reviews: HashMap<String, ClosedReview>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ClosedReview {
+    opener: String,
+    ids: Vec<String>,
+    at: u64,
+    stamp: FileStamp,
+}
+
+impl MergedWorker {
+    fn binding(
+        items: &Items,
+        receipts: &BuildUsers,
+        bot: String,
+        session: String,
+        mut reviews: HashMap<String, ClosedReview>,
+    ) -> Option<Self> {
+        let item = items.session_owner(None, &session)?;
+        let work = item.work.as_ref()?;
+        let tab = work.accepted_tab.as_ref()?;
+        if item.bot != bot
+            || items.get(&item.id).is_none()
+            || item.status != "working"
+            || item.stage != Some(ItemStage::Merge)
+            || item.wait.is_some()
+            || item.question.is_some()
+            || work.device.is_some()
+            || work.generation == 0
+            || work.revoked
+            || work.review
+            || work.session.as_ref() != Some(&session)
+            || tab.is_empty()
+            || session.is_empty()
+            || crate::agent::journal::is_pending_native_id(&session)
+            || items.other_worker_user(item, &[])
+            || receipts.damaged_receipts
+            || receipts.uses_session(&session)
+            || receipts.uses_session(tab)
+        {
+            return None;
+        }
+        // As in active_reviews, a cross review follows the current worker's
+        // link. A link from a previous generation cannot authorize this one.
+        let holder = item.links.iter().position(|link| {
+            link.kind == "session" && link.device.is_none() && work.names(&link.target)
+        });
+        reviews.retain(|name, proof| {
+            proof.opener == work.requested_by
+                && !work.names(name)
+                && holder.is_some_and(|index| {
+                    item.links
+                        .iter()
+                        .position(|link| {
+                            link.kind == "session" && link.device.is_none() && link.target == *name
+                        })
+                        .is_some_and(|review| review > index)
+                })
+                && !items.session_shared(None, name)
+                && proof
+                    .ids
+                    .iter()
+                    .all(|id| !items.revoked_worker(None, id, Some(name)))
+        });
+        Some(Self {
+            item: item.id.clone(),
+            generation: work.generation,
+            session,
+            tab: tab.clone(),
+            reviews,
+        })
+    }
+}
+
 /// The bindings disk care must still see unchanged before removing a checkout or its build output.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct BuildUsers {
@@ -205,17 +288,21 @@ pub struct BuildUsers {
     pub(in crate::agentctl::service) branches: HashSet<String>,
     pub(in crate::agentctl::service) local_only: Option<HashSet<(String, String)>>,
     pub damaged_receipts: bool,
+    merged: Option<MergedWorker>,
 }
 
 impl BuildUsers {
+    pub fn excepts_merged_worker(&self) -> bool {
+        self.merged.is_some()
+    }
+
     /// The pool may know a conversation by id, the saved catalog by journal ref.
     pub fn uses_session(&self, path: &str) -> bool {
-        self.sessions.contains(path)
-            || self.sessions.iter().any(|s| {
-                same_local_worker(s, path)
-                    || lists_conversation(path, s)
-                    || lists_conversation(s, path)
-            })
+        self.sessions.contains(path) || self.sessions.iter().any(|s| Self::same_session(s, path))
+    }
+
+    pub fn same_session(a: &str, b: &str) -> bool {
+        same_local_worker(a, b) || lists_conversation(a, b) || lists_conversation(b, a)
     }
 
     /// A local worker's branch can outlive its checkout and its catalog entry.
@@ -233,6 +320,13 @@ impl BuildUsers {
             if link.kind == "file" && Path::new(&link.target).is_absolute() {
                 self.worktrees.insert(link.target.clone());
             } else if link.kind == "session"
+                && !self.merged.as_ref().is_some_and(|worker| {
+                    worker.item == item.id
+                        && link.device.is_none()
+                        && (link.target == worker.session
+                            || link.target == worker.tab
+                            || worker.reviews.contains_key(&link.target))
+                })
                 && !item
                     .work
                     .as_ref()
@@ -240,6 +334,23 @@ impl BuildUsers {
             {
                 self.sessions.insert(link.target.clone());
             }
+        }
+    }
+
+    fn hold_builds<'a>(&mut self, items: impl Iterator<Item = &'a ItemRecord>) {
+        for item in
+            items.filter(|item| matches!(item.status.as_str(), "working" | "waiting" | "needs_you"))
+        {
+            if let Some(work) = item.work.as_ref().filter(|work| work.device.is_none())
+                && self
+                    .merged
+                    .as_ref()
+                    .is_none_or(|worker| worker.item != item.id)
+            {
+                let bound = work.accepted_tab.iter().chain(&work.session);
+                self.sessions.extend(bound.cloned());
+            }
+            self.link(item);
         }
     }
 
@@ -390,18 +501,134 @@ impl AgentControl {
     /// can be the only remaining reference to a checkout after a worker's tab and catalog row are gone.
     pub fn build_users(&self) -> Option<BuildUsers> {
         let mut users = self.receipt_users()?;
-        for item in self
-            .items()
-            .all_open()
-            .filter(|item| matches!(item.status.as_str(), "working" | "waiting" | "needs_you"))
-        {
-            if let Some(work) = item.work.as_ref().filter(|work| work.device.is_none()) {
-                let bound = work.accepted_tab.iter().chain(&work.session);
-                users.sessions.extend(bound.cloned());
-            }
-            users.link(item);
-        }
+        users.hold_builds(self.items().all_open());
         users.locate(self.bots().all());
+        Some(users)
+    }
+
+    /// A review borrows a checkout without acquiring its branch. Require a
+    /// matching local spawn, successful close and unchanged saved file. This
+    /// never clears a checkout or attests to who typed into that file.
+    fn closed_review(
+        &self,
+        state: &HostState,
+        receipts: &BuildUsers,
+        path: &str,
+        name: &str,
+        opener: String,
+    ) -> Option<ClosedReview> {
+        let fate = {
+            let fates = self.fates();
+            if fates.damaged {
+                return None;
+            }
+            fates.of(name, None)?
+        };
+        let child = &fate.session;
+        let journal =
+            super::super::sessions::native_history_ref(name, child.native_handle.as_ref());
+        let saved = journal.as_deref().unwrap_or(name);
+        if !state.enabled
+            || opener.is_empty()
+            || child.hidden
+            || child.cwd != path
+            || child.opened_by_device.as_deref() != Some("")
+            || child.opened_by_session.as_ref() != Some(&opener)
+            || fate.state != FateState::Closed
+            || fate.by != fate_by::WORKER_DONE
+            || !fate.at.is_finite()
+            || !scratch_idle(name, &child.ids, receipts, state)
+            || [name, saved].iter().any(|id| {
+                self.paired_worker_session(id) || self.host.holds(id, None) || deleted::asked(id)
+            })
+            || self.owed_saved(name, saved)
+        {
+            return None;
+        }
+        let stamp = self.stored_worker_stamp(saved)?;
+        let modified = stamp
+            .1
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_millis();
+        if stamp.0 == 0 || modified as f64 > fate.at {
+            return None;
+        }
+        Some(ClosedReview {
+            opener,
+            ids: fate.session.ids,
+            at: fate.at.to_bits(),
+            stamp,
+        })
+    }
+
+    /// Only for the build pass proving the tip integrated under the checkout lock.
+    /// A branch name, a session link or the merge stage alone proves no binding.
+    pub fn merged_build_users(&self, path: &str, branch: &str) -> Option<BuildUsers> {
+        let state = self.host.state();
+        let owner = {
+            let bots = self.bots();
+            let mut matching = bots.linked()?.flat_map(|bot| {
+                bot.workers.iter().filter_map(move |worker| {
+                    (worker.device.is_none()
+                        && worker.cwd == path
+                        && worker.branch.as_deref() == Some(branch))
+                    .then_some((bot, worker))
+                })
+            });
+            matching
+                .next()
+                .filter(|(bot, worker)| {
+                    matching.next().is_none()
+                        && bot.moving.is_none()
+                        && worker.origin == Some(WorkerOrigin::Opened)
+                        && super::bots::worker_tab(worker, &state.tabs).is_none_or(|tab| {
+                            !tab.session_moved
+                                && same_worker_session(tab, &worker.session)
+                                && tab.cwd == path
+                                && tab
+                                    .worktree
+                                    .as_ref()
+                                    .is_some_and(|tree| tree.path == path && tree.branch == branch)
+                        })
+                })
+                .map(|(bot, worker)| {
+                    let borrowed: Vec<_> = bot
+                        .workers
+                        .iter()
+                        .filter_map(|review| {
+                            if review.device.is_some()
+                                || review.cwd != path
+                                || review.branch.is_some()
+                                || review.origin != Some(WorkerOrigin::Opened)
+                            {
+                                return None;
+                            }
+                            Some((review.session.clone(), review.opened_by_session.clone()?))
+                        })
+                        .collect();
+                    (bot.id.clone(), worker.session.clone(), borrowed)
+                })
+        };
+        let mut users = self.receipt_users()?;
+        let owner = owner.map(|(bot, session, borrowed)| {
+            let reviews = borrowed
+                .into_iter()
+                .filter_map(|(name, opener)| {
+                    let proof = self.closed_review(&state, &users, path, &name, opener)?;
+                    Some((name, proof))
+                })
+                .collect();
+            (bot, session, reviews)
+        });
+        {
+            let items = self.items();
+            users.merged = owner.and_then(|(bot, session, reviews)| {
+                MergedWorker::binding(&items, &users, bot, session, reviews)
+            });
+            users.hold_builds(items.unfinished());
+        }
+        users.locate(self.bots().linked()?);
         Some(users)
     }
 
@@ -884,10 +1111,7 @@ impl AgentControl {
         let saved = match tab {
             Some(tab) if tab.user_touched => None,
             Some(tab) => Some(self.saved_ending(tab).await),
-            None => {
-                let messages = self.host.stored_messages(row).await.unwrap_or_default();
-                Some(self.worker_ending(Some(session), messages))
-            }
+            None => Some(self.stored_ending(row).await),
         };
         let input = saved
             .as_ref()
@@ -918,12 +1142,37 @@ impl AgentControl {
         items.join("; ")
     }
 
+    async fn stored_ending(&self, row: &StoredSession) -> SavedEnding {
+        let messages = self.host.stored_messages(row).await.unwrap_or_default();
+        self.worker_ending(Some(&row.path), messages)
+    }
+
+    /// Use the same local catalog path and whole transcript as work_facts.
+    /// A missing or changing transcript never clears a checkout for removal.
+    pub async fn stored_worker_input(&self, path: &str) -> WorkerInput {
+        let Some(stamp) = self.stored_worker_stamp(path) else {
+            return WorkerInput::Unknown;
+        };
+        let row = StoredSession {
+            id: path.into(),
+            path: path.into(),
+            ..Default::default()
+        };
+        let saved = self.stored_ending(&row).await;
+        if self.stored_worker_stamp(path) != Some(stamp) {
+            return WorkerInput::Unknown;
+        }
+        saved.input()
+    }
+
     /// What the saved session's transcript is now: any change of it is a turn somebody had there since, the person's
     /// too, though its tab is closed again by now. None: no file of this computer that can be read. Quick, never waits:
     /// the last check before checkout removal.
-    fn saved_now(&self, path: &str) -> Option<FileStamp> {
+    pub fn stored_worker_stamp(&self, path: &str) -> Option<FileStamp> {
         let file = crate::sessions::transcript_file(self.bots().profile(), path)?;
-        let meta = std::fs::metadata(file).ok().filter(|meta| meta.is_file())?;
+        let meta = std::fs::symlink_metadata(file)
+            .ok()
+            .filter(|meta| meta.is_file() && !crate::fs::disk::linked(meta))?;
         Some((meta.len(), meta.modified().ok()?))
     }
 
@@ -1086,7 +1335,7 @@ impl AgentControl {
         {
             Some(row) => (row, None),
             None => {
-                let read = self.saved_now(session);
+                let read = self.stored_worker_stamp(session);
                 let Some((row, messages)) =
                     crate::sessions::ipc::isolated_worker_row(session).await
                 else {
@@ -1121,7 +1370,7 @@ impl AgentControl {
         // Keep the original stamp across the account lookup and checkout checks.
         let read = history
             .as_ref()
-            .map_or_else(|| self.saved_now(&row.path), |(_, read)| *read);
+            .map_or_else(|| self.stored_worker_stamp(&row.path), |(_, read)| *read);
         if !crate::git::momo_made_below(&self.momo_home, &root).await {
             return Judged::Settled;
         }
@@ -1156,7 +1405,10 @@ impl AgentControl {
         // git was asked. An open that the removal refused leaves no tab for `held` to find, and neither does one that was
         // closed again: its transcript tells.
         let kept = || {
-            !finished() || wanted(session) || wanted(&row.path) || self.saved_now(&row.path) != read
+            !finished()
+                || wanted(session)
+                || wanted(&row.path)
+                || self.stored_worker_stamp(&row.path) != read
         };
         if kept() {
             return Judged::Held;
@@ -1260,7 +1512,7 @@ impl AgentControl {
                     && !held(&control.host.state().tabs, None, &session, None)
                     && !control.owed_saved(&session, &path)
                     && read.is_some()
-                    && control.saved_now(&path) == read
+                    && control.stored_worker_stamp(&path) == read
             });
         }
         removed

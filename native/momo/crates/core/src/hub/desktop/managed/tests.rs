@@ -52,6 +52,8 @@ pub(in crate::hub::desktop) fn control(profile: &Path, home: &Path, events: &Eve
     let state = serde_json::from_value(json!({"enabled":true})).unwrap();
     let port = crate::ports::Port::open(events, PORT, state).unwrap();
     let files = Files {
+        // The worker's native transcript is resolved relative to the registry's profile.
+        bots: Some(profile.join("bots.json")),
         items: Some(profile.join("items.json")),
         momo_home: Some(home.into()),
         ..Default::default()

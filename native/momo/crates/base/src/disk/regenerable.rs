@@ -4,6 +4,7 @@
 //!
 //! - `cachedir-tag`: the directory holds a `CACHEDIR.TAG` with the Cache Directory Tagging signature;
 //! - `lockfile-dependencies`: `node_modules/` beside a tracked `package.json` with a tracked lockfile at or above it;
+//! - `node-cache`: the same project evidence, with an independent check of every cache file in `aside`;
 //! - `python-bytecode`: `__pycache__/` holding only `.pyc` files;
 //! - `build-tool-output`: the output directory of a build tool the package depends on and names in one of its
 //!   scripts (or a `--outDir`-style flag a script passes), as that tool's config sets it;
@@ -69,7 +70,7 @@ pub struct Evidence<S> {
     pub strict: bool,
 }
 
-const CACHEDIR_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
+pub(super) const CACHEDIR_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 const LOCKFILES: [&str; 6] = [
     "bun.lock",
     "bun.lockb",
@@ -823,6 +824,10 @@ pub(super) fn momo_cache_entry(entry: &str) -> bool {
     matches!(entry, ".cache/out-snapshots" | ".cache/momo-bin")
 }
 
+pub(super) fn node_cache_entry(entry: &str) -> bool {
+    Path::new(entry).ends_with("node_modules/.cache")
+}
+
 fn trim_dir(relative: &str) -> &str {
     relative.trim_end_matches('/')
 }
@@ -1355,6 +1360,19 @@ impl<S: Source> Evidence<S> {
             }
             return Ok(None);
         }
+        // Git can list this child on its own, even beside tracked or
+        // modified dependencies. Never use the parent's install receipt
+        // or a bare tag to authorize a cache in an unknown package.
+        if self.strict && node_cache_entry(target) {
+            let dir = parent_of(parent_of(target));
+            if folder
+                && self.tracked.contains(&join(dir, "package.json"))
+                && let Some(lockfile) = lockfile_for(dir, &self.tracked)
+            {
+                return found("node-cache", lockfile);
+            }
+            return Ok(None);
+        }
         if folder && self.source.cache_dir_tagged(target) {
             return found("cachedir-tag", format!("{target}/CACHEDIR.TAG"));
         }
@@ -1641,6 +1659,31 @@ mod tests {
         fn only_bytecode(&self, relative: &str) -> bool {
             self.0.bytecode.iter().any(|dir| dir == relative)
         }
+    }
+
+    #[test]
+    fn cache_only_proves_a_nested_node_cache_from_its_own_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("web/node_modules/.cache")).unwrap();
+        let mut evidence = Evidence {
+            tracked: HashSet::from(["web/package.json".into(), "bun.lock".into()]),
+            ignored_by: HashMap::new(),
+            source: Disk {
+                root: root.to_str().unwrap().into(),
+            },
+            strict: true,
+        };
+        let entries = [
+            "web/node_modules/.cache/".into(),
+            "web/node_modules/next/".into(),
+            "other/node_modules/.cache/".into(),
+        ];
+        let verdicts = evidence.classify(&entries).unwrap();
+        assert_eq!(verdicts[0].as_ref().unwrap().reason, "node-cache");
+        assert_eq!(&verdicts[1..], &[None, None]);
+        evidence.tracked.remove("bun.lock");
+        assert_eq!(evidence.classify(&entries).unwrap()[0], None);
     }
 
     #[test]

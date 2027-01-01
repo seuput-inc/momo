@@ -240,6 +240,23 @@ pub struct Candidates {
     in_use: Vec<String>,
 }
 
+/// The pressure pass must see the path as Git registered it. Resolving
+/// it first could hide a symlink replacing a linked checkout.
+pub async fn linked_build_folders(
+    git: &Git,
+    primary: &str,
+) -> Result<Vec<(String, Option<String>)>, Fault> {
+    let list = git
+        .text(primary, &["worktree", "list", "--porcelain", "-z"])
+        .await?;
+    Ok(worktree_list(&list)
+        .into_iter()
+        .skip(1)
+        .filter(|row| !row.locked)
+        .map(|row| (row.path, row.branch))
+        .collect())
+}
+
 /// Momo's linked worktrees of the repository at `primary`, unread (one `git worktree list`): not locked, a real
 /// folder Momo made (`momo_made`: `<workspaces>/<repo>/<name>` or a legacy `gui-…`), `only` that one when asked, and
 /// none an open folder is or is inside (those are `inUse`). Without `roots`, every linked worktree of the repository

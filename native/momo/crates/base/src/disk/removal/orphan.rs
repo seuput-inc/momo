@@ -7,7 +7,9 @@ use crate::fs::disk;
 use crate::git::{read::blocking, run::Git, worktree::unregistered::Orphan};
 use crate::run::Opts;
 use crate::server::{Fault, Scope};
-use rustix::fs::{AtFlags, Dir, Mode, OFlags, openat, unlinkat};
+use rustix::fs::{
+    AtFlags, Dir, FileType, Mode, OFlags, fstat, openat, readlinkat, statat, unlinkat,
+};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -19,6 +21,7 @@ use std::time::SystemTime;
 type Result<T> = std::result::Result<T, Fault>;
 const LIST_LIMIT: usize = 64 * 1024 * 1024;
 const BATCH: usize = 8 * 1024 * 1024;
+const LINK: u32 = 0o120000;
 
 fn changed() -> io::Error {
     io::Error::other("Orphan contains unverified or changed files")
@@ -34,6 +37,7 @@ struct Blob {
 struct Tree {
     files: BTreeMap<String, Blob>,
     dirs: BTreeSet<String>,
+    with_links: BTreeSet<String>,
 }
 
 impl Tree {
@@ -45,7 +49,8 @@ impl Tree {
             let mode = match fields.next()? {
                 "100644" => 0o644,
                 "100755" => 0o755,
-                _ => return None, // no links, submodules or unknown modes
+                "120000" => LINK,
+                _ => return None, // no submodules or unknown modes
             };
             if fields.next()? != "blob"
                 || facts::tracked_data(path)
@@ -70,15 +75,70 @@ impl Tree {
             let mut child = path;
             while let Some((parent, _)) = child.rsplit_once('/') {
                 tree.dirs.insert(parent.to_owned());
+                if mode == LINK {
+                    tree.with_links.insert(parent.to_owned());
+                }
                 child = parent;
             }
         }
         Some(tree)
     }
 
+    /// Resolve only against names in the commit. Each intermediate step
+    /// must be a real directory, even before a "..". Refuse chains and
+    /// directory cycles by requiring a target subtree free of other links.
+    fn internal_link(&self, path: &str, to: &str, root: Option<&Path>) -> bool {
+        if to.is_empty() || to.starts_with('/') || to.contains('\\') {
+            return false;
+        }
+        let mut at = PathBuf::from(path);
+        at.pop();
+        for part in to.split('/') {
+            let Some(dir) = at.to_str() else { return false };
+            if !dir.is_empty()
+                && (!self.dirs.contains(dir) || root.is_some_and(|r| at::id((r, dir)).is_err()))
+            {
+                return false;
+            }
+            match part {
+                "" | "." => {}
+                ".." if at.pop() => {}
+                ".." => return false,
+                name => at.push(name),
+            }
+        }
+        let Some(target) = at.to_str() else {
+            return false;
+        };
+        if self.dirs.contains(target) && !self.with_links.contains(target) {
+            return root.is_none_or(|r| at::id((r, target)).is_ok());
+        }
+        if self.files.get(target).is_none_or(|blob| blob.mode == LINK) {
+            return false;
+        }
+        // An orphan's complete snapshot already checks every destination.
+        // A registered checkout needs a separate check of the target.
+        let Some(root) = root else { return true };
+        let full = root.join(target);
+        location(&full).is_ok_and(|(parent, leaf)| {
+            at::folder(parent).is_ok_and(|dir| {
+                statat(&dir, leaf, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|m| {
+                    FileType::from_raw_mode(m.st_mode) == FileType::RegularFile
+                        && fstat(&dir).is_ok_and(|p| p.st_dev == m.st_dev)
+                })
+            })
+        })
+    }
+
     /// Compare raw blobs, including line endings. Git filters, attributes
     /// and assume-unchanged settings must not conceal local bytes.
-    async fn matches(&self, git: &Git, primary: &str, seen: &Snapshot) -> Result<bool> {
+    async fn matches(
+        &self,
+        git: &Git,
+        primary: &str,
+        seen: &Snapshot,
+        links_only: bool,
+    ) -> Result<bool> {
         let mut entries = self.files.iter().peekable();
         while entries.peek().is_some() {
             let mut batch = Vec::new();
@@ -87,10 +147,16 @@ impl Tree {
             while size < BATCH
                 && let Some((name, blob)) = entries.next()
             {
+                if links_only && blob.mode != LINK {
+                    continue;
+                }
                 batch.push((name, blob));
                 input.push_str(&blob.oid);
                 input.push('\n');
                 size += blob.size + 128;
+            }
+            if batch.is_empty() {
+                break;
             }
             let out = git
                 .run(
@@ -144,6 +210,61 @@ struct Entry {
 
 type Snapshot = BTreeMap<String, Entry>;
 
+/// Git stores the link's raw target bytes in a blob. Inspect and stamp
+/// those bytes through the held parent, never opening the target.
+#[allow(
+    clippy::unnecessary_cast,
+    reason = "device and time fields differ between macOS and Linux"
+)]
+fn inspect_link(
+    dir: &std::os::fd::OwnedFd,
+    name: &str,
+    path: &str,
+    tree: &Tree,
+    cutoff: u64,
+    root: Option<&Path>,
+) -> io::Result<Entry> {
+    let stamp = || -> io::Result<Entry> {
+        let m = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if FileType::from_raw_mode(m.st_mode) != FileType::Symlink || m.st_nlink != 1 {
+            return Err(changed());
+        }
+        let time = std::time::Duration::new(
+            m.st_mtime.try_into().map_err(|_| changed())?,
+            m.st_mtime_nsec.try_into().map_err(|_| changed())?,
+        );
+        if time.as_millis() >= u128::from(cutoff) {
+            return Err(changed());
+        }
+        let modified = SystemTime::UNIX_EPOCH
+            .checked_add(time)
+            .ok_or_else(changed)?;
+        Ok(Entry {
+            device: m.st_dev as u64,
+            inode: m.st_ino,
+            allocated: (m.st_blocks as u64).saturating_mul(512),
+            modified,
+            changed: (m.st_ctime as i64, m.st_ctime_nsec as i64),
+            digest: None,
+        })
+    };
+    let mut entry = stamp()?;
+    let target = readlinkat(dir, name, Vec::new())?;
+    let bytes = target.to_bytes();
+    if bytes.len() != tree.files[path].size
+        || !tree.internal_link(
+            path,
+            std::str::from_utf8(bytes).map_err(|_| changed())?,
+            root,
+        )
+        || stamp()? != entry
+    {
+        return Err(changed());
+    }
+    entry.digest = Some(Sha256::digest(bytes).into());
+    Ok(entry)
+}
+
 fn inspect(
     dir: &std::os::fd::OwnedFd,
     name: &str,
@@ -153,6 +274,9 @@ fn inspect(
 ) -> io::Result<Entry> {
     if path != ".git" && !tree.files.contains_key(path) && !tree.dirs.contains(path) {
         return Err(changed());
+    }
+    if tree.files.get(path).is_some_and(|blob| blob.mode == LINK) {
+        return inspect_link(dir, name, path, tree, cutoff, None);
     }
     let kind = if tree.dirs.contains(path) {
         OFlags::DIRECTORY
@@ -216,8 +340,12 @@ fn inspect(
 fn snapshot(root: &Path, tree: &Tree, cutoff: u64, scope: &Scope) -> io::Result<Snapshot> {
     let mut seen = BTreeMap::new();
     let mut pending = vec![String::new()];
+    let device = fstat(at::folder(root)?)?.st_dev;
     while let Some(relative) = pending.pop() {
         let dir = at::folder(&root.join(&relative))?;
+        if fstat(&dir)?.st_dev != device {
+            return Err(changed());
+        }
         for item in Dir::read_from(&dir)? {
             if scope.cancelled() {
                 return Err(changed());
@@ -232,6 +360,9 @@ fn snapshot(root: &Path, tree: &Tree, cutoff: u64, scope: &Scope) -> io::Result<
             } else {
                 format!("{relative}/{name}")
             };
+            if statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)?.st_dev != device {
+                return Err(changed());
+            }
             let entry = inspect(&dir, name, &path, tree, cutoff)?;
             if entry.digest.is_none() {
                 pending.push(path.clone());
@@ -257,20 +388,73 @@ pub struct Verified {
     cutoff: u64,
 }
 
-/// A stale .git pointer by itself is also a removable remnant. A partial
-/// checkout or one with any untracked or ignored file is left intact.
-pub async fn verify(
-    git: &Git,
-    orphan: &Orphan,
-    tip: &str,
+/// Git removes a registered checkout itself. Only links need this
+/// additional proof, without making Git follow them to hash a target.
+pub(in crate::disk) struct Links {
+    tree: Tree,
+    root: PathBuf,
+    seen: Snapshot,
     cutoff: u64,
-) -> Result<Option<Verified>> {
-    if !orphan.pointer {
-        return Ok(None);
+}
+
+impl Links {
+    fn snapshot(&self) -> io::Result<Snapshot> {
+        let mut links = Snapshot::new();
+        let device = fstat(at::folder(&self.root)?)?.st_dev;
+        for (path, blob) in &self.tree.files {
+            if blob.mode != LINK {
+                continue;
+            }
+            let full = self.root.join(path);
+            let (parent, name) = location(&full)?;
+            let dir = at::folder(parent)?;
+            if fstat(&dir)?.st_dev != device {
+                return Err(changed());
+            }
+            let entry = inspect_link(&dir, name, path, &self.tree, self.cutoff, Some(&self.root))?;
+            links.insert(path.clone(), entry);
+        }
+        Ok(links)
     }
+
+    pub(super) async fn unchanged(self) -> Result<bool> {
+        blocking(move || self.snapshot().is_ok_and(|current| current == self.seen)).await
+    }
+}
+
+pub(in crate::disk) async fn tracked_links(
+    git: &Git,
+    id: &super::Identity,
+    cutoff: u64,
+) -> Result<Option<Links>> {
+    let Some(tree) = committed(git, &id.primary, &id.head).await? else {
+        return Ok(None);
+    };
+    let mut links = Links {
+        tree,
+        root: PathBuf::from(&id.path),
+        seen: Snapshot::new(),
+        cutoff,
+    };
+    let Some(links) = blocking(move || {
+        links.seen = links.snapshot().ok()?;
+        Some(links)
+    })
+    .await?
+    else {
+        return Ok(None);
+    };
+    Ok(links
+        .tree
+        .matches(git, &id.primary, &links.seen, true)
+        .await?
+        .then_some(links))
+}
+
+async fn committed(git: &Git, repo: &str, tip: &str) -> Result<Option<Tree>> {
     let output = git
         .capped(
-            &orphan.primary,
+            repo,
             &[
                 "--no-replace-objects",
                 "ls-tree",
@@ -284,10 +468,26 @@ pub async fn verify(
     if output.code != 0 || output.truncated || !output.stderr.is_empty() {
         return Ok(None);
     }
+    blocking(move || Tree::parse(&output.stdout)).await
+}
+
+/// A stale .git pointer by itself is also a removable remnant. A partial
+/// checkout or one with any untracked or ignored file is left intact.
+pub async fn verify(
+    git: &Git,
+    orphan: &Orphan,
+    tip: &str,
+    cutoff: u64,
+) -> Result<Option<Verified>> {
+    if !orphan.pointer {
+        return Ok(None);
+    }
+    let Some(tree) = committed(git, &orphan.primary, tip).await? else {
+        return Ok(None);
+    };
     let root = PathBuf::from(&orphan.path);
     let scope = git.scope().clone();
     let verified = blocking(move || {
-        let tree = Tree::parse(&output.stdout)?;
         let id = at::id((root.parent()?, root.file_name()?.to_str()?)).ok()?;
         let seen = snapshot(&root, &tree, cutoff, &scope).ok()?;
         Some(Verified {
@@ -305,7 +505,7 @@ pub async fn verify(
     if verified.seen.len() > 1
         && !verified
             .tree
-            .matches(git, &orphan.primary, &verified.seen)
+            .matches(git, &orphan.primary, &verified.seen, false)
             .await?
     {
         return Ok(None);
@@ -446,5 +646,112 @@ impl Held {
         self.removed = true;
         drop(self);
         Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::{repo_at, run::test_support::git, sh, worktree::unregistered};
+    use crate::paths;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    fn orphan(home: &Path, to: &str) -> Orphan {
+        let repo = home.join("repo");
+        repo_at(&repo);
+        fs::create_dir_all(repo.join(".momo/rules")).unwrap();
+        fs::write(repo.join(".momo/rules/file"), "original").unwrap();
+        fs::create_dir(repo.join(".agents")).unwrap();
+        symlink(to, repo.join(".agents/rules")).unwrap();
+        sh(&repo, &["add", "-A"]);
+        sh(&repo, &["commit", "-qm", "tracked link"]);
+        let project = paths::workspaces_root(home).join("repo");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join(paths::REPO_MARK), repo.to_str().unwrap()).unwrap();
+        let tree = project.join("agent-clean");
+        sh(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-qb",
+                "momo/agent/agent-clean",
+                tree.to_str().unwrap(),
+            ],
+        );
+        fs::rename(
+            repo.join(".git/worktrees/agent-clean"),
+            home.join("held-admin"),
+        )
+        .unwrap();
+        unregistered::candidates(home).pop().unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn clean_orphan_accepts_only_the_exact_committed_internal_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let tree = orphan(&home, "../.momo/rules");
+        let git = git();
+        let tip = tree.tip(&git).await.unwrap().unwrap();
+        let check = async || verify(&git, &tree, &tip, u64::MAX).await.unwrap();
+        let root = Path::new(&tree.path);
+        let extra = root.join("alias");
+        symlink(".momo/rules", &extra).unwrap();
+        assert!(check().await.is_none(), "untracked link");
+        fs::remove_file(extra).unwrap();
+        let link = root.join(".agents/rules");
+        fs::remove_file(&link).unwrap();
+        symlink("../.momo/rules/file", &link).unwrap();
+        assert!(check().await.is_none(), "different internal target");
+        fs::remove_file(&link).unwrap();
+        symlink("../.momo/rules", &link).unwrap();
+        let held = check()
+            .await
+            .expect("tracked directory link")
+            .hold()
+            .unwrap();
+        let moved = held.path().join(".agents/rules");
+        fs::rename(&moved, home.join("old-link")).unwrap();
+        symlink("../.momo/rules", &moved).unwrap();
+        assert!(
+            held.recheck(git.scope()).await.unwrap().is_none(),
+            "replacement"
+        );
+        assert!(link.is_symlink());
+        let held = check().await.unwrap().hold().unwrap();
+        let held = held.recheck(git.scope()).await.unwrap().unwrap();
+        held.remove(git.scope()).await.unwrap();
+        assert!(!root.exists());
+        assert_eq!(
+            fs::read_to_string(home.join("repo/.agents/rules/file")).unwrap(),
+            "original"
+        );
+    }
+
+    #[tokio::test]
+    async fn clean_orphan_rejects_unsafe_even_committed_links() {
+        for target in [
+            "/",
+            "../../outside",
+            ".",
+            "../.git",
+            "../missing",
+            "rules",
+            "rules/file",
+            "../.momo/rules/file/..",
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let home = temp.path().canonicalize().unwrap();
+            let tree = orphan(&home, target);
+            let git = git();
+            let tip = tree.tip(&git).await.unwrap().unwrap();
+            assert!(
+                verify(&git, &tree, &tip, u64::MAX).await.unwrap().is_none(),
+                "{target}"
+            );
+            assert!(Path::new(&tree.path).join(".agents/rules").is_symlink());
+        }
     }
 }

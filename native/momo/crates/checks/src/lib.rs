@@ -10,6 +10,8 @@ mod flaky;
 pub mod heavy;
 mod inputs;
 pub mod keep;
+#[cfg(target_os = "macos")]
+pub mod open_files;
 mod runner;
 mod store;
 mod sys;
