@@ -390,10 +390,15 @@ fn offer_link(tabs: &Tabs, owner: i64, page: String, url: String) {
 /// document went (a main-frame navigation, the page's end) before it answered or the call failed.
 async fn run_tool(driver: Arc<dyn Driver>, wc: u64, method: &str, args: Vec<Value>) -> Value {
     let code = tools::call(method, &args);
-    run_script(driver, wc, code).await
+    run_script(driver, wc, code, || Some(())).await
 }
 
-async fn run_script(driver: Arc<dyn Driver>, wc: u64, code: String) -> Value {
+async fn run_script<G>(
+    driver: Arc<dyn Driver>,
+    wc: u64,
+    code: String,
+    grant: impl FnOnce() -> Option<G>,
+) -> Value {
     let mut leaving = left().subscribe();
     let evaluate = async {
         let cdp = |method: &str, params: Value| {
@@ -414,12 +419,14 @@ async fn run_script(driver: Arc<dyn Driver>, wc: u64, code: String) -> Value {
         .await
         .ok()?;
         let context = result_of(&world)["executionContextId"].clone();
-        let evaluated = cdp(
-            "Runtime.evaluate",
-            json!({"expression":code,"contextId":context,"awaitPromise":true,"returnByValue":true}),
-        )
-        .await
-        .ok()?;
+        let submitted = {
+            let _guard = grant()?;
+            cdp(
+                "Runtime.evaluate",
+                json!({"expression":code,"contextId":context,"awaitPromise":true,"returnByValue":true}),
+            )
+        };
+        let evaluated = submitted.await.ok()?;
         let evaluated = result_of(&evaluated);
         if evaluated.get("exceptionDetails").is_some() {
             return None;
@@ -763,6 +770,47 @@ async fn command(owner: i64, params: Value) -> Result<Value, WireError> {
     // The core's word on the owner's shown tab, and on the tab a visual or the agent is for.
     let remote = params["remote"] == true;
     let tab_remote = params["tabRemote"] == true;
+    if action == "agentPrepare" {
+        return with(move |tabs| tabs.prepare_agent(owner, &request)).await?;
+    }
+    if action == "agentStop" {
+        return with(move |tabs| {
+            tabs.stop_agent(owner);
+            tabs.window_state(owner)
+        })
+        .await;
+    }
+    if action == "agentStart" {
+        // Register on the table turn that publishes the grant. Takeover can
+        // then revoke it even while endpoint validation is pending.
+        let (link, connection) = with(move |tabs| {
+            tabs.claim_agent(owner, &request)?;
+            let mut request = request;
+            let empty = !tabs.hosts.contains_key(&owner);
+            tabs.begin(owner, "agentStart", remote)?;
+            if empty && request["pageId"] == "" {
+                request["pageId"] = json!(tabs.hosts[&owner].active);
+            }
+            let (link, mut relay) = tabs.agent_begin(owner, &request)?;
+            relay["remote"] = json!(tab_remote);
+            let connection = serde_json::from_value::<agent::Start>(relay)
+                .map_err(|_| invalid("Invalid agent start"))
+                .and_then(|start| {
+                    agent::register(Arc::clone(&tabs.driver), start, agent_reports())
+                });
+            Ok::<_, WireError>((link, connection))
+        })
+        .await??;
+        let result = match connection {
+            Ok(connect) => connect.await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            with(move |tabs| tabs.agent_failed(owner, link)).await?;
+            return Err(error);
+        }
+        return with(move |tabs| tabs.window_state(owner)).await;
+    }
     let begun = action.clone();
     let driver = with(move |tabs| {
         tabs.begin(owner, &begun, remote)
@@ -770,17 +818,6 @@ async fn command(owner: i64, params: Value) -> Result<Value, WireError> {
     })
     .await??;
     match action.as_str() {
-        "agentStart" => {
-            let started = with(move |tabs| tabs.agent_begin(owner, &request)).await??;
-            let (link, mut relay) = started;
-            relay["remote"] = json!(tab_remote);
-            let start = serde_json::from_value::<agent::Start>(relay)
-                .map_err(|_| invalid("Invalid agent start"))?;
-            if let Err(error) = agent::start(driver, start, agent_reports()).await {
-                with(move |tabs| tabs.agent_failed(owner, link)).await?;
-                return Err(error);
-            }
-        }
         "colorScheme" => {
             let scheme = request["scheme"].as_str().unwrap_or_default().to_owned();
             if !matches!(scheme.as_str(), "system" | "light" | "dark") {

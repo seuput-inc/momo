@@ -69,6 +69,8 @@ pub(super) struct Start {
     /// The tab runs on a paired host: its relay is reached over the link, and this computer's addresses are not its.
     #[serde(default)]
     pub(super) remote: bool,
+    #[serde(default)]
+    pub(super) native: bool,
 }
 
 /// What reaches a link, handled in this order.
@@ -118,6 +120,7 @@ struct State {
 }
 
 struct Link {
+    instance: String,
     start: Start,
     driver: Arc<dyn Driver>,
     report: Reporter,
@@ -212,9 +215,11 @@ impl Link {
 
     /// One frame to the relay.
     fn send(&self, frame: &Value) {
-        if self.state().socket != Socket::Open {
+        let state = self.state();
+        if state.revoked || state.socket != Socket::Open {
             return;
         }
+        drop(state);
         let data = frame.to_string();
         let method = if self.start.remote {
             "preview.pairedRelaySend"
@@ -460,6 +465,7 @@ impl Link {
         let this = Arc::clone(self);
         self.driver.spawn(Box::pin(async move {
             let outcome = match step["run"].as_str() {
+                Some("preview") => this.preview(&step, revision).await,
                 Some("vaultList" | "vaultFill") => Ok(this.vault(&step, binding, revision).await),
                 _ => this.run(&step).await,
             };
@@ -522,9 +528,78 @@ impl Link {
         json!({"success":success})
     }
 
-    /// One step the core made of a relay command, on the page's debugger.
+    /// Common GUI tools never attach a debugger or evaluate agent-provided code.
+    async fn preview(self: &Arc<Self>, step: &Value, revision: u64) -> Result<Value, String> {
+        let wc = self.start.wc;
+        let grant = || {
+            let state = self.state();
+            (!state.revoked
+                && !state.disposed
+                && state.socket == Socket::Open
+                && state.revision == revision
+                && step["grant"].as_str() == Some(self.instance.as_str()))
+            .then_some(state)
+        };
+        let refused = "Preview grant or document changed";
+        // Driver::call submits synchronously. Takeover and submission share the
+        // state lock, but no lock survives an await.
+        let submit = |method: &str, params: Value| {
+            let _guard = grant().ok_or(refused)?;
+            Ok::<_, String>(self.driver.call(
+                "wc.cdp.send",
+                json!({"wcId":wc,"method":method,"params":params}),
+            ))
+        };
+        drop(grant().ok_or(refused)?);
+        let args = &step["params"];
+        let action = args["action"].as_str().unwrap_or_default();
+        self.activity(action, args, None).await;
+        drop(grant().ok_or(refused)?);
+        let selector = || args["selector"].clone();
+        let (method, arguments) = match action {
+            "navigate" => {
+                let response = submit("Page.navigate", json!({"url":args["url"]}))?
+                    .await
+                    .map_err(|e| e.message)?;
+                if let Some(error) = super::result_of(&response)["errorText"].as_str() {
+                    return Err(error.into());
+                }
+                return Ok(json!({"ok":true}));
+            }
+            "inspect" => ("inspectElement", vec![selector()]),
+            "annotate" => ("annotate", vec![selector(), args["text"].clone()]),
+            "clear" => ("clearAnnotations", vec![]),
+            "click" => ("locate", vec![selector()]),
+            _ => return Err("Unknown Preview action".into()),
+        };
+        let code = super::tools::call(method, &arguments);
+        let result = super::run_script(self.driver.clone(), wc, code, grant).await;
+        drop(grant().ok_or(refused)?);
+        if result.is_null() {
+            return Err("Preview page or visible element unavailable".into());
+        }
+        if action != "click" {
+            return Ok(result);
+        }
+        let x = result["x"].as_f64().ok_or("No click target")?;
+        let y = result["y"].as_f64().ok_or("No click target")?;
+        self.cursor(json!({"x":x,"y":y}));
+        for kind in ["mousePressed", "mouseReleased"] {
+            submit(
+                "Input.dispatchMouseEvent",
+                json!({"type":kind,"x":x,"y":y,"button":"left","clickCount":1}),
+            )?
+            .await
+            .map_err(|e| e.message)?;
+        }
+        Ok(json!({"ok":true}))
+    }
+
     async fn run(self: &Arc<Self>, step: &Value) -> Result<Value, String> {
         let failed = |error: WireError| error.message;
+        if self.state().revoked {
+            return Err("Preview is no longer shared".into());
+        }
         match step["run"].as_str() {
             Some("attach") => {
                 if self.facts()["url"].as_str().is_none_or(str::is_empty) {
@@ -555,14 +630,41 @@ impl Link {
                         self.state().binding = Some(binding.clone());
                         attach["localRelay"] = json!(binding);
                     }
-                    // Taken while the binding was made: it is the first holder's.
-                    if let Err(error) = self.wc("wc.cdp.attach", attach).await {
+                    let submitted = {
+                        let state = self.state();
+                        (!state.revoked && !state.disposed && state.socket == Socket::Open).then(
+                            || {
+                                attach["wcId"] = json!(self.start.wc);
+                                self.driver.call("wc.cdp.attach", attach)
+                            },
+                        )
+                    };
+                    let result = match submitted {
+                        Some(reply) => reply.await.map_err(failed),
+                        None => Err("Preview is no longer shared".into()),
+                    };
+                    let accepted = {
+                        let mut state = self.state();
+                        if result.is_ok()
+                            && !state.revoked
+                            && !state.disposed
+                            && state.socket == Socket::Open
+                        {
+                            state.attachment = Some(attachment);
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if !accepted {
                         if let Some(unbind) = self.unbind() {
                             let _ = self.rule("unbind", unbind).await;
                         }
-                        return Err(failed(error));
+                        result?;
+                        // Takeover during attach: dispose could not see the new attachment yet.
+                        let _ = self.wc("wc.cdp.detach", json!({})).await;
+                        return Err("Preview is no longer shared".into());
                     }
-                    self.state().attachment = Some(attachment);
                 }
                 self.activity("attach", &Value::Null, None).await;
                 Ok(json!({}))
@@ -618,20 +720,21 @@ impl Link {
         params: Option<Value>,
         session: Option<&str>,
     ) -> Result<Value, String> {
-        if self.state().attachment.is_none() {
-            return Err("Debugger is not attached to the target.".into());
-        }
-        let mut call = json!({"method":method,"debugger":true});
+        let mut call = json!({"wcId":self.start.wc,"method":method,"debugger":true});
         if let Some(params) = params {
             call["params"] = params;
         }
         if let Some(session) = session {
             call["sessionId"] = json!(session);
         }
-        let answer = self
-            .wc("wc.cdp.send", call)
-            .await
-            .map_err(|error| error.message)?;
+        let submitted = {
+            let state = self.state();
+            if state.revoked || state.socket != Socket::Open || state.attachment.is_none() {
+                return Err("Debugger is not attached to the target.".into());
+            }
+            self.driver.call("wc.cdp.send", call)
+        };
+        let answer = submitted.await.map_err(|error| error.message)?;
         Ok(answer.get("result").cloned().unwrap_or(answer))
     }
 }
@@ -659,23 +762,12 @@ fn uuid() -> Option<String> {
     ))
 }
 
-/// Dials the relay for `start` and says hello. An error leaves nothing behind.
-pub(super) async fn start(
+/// Register before returning the future so stopping during dial is synchronous.
+pub(super) fn register(
     driver: Arc<dyn Driver>,
     start: Start,
     report: Reporter,
-) -> Result<(), WireError> {
-    let endpoint = driver
-        .core(
-            "preview.agentRelay",
-            json!({"op":"endpoint","params":{"url":start.url,"token":start.token}}),
-        )
-        .await
-        .ok()
-        .and_then(|target| target.as_str().map(str::to_owned));
-    let Some(target) = endpoint else {
-        return Err(WireError::new("invalid", "Invalid browser relay endpoint"));
-    };
+) -> Result<impl Future<Output = Result<(), WireError>> + Send, WireError> {
     let instance =
         uuid().ok_or_else(|| WireError::new("failed", "Cannot create a Preview relay"))?;
     let (items, mut receive) = mpsc::unbounded_channel();
@@ -683,6 +775,7 @@ pub(super) async fn start(
     let id = start.link;
     let wc = start.wc;
     let link = Arc::new(Link {
+        instance: format!("momo-preview-{instance}"),
         start,
         driver: Arc::clone(&driver),
         report,
@@ -710,61 +803,91 @@ pub(super) async fn start(
         links.by_wc.insert(wc, id);
         links.by_socket.insert(core_socket, id);
     }
-    // A host tab's agent runs there: its relay listens on the host's loopback, so its frames cross the link, and the
-    // page the agent drives is still this one. The target above is the host's, not dialled here.
-    let opened = if link.start.remote {
-        driver
+    Ok(async move {
+        let target = if link.start.native {
+            "momo:preview".to_owned()
+        } else {
+            let endpoint = link
+                .rule(
+                    "endpoint",
+                    json!({"url":link.start.url,"token":link.start.token}),
+                )
+                .await;
+            let Some(target) = endpoint.as_ref().ok().and_then(Value::as_str) else {
+                end(id).await;
+                return Err(WireError::new("invalid", "Invalid browser relay endpoint"));
+            };
+            target.to_owned()
+        };
+        if !link.live() || link.state().revoked {
+            end(id).await;
+            return Err(WireError::new("gone", "Preview is no longer shared"));
+        }
+        let opened = if link.start.remote {
+            driver
             .core(
                 "preview.pairedRelayOpen",
                 json!({"socket":core_socket,"owner":link.start.owner,"tabId":link.start.tab_id}),
             )
             .await
-    } else {
-        driver
-            .core(
-                "remotebytes.relayOpen",
-                json!({"socket":core_socket,"target":target}),
-            )
-            .await
-            .map_err(|_| WireError::new("relay_unavailable", "The browser relay did not answer"))
-    };
-    if let Err(error) = opened {
-        end(id).await;
-        return Err(error);
-    }
-    // Take over can close a paired socket even before it opens. A local dial only registers
-    // its socket on success, so a close while dialing must reach that newly registered socket.
-    {
-        let mut state = link.state();
-        if state.socket == Socket::Closed {
-            if !link.start.remote {
-                driver.core_push("remotebytes.relayClose", json!({"socket":core_socket}));
+        } else {
+            driver
+                .core(
+                    "remotebytes.relayOpen",
+                    json!({"socket":core_socket,"target":target,"tabId":link.start.tab_id}),
+                )
+                .await
+                .map_err(|_| {
+                    WireError::new("relay_unavailable", "The browser relay did not answer")
+                })
+        };
+        if let Err(error) = opened {
+            end(id).await;
+            return Err(error);
+        }
+        // Take over can close a paired socket even before it opens. A local dial only registers
+        // its socket on success, so a close while dialing must reach that newly registered socket.
+        {
+            let mut state = link.state();
+            if state.socket == Socket::Closed {
+                if !link.start.remote {
+                    driver.core_push("remotebytes.relayClose", json!({"socket":core_socket}));
+                }
+                return Ok(());
             }
-            return Ok(());
+            state.socket = Socket::Open;
         }
-        state.socket = Socket::Open;
-    }
-    let hello = link
-        .rule(
-            "hello",
-            json!({"instanceId":format!("momo-preview-{instance}"),"page":link.facts(),"attached":link.attached()}),
-        )
-        .await;
-    if let Ok(hello) = hello {
-        link.send(&hello);
-    }
-    // Start draining only after hello. A worker waiting for the next frame must not keep
-    // the sender alive once the link has been taken out of the table.
-    let worker = Arc::downgrade(&link);
-    driver.spawn(Box::pin(async move {
-        while let Some(item) = receive.recv().await {
-            let Some(link) = worker.upgrade().filter(|link| link.live()) else {
-                break;
-            };
-            link.handle(item).await;
+        let hello = link
+            .rule(
+                "hello",
+                json!({"instanceId":link.instance,"page":link.facts(),"attached":link.attached()}),
+            )
+            .await;
+        match hello {
+            Ok(hello) => link.send(&hello),
+            Err(error) => {
+                end(id).await;
+                return Err(error);
+            }
         }
-    }));
-    Ok(())
+        // Start draining only after hello. A worker waiting for the next frame must not keep
+        // the sender alive once the link has been taken out of the table.
+        let worker = Arc::downgrade(&link);
+        driver.spawn(Box::pin(async move {
+            while let Some(item) = receive.recv().await {
+                let Some(link) = worker.upgrade().filter(|link| link.live()) else {
+                    break;
+                };
+                link.handle(item).await;
+            }
+        }));
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+async fn start(driver: Arc<dyn Driver>, start: Start, report: Reporter) -> Result<(), WireError> {
+    register(driver, start, report)?.await
 }
 
 fn close_socket(link: &Link) {
@@ -941,6 +1064,7 @@ mod tests {
         rules: Mutex<Vec<(String, Value)>>,
         opens: Mutex<Vec<(String, Value)>>,
         early_frame: Option<String>,
+        stop_during_attach: Option<u64>,
     }
 
     impl Fake {
@@ -970,7 +1094,15 @@ mod tests {
     impl Driver for Fake {
         fn call(&self, method: &str, params: Value) -> Reply {
             self.calls.lock().unwrap().push((method.to_owned(), params));
-            Box::pin(async { Ok(json!({"result":{"ok":true}})) })
+            let stop = self
+                .stop_during_attach
+                .filter(|_| method == "wc.cdp.attach");
+            Box::pin(async move {
+                if let Some(id) = stop {
+                    end(id).await;
+                }
+                Ok(json!({"result":{"ok":true}}))
+            })
         }
         fn ids(&self) -> (u64, u64) {
             (1, 2)
@@ -1054,6 +1186,7 @@ mod tests {
             title: "Example".into(),
             persistent_profile: false,
             remote,
+            native: false,
         }
     }
 
@@ -1072,6 +1205,65 @@ mod tests {
             Arc::new(move |link, report| into.lock().unwrap().push((link, report))),
             heard,
         )
+    }
+
+    #[tokio::test]
+    async fn takeover_during_debugger_attach_detaches_the_late_session() {
+        let id = 89130;
+        let fake = Arc::new(Fake {
+            stop_during_attach: Some(id),
+            ..Default::default()
+        });
+        let (report, _) = reporter();
+        start(fake.clone(), begin(id, 77639, false), report)
+            .await
+            .unwrap();
+        let shared = link(id).unwrap();
+        assert!(shared.run(&json!({"run":"attach"})).await.is_err());
+        assert!(!shared.attached());
+        assert_eq!(fake.rules("unbind").len(), 1);
+        assert_eq!(
+            fake.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(name, _)| name == "wc.cdp.detach")
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn native_actions_require_the_live_page_grant_even_during_connection() {
+        let fake = Arc::new(Fake::default());
+        let driver: Arc<dyn Driver> = fake.clone();
+        let (report, _) = reporter();
+        let mut request = begin(89122, 77632, false);
+        request.native = true;
+        let pending = register(driver.clone(), request.clone(), report.clone()).unwrap();
+        stop(&driver, request.link);
+        assert!(pending.await.is_err());
+        assert!(fake.opens.lock().unwrap().is_empty());
+        request.link += 1;
+        start(driver.clone(), request.clone(), report)
+            .await
+            .unwrap();
+        let open = fake.opens.lock().unwrap()[0].1.clone();
+        assert_eq!(open["target"], "momo:preview");
+        assert_eq!(open["tabId"], "tab");
+        let shared = link(request.link).unwrap();
+        let mut step =
+            json!({"grant":"expired","params":{"action":"navigate","url":"https://example.org/"}});
+        assert!(shared.preview(&step, 0).await.is_err());
+        assert!(fake.calls.lock().unwrap().is_empty());
+        step["grant"] = json!(shared.instance);
+        shared.preview(&step, 0).await.unwrap();
+        leaving(request.wc);
+        assert!(shared.preview(&step, 0).await.is_err());
+        stop(&driver, request.link);
+        assert!(shared.preview(&step, 1).await.is_err());
+        assert_eq!(fake.calls.lock().unwrap().len(), 1);
+        end(request.link).await;
     }
 
     #[tokio::test]
