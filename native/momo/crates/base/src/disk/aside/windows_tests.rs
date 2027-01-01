@@ -289,6 +289,8 @@ mod merged {
     use crate::disk::facts::{Reclaim, inspect_merged};
     #[cfg(windows)]
     use crate::disk::facts::{inspect_artifacts, judge_worker};
+    #[cfg(target_os = "macos")]
+    use crate::disk::open_files::{Files, show};
     use crate::git::{repo_at, run::test_support::git, sh};
     #[cfg(windows)]
     use std::process::{Command, Stdio};
@@ -340,6 +342,14 @@ mod merged {
         /// `sweep` where `answer` is the desktop's to the first, second and later question. For one build the first
         /// comes before the move, the second after it and the third right before the deletion.
         async fn sweep_asking(&self, answer: impl Fn(usize) -> bool) -> Result<usize, String> {
+            // These cases assume an idle checkout. Unrelated descriptors can
+            // disappear during either of the two user-wide macOS listings.
+            #[cfg(target_os = "macos")]
+            let _listed = show(&self.world.tree, &[Files::Unused]);
+            self.run_sweep(answer).await
+        }
+
+        async fn run_sweep(&self, answer: impl Fn(usize) -> bool) -> Result<usize, String> {
             let asked = std::cell::Cell::new(0);
             let go = || {
                 asked.set(asked.get() + 1);
@@ -409,6 +419,25 @@ mod merged {
         assert!(!target.exists(), "the old one had moved");
         build(target);
         put(target, "debug/deps/app.d", "new");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn both_builds_stay_when_the_second_listing_cannot_rule_out_a_reader() {
+        for (after_move, reads) in [(Files::Partial, 4), (Files::Failed, 2), (Files::Reader, 2)] {
+            let worker = worker();
+            worker.land();
+            let listed = show(&worker.world.tree, &[Files::Unused, after_move]);
+            let target = worker.world.target.clone();
+            at_stage("moved", &worker.world.tree, move || build_anew(&target));
+            assert_eq!(
+                worker.run_sweep(|_| true).await,
+                Err("used after the move".to_owned())
+            );
+            assert_eq!(listed.reads(), reads);
+            worker.new_one_stays("second listing");
+            worker.old_one_is_held("second listing");
+        }
     }
 
     #[tokio::test]
