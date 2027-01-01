@@ -1,4 +1,10 @@
-import { combinedTitle, sessionTitleParts, shownSessionName } from "../../src/renderer/lib/session-title";
+import { NO_TEXT_PROMPT } from "../../resources/gui-bridge/session-list-contracts";
+import {
+	combinedTitle,
+	sessionHasContent,
+	sessionTitleParts,
+	shownSessionName,
+} from "../../src/renderer/lib/session-title";
 import type { Compare } from "./verify";
 
 export function verifyTitles(compare: Compare) {
@@ -28,4 +34,18 @@ export function verifyTitles(compare: Compare) {
 	});
 	const parts = names.flatMap(title => [undefined, ...words, " ", "\n"].map(auto => ({ title, auto })));
 	compare("title_join", parts, combinedTitle);
+	const messages = [
+		...words,
+		" \t",
+		" \n(no messages)\u3000",
+		"(No messages)",
+		NO_TEXT_PROMPT,
+		"Title:",
+		"Title: work\nbody",
+	];
+	const stored = [null, ...words, " Title: ", "\uFEFF", "\u3000", "TITLE: Title: nested", "Title: one"];
+	const sessions = stored.flatMap(title =>
+		messages.flatMap(firstMessage => [0, 1, 2, 500].map(messageCount => ({ title, firstMessage, messageCount }))),
+	);
+	compare("title_content", sessions, sessionHasContent);
 }

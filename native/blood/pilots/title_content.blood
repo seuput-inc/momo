@@ -1,0 +1,22 @@
+namespace pilots.title_content
+
+@derive(std.Json)
+struct Session { title: Option<str>, firstMessage: str, messageCount: u64 }
+
+fn content(q: Session) -> bool {
+    if q.messageCount > 0 { return true }
+    if q.title is .Some(raw) && !pilots.js_text.trim(raw).is_empty() { return true }
+    let first = pilots.js_text.trim(q.firstMessage)
+    !first.is_empty() && first != "(no messages)"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Session, bool>(content)?
+}
+
+test "ignore legacy placeholder" {
+    assert !content(Session { title: .None, firstMessage: " (no messages) ", messageCount: 0 })
+}
+test "stored prefix still counts" {
+    assert content(Session { title: .Some("Title:"), firstMessage: "", messageCount: 0 })
+}
