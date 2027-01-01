@@ -1,3 +1,4 @@
+import { type AccountModelDescriptor, modelAnswersTo } from "../../src/shared/accounts";
 import { legacyModelAlias } from "../../src/shared/model-restore";
 import type { Compare } from "./verify";
 
@@ -21,5 +22,70 @@ export function verifyRoleModels(compare: Compare) {
 		"role_legacy",
 		[null, ...spaces.flatMap(left => spaces.flatMap(right => names.map(name => left + name + right)))],
 		value => legacyModelAlias(value ?? undefined) ?? null,
+	);
+	const ids = [
+		...names,
+		"nova",
+		"NOVA",
+		" nova ",
+		"nova-high",
+		"nova-auto",
+		"nova-low",
+		"nova-x",
+		"nova-long-high",
+		"별",
+		"별-high",
+		"alias",
+		"Alias",
+		" default ",
+		"r/@DEFAULT",
+		"other",
+	];
+	const rows: AccountModelDescriptor[] = [
+		{
+			id: "nova",
+			name: "Nova",
+			provider: "demo",
+			subProvider: "one",
+			reasoningEfforts: ["high", "off", "low", "high", "custom", "auto"],
+		},
+		{
+			id: "nova",
+			name: "Default (saved)",
+			provider: "demo",
+			subProvider: "two",
+			aliases: ["alias", "default"],
+			reasoningEfforts: ["low"],
+		},
+		{ id: "nova-high", name: "High", provider: "demo", subProvider: "one", reasoningEfforts: [] },
+		{
+			id: "other",
+			name: "Other",
+			provider: "demo",
+			aliases: ["nova-high", "Alias", " DEFAULT "],
+			reasoningEfforts: ["medium", "high"],
+		},
+		{ id: "@default", name: "Role", provider: "demo", aliases: ["default"] },
+		{
+			id: "별",
+			name: "기본 모델",
+			provider: "demo",
+			subProvider: "one",
+			aliases: [],
+			reasoningEfforts: ["high", "low"],
+		},
+		{ id: "r/default", name: "", provider: "demo", reasoningEfforts: ["off", "auto"] },
+		{
+			id: "nova-long",
+			name: "Long",
+			provider: "demo",
+			subProvider: "one",
+			reasoningEfforts: ["high", "xhigh", "low"],
+		},
+	];
+	compare(
+		"role_answers",
+		rows.flatMap(model => ids.map(modelId => ({ model, modelId }))),
+		({ model, modelId }) => modelAnswersTo(model, modelId),
 	);
 }

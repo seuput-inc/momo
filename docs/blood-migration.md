@@ -1902,3 +1902,4 @@ one line in a disposable copy, then the original is checked again.
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
 | --- | --- | ---: | ---: | --- | ---: |
 | role_legacy | legacyModelAlias | 769 | 41.59 | accept the role selector instead of the bare alias | 196 |
+| role_answers | modelAnswersTo | 216 | 38.89 | invert alias membership | 104 |

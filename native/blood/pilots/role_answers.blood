@@ -1,0 +1,31 @@
+namespace pilots.role_answers
+
+@derive(std.Json)
+pub struct Model {
+    id: str, name: str, provider: str,
+    @std.Json(omit_empty) subProvider: Option<str> = .None,
+    @std.Json(omit_empty) aliases: Option<Vec<str>> = .None,
+    @std.Json(omit_empty) reasoningEfforts: Option<Vec<str>> = .None,
+}
+
+@derive(std.Json)
+struct Query { model: Model, modelId: str }
+
+pub fn answers(model: Model, id: str) -> bool {
+    if model.id == id { return true }
+    if model.aliases is .Some(names) { return names.contains(id) }
+    false
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, bool>({ q => answers(q.model, q.modelId) })?
+}
+
+test "model names are not aliases" {
+    let m = Model { id: "nova", name: "Nova", provider: "demo" }
+    assert answers(m, "nova") && !answers(m, "Nova")
+}
+test "alias membership preserves exact spelling" {
+    let m = Model { id: "nova", name: "Nova", provider: "demo", aliases: .Some(["a", "b"]) }
+    assert answers(m, "b") && !answers(m, " b ")
+}
