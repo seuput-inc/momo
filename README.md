@@ -107,9 +107,7 @@ Sign in to your CLI or add a Direct API key. OMP sessions require [omp 19.9.0 or
 | macOS | `~/Library/Application Support/momo` | `~/.momo` | `~/momo/workspaces` |
 | Windows | `%APPDATA%\momo` | `%USERPROFILE%\.momo` | `%USERPROFILE%\momo\workspaces` |
 
-The user configuration directory holds `skills/`, `bots/` and the MCP server settings in `mcp.json`. A project can also supply `.momo/skills/` and `.momo/mcp.json`.
-
-See [external development storage](.momo/rules/control-tools.md#external-development-storage-1425) to put new worktrees, check records and Cargo builds on another drive.
+User configuration includes `skills/`, `bots/` and MCP server settings in `mcp.json`. Projects can also provide `.momo/skills/` and `.momo/mcp.json`. To keep new worktrees, check records and Cargo builds on another drive, see [external development storage](.momo/rules/control-tools.md#external-development-storage-1425).
 
 ## Build from source
 

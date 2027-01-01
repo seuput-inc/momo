@@ -2183,9 +2183,17 @@ mod tests {
     #[test]
     fn external_development_checks_refuse_path_escape_before_creating_anything() {
         let dir = cache_store("external");
-        let bad = dir.dir.join("runs/../escaped");
+        // Joining "runs/../escaped" onto a canonical Windows verbatim path folds
+        // away the traversal. Preserve the raw spelling as MOMO_CHECKS_DIR would.
+        let sep = std::path::MAIN_SEPARATOR;
+        let mut bad = dir.dir.join("runs");
+        bad.as_mut_os_string().push(format!("{sep}..{sep}escaped"));
+        assert!(
+            bad.components()
+                .any(|c| c == std::path::Component::ParentDir)
+        );
         let result = Store::open(bad);
-        let escaped = dir.dir.join("escaped").exists();
+        let escaped = dir.dir.join("escaped").try_exists().unwrap();
         fs::remove_dir_all(dir.dir).unwrap();
         assert!(result.is_err() && !escaped);
     }

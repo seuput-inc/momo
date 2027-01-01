@@ -30,14 +30,20 @@ pub(crate) fn mounted(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+// Check both Windows separators in the raw spelling, even on verbatim
+// paths where Path::components only splits on backslashes.
+fn has_dot_component(text: &str, main_separator: char) -> bool {
+    text.split(['/', main_separator])
+        .any(|part| matches!(part, "." | ".."))
+}
+
 /// Check the entire spelling before a caller reads or creates children. Missing leaves are allowed.
 pub fn validate_directory(path: &Path) -> io::Result<()> {
     if !path.is_absolute()
         || path.parent().is_none()
-        || path.to_str().is_none_or(|text| {
-            text.split(std::path::is_separator)
-                .any(|s| matches!(s, "." | ".."))
-        })
+        || path
+            .to_str()
+            .is_none_or(|text| has_dot_component(text, std::path::MAIN_SEPARATOR))
     {
         return Err(io::Error::other(format!(
             "Expected an absolute directory without . or ..: {}",
@@ -87,4 +93,27 @@ pub fn ensure_directory(path: &Path) -> io::Result<()> {
         }
     }
     validate_directory(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_dot_components_are_rejected_before_normalization() {
+        for path in [
+            r"C:\checks\runs\..\escaped",
+            r"C:/checks/runs/../escaped",
+            r"\\?\C:\checks\runs\..\escaped",
+            r"\\?\C:\checks\runs/../escaped",
+            r"\\?\C:\checks\runs/..\escaped",
+            r"\\?\UNC\server\share\checks\../escaped",
+            r"\\?\C:\checks/./runs",
+            r"\\?\C:\checks\..",
+        ] {
+            assert!(has_dot_component(path, '\\'), "{path}");
+        }
+        assert!(!has_dot_component(r"\\?\C:\.cache\checks..old", '\\'));
+        assert!(!has_dot_component(r"/tmp/checks\..\name", '/'));
+    }
 }
