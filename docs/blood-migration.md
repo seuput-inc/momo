@@ -1959,3 +1959,4 @@ Each mutation changes one line in a disposable copy before the original passes.
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
 | --- | --- | ---: | ---: | --- | ---: |
 | pool_ref | accountModelRefKey | 360 | 37.21 | include only empty provider paths | 240 |
+| pool_read | roleModels | 63 | 65.84 | read alternates from a different role | 42 |

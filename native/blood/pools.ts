@@ -1,4 +1,11 @@
-import { accountModelRefKey } from "../../src/shared/orchestration";
+import {
+	type AccountModelRef,
+	accountModelRefKey,
+	emptyOrchestrationConfig,
+	ORCHESTRATION_ROLES,
+	type OrchestrationConfig,
+	roleModels,
+} from "../../src/shared/orchestration";
 import type { Compare } from "./verify";
 
 export function verifyPools(compare: Compare) {
@@ -10,4 +17,45 @@ export function verifyPools(compare: Compare) {
 		),
 	);
 	compare("pool_ref", saved, accountModelRefKey);
+	// Keep original references in a table so optional speed, effort and provider
+	// fields survive arbitrary moves, including equal keys with different settings.
+	const refs: AccountModelRef[] = [
+		{ accountId: "a", modelId: "nova", speed: "fast" },
+		{ accountId: "b", modelId: "moon", subProvider: "demo", effort: "high" },
+		{ accountId: "a", modelId: "nova", speed: "standard", effort: "low" },
+		{ accountId: "다", modelId: "별", subProvider: null },
+	];
+	const index = (ref: AccountModelRef) => refs.indexOf(ref);
+	const chains = (entries: Record<string, AccountModelRef[]>) =>
+		Object.entries(entries).map(([role, models]) => ({ role, models: models.map(index) }));
+	const state = (config: OrchestrationConfig) => ({
+		primary: Object.fromEntries(
+			ORCHESTRATION_ROLES.filter(role => config[role] !== undefined).map(role => [
+				role,
+				config[role] ? index(config[role]) : null,
+			]),
+		),
+		alternates: config.roleAlternates ? chains(config.roleAlternates) : null,
+	});
+	const lists = [[], [refs[0]], [refs[1], refs[2]], [refs[0], refs[1], refs[0]], refs, [...refs].reverse()];
+	const configs: OrchestrationConfig[] = [
+		emptyOrchestrationConfig(),
+		{ fallback: emptyOrchestrationConfig().fallback },
+		{ ...emptyOrchestrationConfig(), roleAlternates: {} },
+	];
+	for (const [i, models] of lists.entries()) {
+		const config = emptyOrchestrationConfig();
+		config.roleAlternates = { future: [refs[3]] };
+		for (const [j, role] of ORCHESTRATION_ROLES.entries()) {
+			if ((i + j) % 3 !== 0) config[role] = refs[(i + j) % refs.length];
+			if ((i + j) % 4 !== 0) config.roleAlternates[role] = models;
+		}
+		configs.push(config);
+	}
+	const reads = configs.flatMap(config => ORCHESTRATION_ROLES.map(role => ({ config, role })));
+	compare(
+		"pool_read",
+		reads.map(({ config, role }) => ({ state: state(config), role })),
+		(_, i) => roleModels(reads[i].config, reads[i].role).map(index),
+	);
 }

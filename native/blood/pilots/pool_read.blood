@@ -1,0 +1,40 @@
+namespace pilots.pool_read
+
+@derive(std.Json)
+pub struct Chain { role: str, models: Vec<u64> }
+
+@derive(std.Json)
+pub struct State { primary: Map<str, Option<u64>>, alternates: Option<Vec<Chain>> = .None }
+
+@derive(std.Json)
+struct Request { state: State, role: str }
+
+pub fn models(state: State, role: str) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    if state.primary.lookup(role) is .Some(first) && first is .Some(id) { out.push(id) }
+    if state.alternates is .Some(rows) {
+        for row in rows {
+            if row.role != role { continue }
+            for id in row.models { out.push(id) }
+            break
+        }
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Request, Vec<u64>>({ q => models(q.state, q.role) })?
+}
+
+test "alternates are retained without a primary" {
+    let row = Chain { role: "worker", models: [1, 1] }
+    let s = State { primary: Map.new<str, Option<u64>>(), alternates: .Some([row]) }
+    assert models(s, "worker") == [1, 1]
+}
+test "a primary comes before alternates" {
+    let first = Map.new<str, Option<u64>>()
+    first.insert("worker", .Some(0))
+    let row = Chain { role: "worker", models: [2, 3] }
+    let s = State { primary: move first, alternates: .Some([row]) }
+    assert models(s, "worker") == [0, 2, 3] && models(s, "curator").is_empty()
+}
