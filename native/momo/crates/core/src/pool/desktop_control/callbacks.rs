@@ -1534,10 +1534,13 @@ pub(super) async fn gui(tab: &str, tool: &str, args: Value) -> R<ToolOutcome> {
         .ok_or_else(gone)?;
     if tool == "gui_preview" {
         crate::browsing::relay::preview_args(&args, false).map_err(Fault::invalid_params)?;
-        let result = crate::remotebytes::preview_control(tab, &views, args).await?;
+        // Never send vault IDs or requests through a paired viewer's tunnel.
+        let vault = matches!(args["action"].as_str(), Some("vaultList" | "vaultFill"));
+        let views = if vault { &[][..] } else { &views[..] };
+        let result = crate::remotebytes::preview_control(tab, views, args).await?;
         return Ok(ToolOutcome {
             text: result.to_string(),
-            is_error: false,
+            is_error: vault && result.get("code").is_some(),
         });
     }
     if tool == "gui_terminal_read" {

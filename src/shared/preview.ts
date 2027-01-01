@@ -31,6 +31,7 @@ export const PREVIEW_PROFILES = "preview:profiles";
 /** Native app window to the local shell only. The password travels once, on save. */
 export const PREVIEW_VAULT = "preview:vault";
 export interface PreviewVaultEntry {
+	route?: { mode: "iframe" | "sso"; start: string };
 	id: string;
 	url: string;
 	account: string;

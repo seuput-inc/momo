@@ -87,7 +87,7 @@ const click = async (text: string, index = 0) => {
 async function savePassword(entry: { url: string; account: string; field: string }, secret: string) {
 	const form = document.querySelector("form[data-preview-vault]");
 	if (!form) throw new Error("missing password form");
-	const inputs = [...form.querySelectorAll("input")];
+	const inputs = [...form.querySelectorAll<HTMLInputElement>("input:not([data-vault-start])")];
 	const [url, account, field, password] = inputs;
 	if (!url || !account || !field || !password) throw new Error("missing inputs");
 	expect(password.getAttribute("type")).toBe("password");
@@ -153,6 +153,36 @@ describe("Preview profiles dialog", () => {
 		await click("Delete");
 		expect(calls).toEqual(["vaultList", "vaultSave", "vaultRemove"]);
 		expect(document.body.textContent).not.toContain(entry.url);
+	});
+
+	it.each(["iframe", "sso"] as const)("binds a saved %s password to the selected start URL", async mode => {
+		const start = "https://portal.example/app";
+		let saved = false;
+		await mount(
+			() => [],
+			vi.fn(),
+			async request => {
+				if (request.action === "vaultSave")
+					saved =
+						request.route?.mode === mode &&
+						request.route.start === start &&
+						request.url === "https://account.example/login";
+				return [];
+			},
+		);
+		await click("Manage passwords…");
+		const option = document.querySelector<HTMLElement>(`[data-vault-mode="${mode}"]`);
+		if (!option) throw new Error("missing sign-in mode");
+		await act(async () => option.click());
+		const input = document.querySelector<HTMLInputElement>("input[data-vault-start]");
+		if (!input) throw new Error("missing start URL");
+		input.value = start;
+		await savePassword(
+			{ url: "https://account.example/login", account: "Team", field: "pass" },
+			"synthetic-test-only",
+		);
+		expect(saved).toBe(true);
+		expect(document.querySelector("input[data-vault-start]")).toBeNull();
 	});
 
 	it("clears the password and hides even a reflected host error when saving fails", async () => {

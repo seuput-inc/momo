@@ -5817,6 +5817,11 @@ export const en: Record<string, string> = {
 	"panel.preview.vault.title": "Preview passwords",
 	"panel.preview.vault.description":
 		"Save passwords only for sites you trust. Each fill needs your approval. Momo opens a private Preview window and leaves sign-in to you.",
+	"panel.preview.vault.mode": "Sign-in method",
+	"panel.preview.vault.direct": "Direct",
+	"panel.preview.vault.iframe": "Embedded frame",
+	"panel.preview.vault.sso": "SSO",
+	"panel.preview.vault.start": "Starting HTTPS URL without a query or fragment",
 	"panel.preview.vault.url": "HTTPS sign-in URL without a query or fragment",
 	"panel.preview.vault.account": "Account label",
 	"panel.preview.vault.field": "Password field name",

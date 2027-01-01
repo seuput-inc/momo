@@ -350,6 +350,29 @@ pub fn preview_args(args: &Value, block_loopback: bool) -> Result<(), String> {
     };
     let selector = || short("selector", 1024);
     match args["action"].as_str() {
+        Some("vaultList" | "vaultFill") => {
+            if block_loopback {
+                return Err("vault_local_only".into());
+            }
+            let extra = match args.get("browser") {
+                None => 0,
+                Some(v) if v == "preview" => 1,
+                Some(v) if v == "ego-browser" => {
+                    return Err("vault_ego_browser_not_isolated".into());
+                }
+                _ => return Err("vault_invalid_browser".into()),
+            };
+            match args["action"].as_str() {
+                Some("vaultList") if count == 1 + extra => Ok(()),
+                Some("vaultFill")
+                    if count == 2 + extra
+                        && args["id"].as_str().is_some_and(preview_id::valid_id) =>
+                {
+                    Ok(())
+                }
+                _ => Err("vault_invalid_arguments".into()),
+            }
+        }
         Some("inspect") if count == 1 || (count == 2 && selector()) => Ok(()),
         Some("click") if count == 2 && selector() => Ok(()),
         Some("annotate") if count == 3 && selector() && short("text", 500) => Ok(()),
@@ -487,9 +510,19 @@ impl Rpc {
                 let args = call.params.as_ref().ok_or("Missing Preview action")?;
                 preview_args(args, self.block_loopback)?;
                 let mut step = Map::new();
-                step.insert("run".into(), json!("preview"));
                 step.insert("grant".into(), json!(call.method));
-                step.insert("params".into(), args.clone());
+                match args["action"].as_str() {
+                    Some("vaultList" | "vaultFill") => {
+                        step.insert("run".into(), args["action"].clone());
+                        if args["action"] == "vaultFill" {
+                            step.insert("reference".into(), args["id"].clone());
+                        }
+                    }
+                    _ => {
+                        step.insert("run".into(), json!("preview"));
+                        step.insert("params".into(), args.clone());
+                    }
+                }
                 Ok(Decision::Run(step))
             }
             "attach" => run("attach"),
@@ -883,6 +916,56 @@ fn extension_url(url: &str, token: &str) -> Option<String> {
         && parsed.password().is_none()
         && token_ok)
         .then(|| format!("ws://127.0.0.1:{port}/ext?token={token}"))
+}
+
+#[cfg(test)]
+#[test]
+fn common_vault_actions_require_local_grant_and_only_an_opaque_reference() {
+    let id = "1a3456789abcdef0123456789abcdef0";
+    let step = |args: Value, remote| {
+        Rpc {
+            frame: json!({"t":"rpc","op":"preview","id":-1,"method":"grant","params":args})
+                .to_string(),
+            binding: None,
+            sessions: vec![],
+            tab: 29,
+            disposed: false,
+            persistent_profile: false,
+            block_loopback: remote,
+        }
+        .run()
+    };
+    for args in [
+        json!({"action":"vaultList"}),
+        json!({"action":"vaultFill","id":id}),
+    ] {
+        let run = step(args.clone(), false);
+        assert_eq!(run["run"], args["action"]);
+        assert_eq!(run["grant"], "grant");
+        if args["action"] == "vaultFill" {
+            assert_eq!(run["reference"], id);
+        }
+        assert_eq!(step(args, true)["post"]["ok"], false);
+    }
+    for args in [
+        json!({"action":"vaultFill"}),
+        json!({"action":"vaultFill","id":"bad"}),
+        json!({"action":"vaultList","url":"synthetic-extra"}),
+        json!({"action":"vaultFill","id":id,"selector":"synthetic-extra"}),
+        json!({"action":"vaultFill","id":id,"approved":true}),
+        json!({"action":"vaultFill","id":id,"secret":"synthetic-extra"}),
+    ] {
+        let denied = step(args, false);
+        assert_eq!(denied["post"]["ok"], false);
+        assert!(!denied.to_string().contains("synthetic-extra"));
+    }
+    assert_eq!(
+        preview_args(
+            &json!({"action":"vaultFill","id":id,"browser":"ego-browser"}),
+            false
+        ),
+        Err("vault_ego_browser_not_isolated".into())
+    );
 }
 
 #[cfg(test)]

@@ -203,19 +203,30 @@ fn password_input(node: &Value) -> bool {
         && attribute(node, "type").is_some_and(|s| s.eq_ignore_ascii_case("password"))
 }
 
-/// Resolve a single named password input in the approved main document.
+/// Resolve a single named password input in the approved document.
 /// The host writes through this object, never through mutable keyboard focus.
-pub(super) async fn password_object(target: &Target<'_>, url: &str, field: &str) -> Option<String> {
-    let tree = target.command("Page.getFrameTree", json!({})).await.ok()?;
-    let frame = &tree["frameTree"]["frame"];
-    if frame["url"] != url || frame.get("unreachableUrl").is_some() {
-        return None;
-    }
-    let context = isolated_world(target, frame["id"].as_str()?).await.ok()?;
+pub(super) async fn password_object(
+    target: &Target<'_>,
+    url: &str,
+    field: &str,
+    child: Option<&str>,
+) -> Option<String> {
+    let tree;
+    let frame_id = if let Some(id) = child {
+        id
+    } else {
+        tree = target.command("Page.getFrameTree", json!({})).await.ok()?;
+        let frame = &tree["frameTree"]["frame"];
+        if !super::vault::matches_frame(frame, url) || frame.get("parentId").is_some() {
+            return None;
+        }
+        frame["id"].as_str()?
+    };
+    let context = isolated_world(target, frame_id).await.ok()?;
     let response=target.command("Runtime.callFunctionOn",json!({
         "executionContextId":context,
-        "functionDeclaration":"async function(url,field){if(document.readyState==='loading')await new Promise(resolve=>document.addEventListener('DOMContentLoaded',resolve,{once:true}));const matches=document.getElementsByName(field);return window===top && isSecureContext && location.href===url && matches.length===1 ? matches[0] : null}",
-        "arguments":[{"value":url},{"value":field}],"awaitPromise":true
+        "functionDeclaration":"async function(url,field,child){if(document.readyState==='loading')await new Promise(resolve=>document.addEventListener('DOMContentLoaded',resolve,{once:true}));const matches=document.getElementsByName(field);return (window!==top)===child && isSecureContext && location.href===url && matches.length===1 ? matches[0] : null}",
+        "arguments":[{"value":url},{"value":field},{"value":child.is_some()}],"awaitPromise":true
     })).await.ok()?;
     let object = response.pointer("/result/objectId")?.as_str()?;
     let described = target
