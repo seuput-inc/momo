@@ -3522,3 +3522,102 @@ async fn restored_live_dispatches_without_attribution_notify_once_and_keep_the_t
     }
     assert_eq!(counts, [1, 1, 1, 1], "legacy, remote, batch, attachment");
 }
+
+#[tokio::test]
+async fn a_closed_cross_review_only_releases_the_merged_workers_builds() {
+    use crate::agentctl::journal::{
+        bots::{BotRecord, BotWorker, WorkerOrigin},
+        items::{ItemLink, ItemStage},
+        session_fates::{FatedSession, fate_by},
+    };
+
+    let root = Scratch::new();
+    let (control, _) = rig_files(
+        json!({"enabled":true,"tabs":[]}),
+        Caps::default(),
+        &retire_files(&root),
+        main_of(|_, _| None),
+    );
+    let path = root.0.to_str().unwrap();
+    let branch = "momo/agent/worker";
+    let review = root.0.join("review.jsonl");
+    std::fs::write(&review, agent_run("APPROVE").to_string()).unwrap();
+    let reviewer = review.to_str().unwrap();
+    let opener = "/s/bot.jsonl";
+    let worker = |session: &str, branch| BotWorker {
+        session: session.into(),
+        origin: Some(WorkerOrigin::Opened),
+        opened_by_session: Some(opener.into()),
+        cwd: path.into(),
+        branch,
+        ..Default::default()
+    };
+    control.bots().add(BotRecord {
+        id: "bot-ada".into(),
+        name: "Ada".into(),
+        workers: vec![
+            worker("worker", Some(branch.into())),
+            worker(reviewer, None),
+        ],
+        ..Default::default()
+    });
+    finished_item(&control, "item", "working", work("worker", "tab"));
+    control
+        .items()
+        .change("item", |item| {
+            item.stage = Some(ItemStage::Merge);
+            for target in ["worker", reviewer] {
+                item.links.push(ItemLink {
+                    kind: "session".into(),
+                    target: target.into(),
+                    ..Default::default()
+                });
+            }
+        })
+        .unwrap();
+    let closed = FatedSession {
+        ids: vec!["review-tab".into()],
+        path: Some(reviewer.into()),
+        opened_by_session: Some(opener.into()),
+        opened_by_device: Some(String::new()),
+        cwd: path.into(),
+        ..Default::default()
+    };
+    let catalog = [json!({"path":reviewer,"cwd":path,"status":"unknown"})];
+    let held = || {
+        let users = control.merged_build_users(path, branch).unwrap();
+        control.working_folders(&users, &catalog).contains(path)
+    };
+    assert!(held(), "unknown alone proves nothing");
+    control.fates().closed(closed.clone(), fate_by::PERSON);
+    assert!(held());
+    control.fates().closed(closed.clone(), fate_by::WORKER_DONE);
+    assert!(
+        !held(),
+        "the closed review still pins its borrowed checkout"
+    );
+    assert!(control.build_users().unwrap().uses_session(reviewer));
+    assert!(control.checkout_users().unwrap().uses_session(reviewer));
+    let world = World::new(
+        &control,
+        json!({"enabled":true,"tabs":[
+            tab("review-tab",json!({"sessionPath":reviewer,"cwd":path}))
+        ]}),
+    );
+    assert!(held(), "the reviewer reopened");
+    world.change(|state| state["tabs"] = json!([]));
+    assert!(!held());
+    control.fates().closed(closed.clone(), fate_by::PERSON);
+    assert!(held(), "a later manual close supersedes the old proof");
+    control.fates().closed(closed, fate_by::WORKER_DONE);
+    assert!(!held());
+    let file = std::fs::File::options().write(true).open(&review).unwrap();
+    let old = file.metadata().unwrap().modified().unwrap();
+    file.set_modified(old + std::time::Duration::from_secs(3600))
+        .unwrap();
+    assert!(held(), "the review ran again after its close");
+    file.set_modified(old).unwrap();
+    assert!(!held());
+    finished_item(&control, "other", "waiting", work(reviewer, "review-tab"));
+    assert!(held(), "another item's claim stays");
+}

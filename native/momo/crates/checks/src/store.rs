@@ -19,6 +19,8 @@ use std::time::UNIX_EPOCH;
 use serde::{Deserialize, Serialize};
 
 pub const DIR_ENV: &str = "MOMO_CHECKS_DIR";
+#[cfg(target_os = "macos")]
+mod retention;
 /// Runs kept per check (repository and command); older ones go once a newer run of it starts.
 const KEEP_RUNS: usize = 10;
 /// Runs per check that keep their `inputs.tsv` (only the newest are ever compared with).
@@ -585,13 +587,15 @@ impl Store {
             {
                 continue;
             }
-            if at >= KEEP_RUNS {
+            // On macOS the common idle pass protects recent and open records,
+            // including after the eleventh run of this command.
+            if !cfg!(target_os = "macos") && at >= KEEP_RUNS {
                 let _ = fs::remove_dir_all(self.run_dir(&run.id));
-            } else {
-                let path = self.file(&run.id, "inputs.tsv");
-                if plain_metadata(&path).is_some_and(|m| m.is_file()) {
-                    let _ = fs::remove_file(path);
-                }
+                continue;
+            }
+            let path = self.file(&run.id, "inputs.tsv");
+            if plain_metadata(&path).is_some_and(|m| m.is_file()) {
+                let _ = fs::remove_file(path);
             }
         }
     }

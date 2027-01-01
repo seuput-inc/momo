@@ -282,11 +282,7 @@ impl Worker {
     ) -> R<Next> {
         // This exception exists only on the verified integrated-tip path.
         // Capture the exact identity for every subsequent assignment recheck.
-        let (path, branch) = (self.path.clone(), self.branch.clone());
-        let users = BuildSweep::holding(ctx, control.clone(), move |control| {
-            control.merged_build_users(&path, &branch)
-        })
-        .await?;
+        let users = BuildSweep::merged(ctx, control.clone(), &self.path, &self.branch).await?;
         if users.working.uses_branch(&self.branch) || users.protected(&self.path) {
             crate::disk::report_build_hold(Path::new(&self.path), "open_item");
             return Ok(Next::Retry);

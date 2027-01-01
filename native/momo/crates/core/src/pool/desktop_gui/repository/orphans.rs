@@ -168,7 +168,7 @@ impl Pass<'_> {
 
     /// No Git registration is reconstructed. Every ordinary file must be
     /// byte-identical to the merged commit and retain its identity while
-    /// the folder is held aside. A linked, ignored or extra file vetoes it.
+    /// the folder is held aside. An unverified link, ignored file or extra file vetoes it.
     #[cfg(unix)]
     async fn retire(&self, tree: &Orphan, claim: &super::Claim, tip: &str) -> R<Option<Outcome>> {
         let (repo, path, name) = (&tree.primary, &tree.path, &tree.branch);

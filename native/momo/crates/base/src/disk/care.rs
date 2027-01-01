@@ -783,11 +783,20 @@ impl Desktop {
         }
         if checks {
             let scope = self.scope.clone();
-            let (inputs, sweep) = blocking(move || {
+            let (inputs, runs, sweep) = blocking(move || {
                 tree::live(&scope)?;
                 let temp = temp_sweep::sweep_report(&std::env::temp_dir(), SystemTime::now());
                 let inputs = prune_inputs(&scope)?;
-                Ok::<_, Fault>((inputs, temp))
+                #[cfg(target_os = "macos")]
+                let runs = momo_checks::check::prune_idle_runs(
+                    &momo_checks::check::checks_dir(),
+                    now_ms(),
+                    || scope.cancelled(),
+                );
+                #[cfg(not(target_os = "macos"))]
+                let runs = (0_u64, 0_usize);
+                tree::live(&scope)?;
+                Ok::<_, Fault>((inputs, runs, temp))
             })
             .await??;
             if let Err(error) = self.terminal_history(&mut tally).await {
@@ -804,6 +813,10 @@ impl Desktop {
             if inputs > 0 {
                 self.report("check-inputs", json!({"bytes":inputs}));
                 tally.add("check-inputs", inputs, 1);
+            }
+            if runs.1 > 0 {
+                self.report("check-runs", json!({"removed":runs.1,"bytes":runs.0}));
+                tally.add("check-runs", runs.0, runs.1);
             }
         }
 

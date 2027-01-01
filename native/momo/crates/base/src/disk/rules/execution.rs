@@ -85,8 +85,16 @@ impl PlanRow {
         {
             return Ok(false);
         }
+        let cutoff = self.cutoff(state, now);
+        #[cfg(unix)]
+        if removal::orphan::tracked_links(git, id, cutoff)
+            .await?
+            .is_none()
+        {
+            return Ok(false);
+        }
         Ok(
-            disk::facts::judge_worker(git, &id.primary, &id.path, self.cutoff(state, now))
+            disk::facts::judge_worker(git, &id.primary, &id.path, cutoff)
                 .await?
                 .is_some(),
         )

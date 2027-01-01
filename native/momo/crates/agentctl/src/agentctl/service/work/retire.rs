@@ -205,10 +205,25 @@ struct MergedWorker {
     generation: u64,
     session: String,
     tab: String,
+    reviews: HashMap<String, ClosedReview>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ClosedReview {
+    opener: String,
+    ids: Vec<String>,
+    at: u64,
+    stamp: FileStamp,
 }
 
 impl MergedWorker {
-    fn binding(items: &Items, receipts: &BuildUsers, bot: String, session: String) -> Option<Self> {
+    fn binding(
+        items: &Items,
+        receipts: &BuildUsers,
+        bot: String,
+        session: String,
+        mut reviews: HashMap<String, ClosedReview>,
+    ) -> Option<Self> {
         let item = items.session_owner(None, &session)?;
         let work = item.work.as_ref()?;
         let tab = work.accepted_tab.as_ref()?;
@@ -233,11 +248,34 @@ impl MergedWorker {
         {
             return None;
         }
+        // As in active_reviews, a cross review follows the current worker's
+        // link. A link from a previous generation cannot authorize this one.
+        let holder = item.links.iter().position(|link| {
+            link.kind == "session" && link.device.is_none() && work.names(&link.target)
+        });
+        reviews.retain(|name, proof| {
+            proof.opener == work.requested_by
+                && !work.names(name)
+                && holder.is_some_and(|index| {
+                    item.links
+                        .iter()
+                        .position(|link| {
+                            link.kind == "session" && link.device.is_none() && link.target == *name
+                        })
+                        .is_some_and(|review| review > index)
+                })
+                && !items.session_shared(None, name)
+                && proof
+                    .ids
+                    .iter()
+                    .all(|id| !items.revoked_worker(None, id, Some(name)))
+        });
         Some(Self {
             item: item.id.clone(),
             generation: work.generation,
             session,
             tab: tab.clone(),
+            reviews,
         })
     }
 }
@@ -285,7 +323,9 @@ impl BuildUsers {
                 && !self.merged.as_ref().is_some_and(|worker| {
                     worker.item == item.id
                         && link.device.is_none()
-                        && (link.target == worker.session || link.target == worker.tab)
+                        && (link.target == worker.session
+                            || link.target == worker.tab
+                            || worker.reviews.contains_key(&link.target))
                 })
                 && !item
                     .work
@@ -466,6 +506,62 @@ impl AgentControl {
         Some(users)
     }
 
+    /// A review borrows a checkout without acquiring its branch. Require a
+    /// matching local spawn, successful close and unchanged saved file. This
+    /// never clears a checkout or attests to who typed into that file.
+    fn closed_review(
+        &self,
+        state: &HostState,
+        receipts: &BuildUsers,
+        path: &str,
+        name: &str,
+        opener: String,
+    ) -> Option<ClosedReview> {
+        let fate = {
+            let fates = self.fates();
+            if fates.damaged {
+                return None;
+            }
+            fates.of(name, None)?
+        };
+        let child = &fate.session;
+        let journal =
+            super::super::sessions::native_history_ref(name, child.native_handle.as_ref());
+        let saved = journal.as_deref().unwrap_or(name);
+        if !state.enabled
+            || opener.is_empty()
+            || child.hidden
+            || child.cwd != path
+            || child.opened_by_device.as_deref() != Some("")
+            || child.opened_by_session.as_ref() != Some(&opener)
+            || fate.state != FateState::Closed
+            || fate.by != fate_by::WORKER_DONE
+            || !fate.at.is_finite()
+            || !scratch_idle(name, &child.ids, receipts, state)
+            || [name, saved].iter().any(|id| {
+                self.paired_worker_session(id) || self.host.holds(id, None) || deleted::asked(id)
+            })
+            || self.owed_saved(name, saved)
+        {
+            return None;
+        }
+        let stamp = self.stored_worker_stamp(saved)?;
+        let modified = stamp
+            .1
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_millis();
+        if stamp.0 == 0 || modified as f64 > fate.at {
+            return None;
+        }
+        Some(ClosedReview {
+            opener,
+            ids: fate.session.ids,
+            at: fate.at.to_bits(),
+            stamp,
+        })
+    }
+
     /// Only for the build pass proving the tip integrated under the checkout lock.
     /// A branch name, a session link or the merge stage alone proves no binding.
     pub fn merged_build_users(&self, path: &str, branch: &str) -> Option<BuildUsers> {
@@ -496,13 +592,40 @@ impl AgentControl {
                                     .is_some_and(|tree| tree.path == path && tree.branch == branch)
                         })
                 })
-                .map(|(bot, worker)| (bot.id.clone(), worker.session.clone()))
+                .map(|(bot, worker)| {
+                    let borrowed: Vec<_> = bot
+                        .workers
+                        .iter()
+                        .filter_map(|review| {
+                            if review.device.is_some()
+                                || review.cwd != path
+                                || review.branch.is_some()
+                                || review.origin != Some(WorkerOrigin::Opened)
+                            {
+                                return None;
+                            }
+                            Some((review.session.clone(), review.opened_by_session.clone()?))
+                        })
+                        .collect();
+                    (bot.id.clone(), worker.session.clone(), borrowed)
+                })
         };
         let mut users = self.receipt_users()?;
+        let owner = owner.map(|(bot, session, borrowed)| {
+            let reviews = borrowed
+                .into_iter()
+                .filter_map(|(name, opener)| {
+                    let proof = self.closed_review(&state, &users, path, &name, opener)?;
+                    Some((name, proof))
+                })
+                .collect();
+            (bot, session, reviews)
+        });
         {
             let items = self.items();
-            users.merged = owner
-                .and_then(|(bot, session)| MergedWorker::binding(&items, &users, bot, session));
+            users.merged = owner.and_then(|(bot, session, reviews)| {
+                MergedWorker::binding(&items, &users, bot, session, reviews)
+            });
             users.hold_builds(items.unfinished());
         }
         users.locate(self.bots().linked()?);

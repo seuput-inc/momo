@@ -967,6 +967,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unknown_review_status_neither_pins_an_idle_tree_nor_waives_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = dir.path().join("review.jsonl");
+        let review = || {
+            let id = session.clone();
+            move |tree: &Path| json!([{"path":id,"cwd":tree,"modified":"2020-01-01T00:00:00Z","status":"unknown","autoClosedChild":true}])
+        };
+        assert!(!swept(review(), async |_, _| {}).await);
+        fs::write(
+            &session,
+            r#"{"role":"user","content":"Please check this."}"#,
+        )
+        .unwrap();
+        assert!(!swept(review(), async |_, _| {}).await);
+        fs::write(&session, r#"{"role":"assistant","content":"APPROVE"}"#).unwrap();
+        assert!(swept(review(), async |_, _| {}).await);
+    }
+
+    #[tokio::test]
     async fn cleanup_distinguishes_empty_catalogs_from_incomplete_publications() {
         let (_profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
         let complete = json!({

@@ -932,6 +932,19 @@ impl<'a> BuildSweep<'a> {
         Self::holding(ctx, control, |control| control.checkout_users()).await
     }
 
+    async fn merged(
+        ctx: &'a super::Ctx,
+        control: crate::agentctl::service::AgentControl,
+        path: &str,
+        branch: &str,
+    ) -> R<Self> {
+        let (path, branch) = (path.to_owned(), branch.to_owned());
+        Self::holding(ctx, control, move |control| {
+            control.merged_build_users(&path, &branch)
+        })
+        .await
+    }
+
     async fn holding(
         ctx: &'a super::Ctx,
         control: crate::agentctl::service::AgentControl,
@@ -1518,12 +1531,31 @@ async fn sweep_in(
                 total.keep("open_item");
                 continue;
             }
-            let aside = {
+            let aside = async {
                 let _lock = checkout::lock(repo).await;
+                // The merge watcher and disk.clean may encounter the same
+                // outstanding Merge assignment. Only its integrated tip can
+                // bypass that assignment, never the 24-hour target pass.
+                if let BuildKind::Idle(_) = kind
+                    && let Some(branch) = branch.as_deref()
+                    && users.working.uses_branch(branch)
+                    && let Some(tip) =
+                        branches::integrated_worker_tip(&git, repo, wt, branch).await?
+                {
+                    let merged =
+                        BuildSweep::merged(&ctx, users.control.clone(), wt, branch).await?;
+                    if merged.working.excepts_merged_worker() {
+                        let kind = BuildKind::Merged { branch, tip: &tip };
+                        return merged
+                            .idle_artifacts(&git, repo, wt, kind, &scope, &|_| true)
+                            .await;
+                    }
+                }
                 users
                     .idle_artifacts(&git, repo, wt, kind, &scope, &|_| true)
                     .await
-            };
+            }
+            .await;
             let freed = match aside {
                 Ok(Reclaim::Ready(aside)) => aside.free_report(&scope).await,
                 Ok(Reclaim::Keep(reason)) => {

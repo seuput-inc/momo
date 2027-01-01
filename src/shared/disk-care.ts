@@ -51,6 +51,7 @@ export interface DiskUsage {
  * - `bun-transpiler-cache`: Bun's runtime transpiler cache cleared past its size bound;
  * - `npm-cache`: npm's cache cleared past its size bound while no npm ran;
  * - `check-inputs`: generated input lists and hash caches removed from idle checks;
+ * - `check-runs`: expired completed check records;
  * - `scratch`: a closed session's scratch folder removed, or its files no reply shows;
  * - `terminal-history`: saved terminal scrollback of a session that no longer exists, or not saved for 30 days;
  * - `temp-folders`: abandoned worker scratch, Playwright transforms and completed transfer folders;
@@ -65,6 +66,7 @@ export type DiskCareActionKind =
 	| "bun-transpiler-cache"
 	| "npm-cache"
 	| "check-inputs"
+	| "check-runs"
 	| "scratch"
 	| "terminal-history"
 	| "temp-folders"
