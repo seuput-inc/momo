@@ -1419,3 +1419,18 @@ with [question-history.ts](../src/renderer/lib/question-history.ts).
 | question_answer | historyAnswer | 2,952 | 30.21 | swap access and approval labels |
 | question_title | historyQuestion | 606 | 34.84 | misidentify legacy tool alias |
 | question_detail | readEnded | 488 | 34.70 | skip the next heading |
+| question_merge | mergeHistory | 896 | 33.39 | reverse time ordering |
+
+The answer cases cover comma-bearing labels, duplicate choices, repeated
+headings, multiline text and all five outcomes. TypeScript supplies normalized
+headings via questionLine. Translation requests use a fixture translator.
+Merge comparisons project keys, timestamps, device attribution and the
+pagination flag. They use nonnegative limits and lowercase ASCII keys for
+equal-time ordering, without live device reads or locale-specific collation.
+
+Five heavy jobs were waiting at startup with 11.4 GB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 6,643 | 247 | 259,356 |

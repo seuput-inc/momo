@@ -1,5 +1,11 @@
 import { questionLine } from "../../src/renderer/components/bots/items/item-model";
-import { historyAnswer, historyQuestion, readEnded, splitAnswer } from "../../src/renderer/lib/question-history";
+import {
+	historyAnswer,
+	historyQuestion,
+	mergeHistory,
+	readEnded,
+	splitAnswer,
+} from "../../src/renderer/lib/question-history";
 import type { EndedQuestion } from "../../src/shared/items-v2";
 import type { Compare } from "./verify";
 
@@ -84,5 +90,37 @@ export function verifyQuestions(compare: Compare) {
 		"question_detail",
 		detailed.map(row => ({ ...row, heads: row.question.decisions?.map(d => questionLine(d.question)) ?? [] })),
 		row => readEnded(row, translate),
+	);
+	const batches = Array.from({ length: 128 }, (_, seed) => {
+		const devices = [undefined, "studio", "phone"];
+		const feeds = devices.map((device, i) => ({
+			device,
+			deviceName: device ? device.toUpperCase() : undefined,
+			rows: Array.from({ length: (seed >> (2 * i)) % 4 }, (_, j) => ({
+				key: "abcdef"[(seed + i * 2 + j) % 6],
+				at: (seed + i + j) % 3,
+			})),
+			next: seed >= 64 && ((seed % 7) + 1) & (1 << i) ? { at: 1, number: 1 } : null,
+		}));
+		return seed % 2 ? feeds : [feeds[0], feeds[2], feeds[1]];
+	});
+	compare(
+		"question_merge",
+		batches.flatMap(feeds => [0, 1, 2, 3, 5, 6, 10].map(count => ({ feeds, count }))),
+		({ feeds, count }) => {
+			const { rows, more } = mergeHistory(
+				feeds.map(feed => ({ ...feed, rows: feed.rows.map(row => ({ ...sources[0], ...row })) })),
+				count,
+			);
+			return {
+				rows: rows.map(({ key, at, device, deviceName }) => ({
+					key,
+					at,
+					device: device ?? null,
+					deviceName: deviceName ?? null,
+				})),
+				more,
+			};
+		},
 	);
 }
