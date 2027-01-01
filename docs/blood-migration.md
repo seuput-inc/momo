@@ -1303,3 +1303,12 @@ Five heavy jobs were waiting at startup with about 13 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 14,083 | 222 | 231,605 |
+
+## Milestone 46
+
+[Layout fixtures](../native/blood/layouts.ts) compare remembered split operations
+with [split-layout.ts](../src/shared/split-layout.ts).
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| split_without | withoutSplitTab | 1,008 | 35.92 | retain only the removed tab |

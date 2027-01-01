@@ -46,6 +46,10 @@ fn inventory(input: Input) -> Inventory {
     result
 }
 
+pub fn tabs(node: Node) -> Vec<str> {
+    inventory(Input { node: node.clone(), query: "" }).tabs
+}
+
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     pilots.batch<Input, Inventory>(inventory)?
 }

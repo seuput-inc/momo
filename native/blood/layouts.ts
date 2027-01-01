@@ -16,6 +16,7 @@ import {
 	splitTabIds,
 	updateSplitRatio,
 	viewAfterPick,
+	withoutSplitTab,
 } from "../../src/shared/split-layout";
 import type { Compare } from "./verify";
 
@@ -260,4 +261,14 @@ export function verifyLayouts(compare: Compare) {
 	for (let i = 200; i <= 800; i++) gridRatios.add(i / 1000);
 	const grids = axes.flatMap(axis => Array.from(gridRatios, ratio => ({ axis, ratio })));
 	compare("split_grid", grids, ({ axis, ratio }) => splitGrid(axis, ratio));
+
+	const removals = trees.flatMap(split => [...splitTabIds(split), "missing"].map(tab => ({ split, tab })));
+	compare(
+		"split_without",
+		removals.map(({ split, tab }) => ({ node: pack(split), tab })),
+		({ tab }, i) => {
+			const rest = withoutSplitTab(removals[i].split, tab);
+			return rest ? pack(rest) : null;
+		},
+	);
 }
