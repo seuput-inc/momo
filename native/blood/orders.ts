@@ -1,3 +1,4 @@
+import { orderDevices } from "../../src/renderer/lib/device-order";
 import { moveInOrder, reorderProjects, withLocalProjectOrder } from "../../src/renderer/lib/project-order";
 import type { Compare } from "./verify";
 export function verifyOrders(compare: Compare) {
@@ -27,4 +28,6 @@ export function verifyOrders(compare: Compare) {
 	const projects = [...lists, ...lists.slice(1).map(keys => keys.map((key, i) => (i % 2 ? key : "host\n" + key)))];
 	const replacements = projects.flatMap(stored => lists.map(local => ({ stored, local })));
 	compare("order_local", replacements, ({ stored, local }) => withLocalProjectOrder(stored, local));
+	const devices = lists.flatMap(present => lists.map(saved => ({ present, saved })));
+	compare("order_devices", devices, ({ present, saved }) => orderDevices(present, saved));
 }

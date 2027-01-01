@@ -1,0 +1,31 @@
+namespace pilots.order_devices
+
+@derive(std.Json)
+struct Devices { present: Vec<str>, saved: Vec<str> }
+
+fn reconcile(q: Devices) -> Vec<str> {
+    let placed = Set.new<str>()
+    let ordered = Vec.new<str>()
+    for id in q.saved {
+        if q.present.contains(id) && !placed.contains(id) {
+            placed.insert(id.clone())
+            ordered.push(id.clone())
+        }
+    }
+    // Only the saved prefix is deduplicated.
+    for id in q.present {
+        if !placed.contains(id) { ordered.push(id.clone()) }
+    }
+    ordered
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Devices, Vec<str>>(reconcile)?
+}
+
+test "ignore stale and repeated ids" {
+    assert reconcile(Devices { present: ["a", "b"], saved: ["x", "b", "b"] }) == ["b", "a"]
+}
+test "unsaved duplicates stay" {
+    assert reconcile(Devices { present: ["a", "a"], saved: [] }) == ["a", "a"]
+}
