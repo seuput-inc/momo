@@ -1,4 +1,4 @@
-import { lastTidy, rowLineChanges, superseded } from "../../src/renderer/components/bots/memory-lines";
+import { lastTidy, rowLineChanges, superseded, undoMemoryLine } from "../../src/renderer/components/bots/memory-lines";
 import type { BotMemoryRow } from "../../src/shared/bots";
 import type { Compare } from "./verify";
 
@@ -46,4 +46,24 @@ export function verifyMemlines(compare: Compare) {
 		sets.flatMap(added => laterRows.map(later => ({ row: follow(added, []), later }))),
 		({ row, later }) => superseded(row, later),
 	);
+	const texts = ["", "a", "a\nb\na", "x\ny\n", "x\nx\nb", "\na\n", "한글🚀\r\na", "x\n한글🚀\nb\n"];
+	const edits = [
+		follow(["b"], ["a", "a"]),
+		follow(["a"], ["b", "a"]),
+		follow([""], ["한글🚀", ""]),
+		follow(["a", "b"], ["a", "a", "b"]),
+	];
+	const single = [undefined, ...edits].flatMap(row =>
+		rowLineChanges(row ?? follow(["a", ""], ["a", "b", "한글🚀"])).flatMap(change =>
+			texts.flatMap(current =>
+				laterRows.map(later => ({
+					current,
+					row,
+					later,
+					change: { ...change, after: change.kind === "removed" ? "x" : undefined },
+				})),
+			),
+		),
+	);
+	compare("memory_line", single, ({ current, change, row, later }) => undoMemoryLine(current, change, row, later));
 }

@@ -1,0 +1,60 @@
+namespace pilots.memory_line
+
+@derive(std.Json)
+pub struct Input {
+    current: str, change: pilots.memory_changes.Change,
+    row: Option<pilots.memory_changes.Row> = .None, later: Vec<pilots.memory_changes.Row>,
+}
+
+fn owed(q: Input, lines: Vec<str>) -> u64 {
+    let target = q.change.line
+    let .Some(row) = q.row else { return if lines.contains(target) { 0 } else { 1 } }
+    if pilots.memory_superseded.superseded(row, q.later) { return 0 }
+    let left: u64 = 0
+    for line in row.removed { if line == target { left += 1 } }
+    for next in q.later {
+        for line in next.added {
+            if left > 0 && line == target { left -= 1 }
+        }
+    }
+    left
+}
+
+pub fn undo(q: Input) -> str {
+    let lines = q.current.split("\n")
+    let out = Vec.new<str>()
+    if q.change.kind == "added" {
+        let skipped = false
+        for line in lines {
+            if !skipped && line == q.change.line { skipped = true; continue }
+            out.push(line.clone())
+        }
+        return std.text.join(out, "\n")
+    }
+    let copies = owed(q, lines)
+    if copies == 0 { return q.current.clone() }
+    let anchor = q.change.after.clone() ?? ""
+    let at: u64 = 0
+    if !anchor.is_empty() {
+        for i in 0..lines.len() {
+            if lines[i] == anchor { at = i + 1; break }
+        }
+    }
+    for i in 0..at { out.push(lines[i].clone()) }
+    for i in 0..copies { out.push(q.change.line.clone()) }
+    for i in at..lines.len() { out.push(lines[i].clone()) }
+    std.text.join(out, "\n")
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, str>(undo)?
+}
+
+test "remove only first copy" {
+    let change = pilots.memory_changes.Change { kind: "added", line: "a" }
+    assert undo(Input { current: "a\nb\na", change: change, later: [] }) == "b\na"
+}
+test "missing anchor restores at start" {
+    let change = pilots.memory_changes.Change { kind: "removed", line: "a", after: .Some("x") }
+    assert undo(Input { current: "b", change: change, later: [] }) == "a\nb"
+}
