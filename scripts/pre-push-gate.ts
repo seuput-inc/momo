@@ -32,12 +32,11 @@
  */
 import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
-import { homedir } from "node:os";
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { withoutGitSelectors } from "../src/shared/git-env";
-import { cargoEnv } from "./cargo";
+import { pinnedRustfmt } from "./cargo";
 import { biomeFiles, changedScope } from "./changed-scope";
 import { CAPTURED_TABLE_INPUT } from "./check-captured-tables";
 import { bundleSkipReason, PEER_CHECK, PEER_CONTRACT } from "./check-contracts";
@@ -408,38 +407,8 @@ async function copyChecks(root: string, tree: string, sha: string, plan: Plan): 
 // Check exactly the pushed sources, even when the local checkout has moved on.
 function checkRustfmt(tree: string): Promise<StepResult> {
 	const workspace = path.join(tree, WORKSPACE);
-	const { toolchain } = Bun.TOML.parse(fs.readFileSync(path.join(workspace, "rust-toolchain.toml"), "utf8"));
-	const channel = toolchain && typeof toolchain === "object" && "channel" in toolchain ? toolchain.channel : undefined;
-	if (typeof channel !== "string" || !/^\d+\.\d+\.\d+$/.test(channel))
-		throw new Error("rust-toolchain.toml does not pin an exact Rust release");
-	const exe = (name: string) => (process.platform === "win32" ? `${name}.exe` : name);
-	const rustup =
-		Bun.which("rustup", { PATH: process.env.PATH }) ?? Bun.which(path.join(homedir(), ".cargo/bin", exe("rustup")));
-	if (!rustup) throw new Error(`cannot verify Rust ${channel} without rustup`);
-	// Ask only for an installed toolchain. A rustup proxy could download missing components.
-	const pin = { RUSTUP_AUTO_INSTALL: "0", RUSTUP_TOOLCHAIN: channel, CARGO_NET_OFFLINE: "true" };
-	let cargo: string;
-	try {
-		cargo = execFileSync(rustup, ["which", "--toolchain", channel, "cargo"], {
-			cwd: workspace,
-			env: { ...process.env, ...pin },
-			encoding: "utf8",
-			stdio: ["ignore", "pipe", "pipe"],
-		}).trim();
-	} catch (error) {
-		throw new Error(`no installed cargo for Rust ${channel}: ${String(error)}`);
-	}
-	if (!path.isAbsolute(cargo)) throw new Error(`cannot resolve Rust ${channel}`);
-	const fmt = path.join(path.dirname(cargo), exe("cargo-fmt"));
-	const rustfmt = path.join(path.dirname(cargo), exe("rustfmt"));
-	for (const binary of [cargo, fmt, rustfmt])
-		if (!Bun.which(binary)) throw new Error(`Rust ${channel} cannot run ${binary}`);
-	return runStep(`rustfmt (Rust ${channel})`, [fmt, "fmt", "--all", "--check"], workspace, {
-		...cargoEnv(cargo),
-		...pin,
-		CARGO: cargo,
-		RUSTFMT: rustfmt,
-	});
+	const { channel, fmt, env } = pinnedRustfmt(workspace);
+	return runStep(`rustfmt (Rust ${channel})`, [fmt, "fmt", "--all", "--check"], workspace, env);
 }
 
 type Verdict = "passed" | "SKIPPED" | "FAILED";

@@ -1,8 +1,10 @@
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cargoEnv, cargoPath, rustcPath, rustupToolchainOf } from "./cargo";
+import { bunBin } from "./test-bun";
 
 const oldPath = process.env.PATH;
 const oldHome = process.env.HOME;
@@ -32,6 +34,28 @@ describe.skipIf(process.platform === "win32")("cargoPath", () => {
 		process.env.PATH = brew;
 		expect(cargoPath(tmp)).toBe(path.join(brew, "cargo"));
 	});
+});
+
+it.skipIf(process.platform === "win32")("resolves pinnedRustfmt without Clippy or a compiler", () => {
+	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "fmt-only-"));
+	try {
+		fs.writeFileSync(path.join(cwd, "rust-toolchain.toml"), '[toolchain]\nchannel = "1.2.3"\n');
+		exe(path.join(cwd, "rustup"), '[ "$*" = "which --toolchain 1.2.3 cargo" ] && echo "$PWD/cargo"');
+		for (const name of ["cargo", "cargo-fmt", "rustfmt"]) exe(path.join(cwd, name), "exit 42");
+		const script = `import { pinnedRustfmt } from ${JSON.stringify(path.join(import.meta.dirname, "cargo.ts"))};
+			const { channel, fmt, env } = pinnedRustfmt(process.cwd());
+			console.log(JSON.stringify([channel, fmt, env.RUSTFMT]));`;
+		const result = spawnSync(bunBin(), ["-e", script], {
+			cwd,
+			encoding: "utf8",
+			env: { ...process.env, PATH: cwd, HOME: cwd },
+		});
+		expect(result.status, result.stderr).toBe(0);
+		const root = fs.realpathSync(cwd);
+		expect(JSON.parse(result.stdout)).toEqual(["1.2.3", path.join(root, "cargo-fmt"), path.join(root, "rustfmt")]);
+	} finally {
+		fs.rmSync(cwd, { recursive: true, force: true });
+	}
 });
 
 it("budgets shared machines and respects Cargo parallelism on a dedicated runner", () => {
