@@ -1467,11 +1467,7 @@ impl AgentControl {
                     .bound_worker(None, Some(session))
                     .and_then(|(id, _)| store.get(id))
                     .is_some_and(|row| {
-                        row.can_recover(now)
-                            && bots
-                                .all()
-                                .iter()
-                                .any(|bot| bot.id == row.bot && !bot.paused && bot.moving.is_none())
+                        row.recovery_enabled(&bots, now)
                             && row.work.as_ref().is_some_and(|work| work.authorized())
                     })
             };

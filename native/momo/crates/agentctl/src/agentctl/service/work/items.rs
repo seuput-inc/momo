@@ -704,8 +704,16 @@ const WORKER_CLOSED: &str =
     "The worker closed without a result. Check the saved work before reassigning this item.";
 
 impl ItemRecord {
-    pub(super) fn can_recover(&self, now: f64) -> bool {
+    fn can_recover(&self, now: f64) -> bool {
         self.bot_status() == "working" && self.question.is_none() && !self.snoozed(now)
+    }
+
+    pub(super) fn recovery_enabled(&self, bots: &Bots, now: f64) -> bool {
+        self.can_recover(now)
+            && bots
+                .all()
+                .iter()
+                .any(|bot| bot.id == self.bot && !bot.paused && bot.moving.is_none())
     }
 
     // The bot still owns closure. A result goes to review, a terminal
@@ -2513,7 +2521,7 @@ impl AgentControl {
         let mut store = self.items();
         let mut changes = Vec::new();
         let mut mails = Vec::new();
-        for row in store.all_open().filter(|row| row.can_recover(now)) {
+        for row in store.all_open() {
             let Some(work) = row.work.as_ref().filter(|work| {
                 work.released && work.revoked && !work.review && work.device.is_none()
             }) else {
@@ -2522,10 +2530,7 @@ impl AgentControl {
             let Some(session) = work.session.as_deref() else {
                 continue;
             };
-            if !bots
-                .all()
-                .iter()
-                .any(|bot| bot.id == row.bot && !bot.paused && bot.moving.is_none())
+            if !row.recovery_enabled(&bots, now)
                 || worker_tab(&state, work).is_some()
                 || has_active_session(&state, row)
             {
@@ -2882,12 +2887,7 @@ impl AgentControl {
         if watched.is_some() && matches!(row.bot_status(), "review" | "merge" | "planned") {
             return Ok(false);
         }
-        if !row.can_recover(now)
-            || !bots
-                .all()
-                .iter()
-                .any(|bot| bot.id == row.bot && !bot.paused && bot.moving.is_none())
-        {
+        if !row.recovery_enabled(&bots, now) {
             return Ok(true);
         }
         drop(bots);
@@ -3049,6 +3049,7 @@ impl AgentControl {
         }
         let link = path.unwrap_or_else(|| caller.tab_id.clone());
         let mut changed = false;
+        let mut refresh = false;
         let result = ids.into_iter().try_for_each(|id| {
             // The same report once: an item that holds its event already is left as it is.
             if store.get(&id).is_some_and(|item| {
@@ -3062,7 +3063,8 @@ impl AgentControl {
             let updated = store.change(&id, |item| {
                 let start = item.evidence.len();
                 record_evidence(item, report, kind, text, checks, &runs);
-                if item.specification() != bindings[&id].1 {
+                let current = item.specification() == bindings[&id].1;
+                if !current {
                     for row in &mut item.evidence[start..] {
                         row.status = EvidenceStatus::Stale;
                     }
@@ -3075,7 +3077,7 @@ impl AgentControl {
                     keep_tokens(item, caller, tokens);
                     if item.can_recover(now)
                         && item.work.as_ref().is_some_and(|work| !work.review)
-                        && item.specification() == bindings[&id].1
+                        && current
                     {
                         match kind {
                             "done" => match parse_worker_result(Some(text)) {
@@ -3093,6 +3095,7 @@ impl AgentControl {
                                 .settle_worker(now, Some(&super::super::js::one_line(text, 600))),
                             _ => {}
                         }
+                        refresh |= item.bot_status() != "working";
                     }
                 }
             })?;
@@ -3101,7 +3104,7 @@ impl AgentControl {
         });
         drop(store);
         if changed {
-            self.items_changed(false);
+            self.publish_items(refresh, false);
         }
         result.map_err(|error: std::io::Error| {
             Fail::other(format!(
