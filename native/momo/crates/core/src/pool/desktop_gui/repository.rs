@@ -2526,6 +2526,10 @@ mod tests {
         drop(removal);
         assert!(ours.join("target/CACHEDIR.TAG").exists());
 
+        // This case tests the tab and claim. An unrelated partial macOS file listing
+        // would also veto the reclaim, as exercised by the inventory test below.
+        #[cfg(target_os = "macos")]
+        let _files = open_files::show(&real, &[open_files::Files::Unused]);
         let freed = aged_reclaim(&ctx, &args).await.unwrap();
         assert_eq!(freed["count"], 1, "{freed}");
         assert!(!ours.join("target").exists());
