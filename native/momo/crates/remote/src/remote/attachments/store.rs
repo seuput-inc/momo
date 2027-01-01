@@ -450,10 +450,15 @@ impl Store {
     ) -> Result<Reply, Refusal> {
         let key = key(sender, destination, &request.id)?;
         let store = self.clone();
-        blocking(move || store.apply(&key, request)).await
+        blocking(move || store.apply(&key, request, lock)).await
     }
 
-    fn apply(&self, key: &str, request: Request) -> Result<Reply, Refusal> {
+    fn apply(
+        &self,
+        key: &str,
+        request: Request,
+        admit: impl FnOnce(&Path) -> Result<File, Refusal>,
+    ) -> Result<Reply, Refusal> {
         request.validate()?;
         let _root = self.init()?;
         let dir = self.root.join(key);
@@ -463,7 +468,7 @@ impl Store {
             request.command,
             Command::Begin { .. } | Command::Resume { .. }
         ) {
-            Some(lock(&self.root)?)
+            Some(admit(&self.root)?)
         } else {
             None
         };

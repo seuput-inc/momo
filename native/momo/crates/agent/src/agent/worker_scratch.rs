@@ -489,6 +489,30 @@ mod tests {
     }
 
     #[test]
+    fn worker_scratch_reopens_with_a_duplicate_handle_only_after_the_last_owner_leaves() {
+        use std::sync::Arc;
+
+        let temp = tempfile::tempdir().unwrap();
+        let open = || Scratch::test_session(temp.path(), "worker");
+        let scratch = Arc::new(Scratch::open(temp.path(), None, false).unwrap());
+        scratch.bind("worker").unwrap();
+        let work = scratch.work.clone();
+        // A fork on another thread can keep this descriptor until exec.
+        let duplicate = {
+            let lease = scratch.lease.relock();
+            lease.lock.as_ref().unwrap().try_clone().unwrap()
+        };
+        let active = Arc::clone(&scratch);
+        drop(scratch);
+        assert_eq!(open().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        drop(active);
+        let resumed = open().unwrap();
+        assert_eq!(resumed.work, work);
+        drop(duplicate);
+        assert_eq!(open().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
     fn worker_scratch_restart_reclaims_the_lease_after_a_process_dies_without_drop() {
         const CHILD: &str = "MOMO_TEST_SCRATCH_RESTART";
         if let Some(temp) = std::env::var_os(CHILD) {
