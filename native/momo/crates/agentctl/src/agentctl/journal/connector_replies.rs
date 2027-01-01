@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{Clock, read_array, system_clock, write_text};
+use super::{Clock, system_clock, write_text};
 
 pub const REPLY_RECEIPTS_MAX: usize = 1000;
 pub const REPLY_RECEIPT_TTL_MS: f64 = 14.0 * 24.0 * 60.0 * 60_000.0;
@@ -40,6 +40,7 @@ pub enum Begun {
 pub struct ReplyReceipts {
     file: Option<PathBuf>,
     rows: Vec<Receipt>,
+    unreadable: bool,
     clock: Clock,
 }
 
@@ -49,14 +50,20 @@ impl ReplyReceipts {
     }
 
     pub fn with_clock(file: Option<PathBuf>, clock: Clock) -> Self {
-        let rows = file
-            .as_deref()
-            .map(read_array)
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|row| serde_json::from_value(row).ok())
-            .collect();
-        let mut receipts = ReplyReceipts { file, rows, clock };
+        // An unreadable journal may contain a pending or completed post. Treat it as
+        // unknown instead of replacing it with an empty history on the next send.
+        let loaded = match file.as_deref().map(std::fs::read) {
+            None => Some(Vec::new()),
+            Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+            Some(Err(_)) => None,
+            Some(Ok(bytes)) => serde_json::from_slice::<Vec<Receipt>>(&bytes).ok(),
+        };
+        let mut receipts = ReplyReceipts {
+            file,
+            clock,
+            unreadable: loaded.is_none(),
+            rows: loaded.unwrap_or_default(),
+        };
         receipts.age();
         receipts
     }
@@ -79,6 +86,9 @@ impl ReplyReceipts {
     }
 
     fn save(&self) -> Result<(), String> {
+        if self.unreadable {
+            return Err("Could not verify earlier connector replies".into());
+        }
         let Some(file) = &self.file else {
             return Ok(());
         };
@@ -90,16 +100,25 @@ impl ReplyReceipts {
         write_text(file, &super::stringify(rows), Some(0o600))
     }
 
+    /// Check before raising an approval. Only begin() reserves the post.
+    pub fn status(&mut self, key: &str) -> Begun {
+        if self.unreadable {
+            return Begun::Unsure;
+        }
+        self.age();
+        match self.rows.iter().find(|row| row.key == key) {
+            None => Begun::Fresh,
+            Some(row) if row.posted => Begun::Posted,
+            Some(_) => Begun::Unsure,
+        }
+    }
+
     /// Before a post: a reply already posted or begun answers so; a new one is recorded (on disk before it returns,
     /// so a crash during the post leaves it `Unsure`, never fresh again).
     pub fn begin(&mut self, key: &str, to: &str) -> Result<Begun, String> {
-        self.age();
-        if let Some(row) = self.rows.iter().find(|row| row.key == key) {
-            return Ok(if row.posted {
-                Begun::Posted
-            } else {
-                Begun::Unsure
-            });
+        let status = self.status(key);
+        if status != Begun::Fresh {
+            return Ok(status);
         }
         self.rows.push(Receipt {
             key: key.to_owned(),
@@ -139,6 +158,18 @@ mod tests {
     fn clock(at: &Arc<AtomicU64>) -> Clock {
         let at = Arc::clone(at);
         Arc::new(move || at.load(Ordering::SeqCst) as f64)
+    }
+
+    #[test]
+    fn messenger_routine_never_replaces_an_unreadable_post_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("connector-replies.json");
+        for invalid in ["[", "[{}]"] {
+            std::fs::write(&file, invalid).unwrap();
+            let mut journal = ReplyReceipts::new(Some(file.clone()));
+            assert_eq!(journal.begin("key", "place"), Ok(Begun::Unsure));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), invalid);
+        }
     }
 
     #[test]

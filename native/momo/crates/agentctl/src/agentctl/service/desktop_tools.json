@@ -1210,11 +1210,13 @@
           "to": {
             "type": "string",
             "maxLength": 300,
-            "description": "reply handle supplied after \"reply with momo_bot reply to\" (slack:, github:, linear:)."
+            "description": "reply handle supplied after \"reply with momo_bot reply to\" (telegram:, discord:, slack:, github:, linear:). The owner confirms each external reply before sending."
           },
           "service": {
             "type": "string",
             "enum": [
+              "telegram",
+              "discord",
               "slack",
               "github",
               "linear",
@@ -3448,6 +3450,8 @@
         "service": {
           "type": "string",
           "enum": [
+            "telegram",
+            "discord",
             "slack",
             "github",
             "linear",

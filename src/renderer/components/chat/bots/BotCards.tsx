@@ -11,8 +11,8 @@
  * - Bot request (FC71, `NativeChatBotRequestCard.tsx:1-186`, `NativeChatClientAskRequestCard.tsx:1-133`): a send or a
  *   report to `bot:<name>[@device]`, as "Asked <bot>" (or "Reported to", "Not sent to") with its subject; the bot's
  *   name opens it on this computer.
- * - Tool added (FC76, `NativeChatToolAddedCard.tsx:1-121`): `momo_app extensions.install_mcp`, with Sign in while
- *   the server needs one and Remove.
+ * - Tool added (FC76, `NativeChatToolAddedCard.tsx:1-121`): a reviewed skill or an MCP server with the
+ *   sign-in, connection test and removal actions applicable to the receipt.
  * - A bot chat's turn that ended in NO_REPLY folds to one quiet line that opens to its words.
  * - Run result (Orca's `bot-automation-result-note.ts`): a bot's own automation that ran on its own answers in the
  *   bot's home chat as a note; it draws as "<name> finished" with its first line, opening to the whole answer.
@@ -27,6 +27,7 @@ import type { AgentMessage } from "../../../../shared/rpc-types";
 import { parseScheduleResultNote } from "../../../../shared/schedule-result-note";
 import {
 	answerSurface,
+	type ConnectionState,
 	itemSurface,
 	moreItemsSurface,
 	offerSurface,
@@ -36,9 +37,11 @@ import {
 } from "../../../lib/a2ui/bot-card-surfaces";
 import { cx, resultBodyText, resultDetails } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
+import { momoActivityCall } from "../../../lib/learning-activity";
 import { MarkdownRenderer } from "../../../lib/markdown";
 import { useMinuteTick } from "../../../lib/now-tick";
 import { useTabRpc } from "../../../lib/tab-rpc";
+import { asRecord } from "../../../lib/wire-value";
 import {
 	botNamed,
 	botOfFolder,
@@ -47,6 +50,7 @@ import {
 	listedItemByNumber,
 	useBotsStore,
 } from "../../../stores/bots";
+import { useMcpSignIns } from "../../../stores/mcp-sign-in";
 import { useRuntimeTabId, useWorkspaceAccess } from "../../../stores/session-runtime-context";
 import { useTabsStore } from "../../../stores/tabs";
 import { toastError } from "../../../stores/toast";
@@ -63,6 +67,7 @@ import { CardFrame } from "../cards/CardFrame";
 import type { BotCardKind } from "./bot-card-kind";
 import { botTarget, itemAsksOwner, useCardHidden } from "./bot-card-kind";
 import { ensureHiddenCards, hideCardKind } from "./hidden-cards";
+import { InstallSummary, parseInstall, parseObject } from "./InstallSummary";
 import { withoutNoReplyTail } from "./quiet-turns";
 
 const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
@@ -499,31 +504,102 @@ function RequestCard({
 
 // ---- A tool the bot added (FC76) ---------------------------------------------------------------------------------
 
-function ToolAddedCard({ args, result }: { args: Record<string, unknown>; result: unknown }) {
+function connectionState(status: unknown, body: string): ConnectionState {
+	switch (status) {
+		case "signInRequired":
+		case "signingIn":
+		case "signedIn":
+		case "connected":
+		case "failed":
+		case "installed":
+			return status;
+		default:
+			// Older chats carry only the English server description.
+			return /needs (?:a )?sign-in/.test(body) ? "signInRequired" : "installed";
+	}
+}
+
+function ToolAddedCard({
+	toolName,
+	args,
+	result,
+}: {
+	toolName: string;
+	args: Record<string, unknown>;
+	result: unknown;
+}) {
 	const t = useT();
 	const rpc = useTabRpc();
-	const server = args.args && typeof args.args === "object" ? (args.args as Record<string, unknown>) : {};
-	const name = text(server.name);
-	const needsSignIn = /needs a sign-in/.test(resultBodyText(result));
-	const [state, setState] = useState<"added" | "signedIn" | "removed">("added");
-	const [busy, setBusy] = useState(false);
+	const tabId = useRuntimeTabId();
+	const call = momoActivityCall(toolName, args);
+	const skill = call?.tool === "momo_skill";
+	const oauth = call?.args.action === "extensions.mcp_sign_in";
+	const body = resultBodyText(result).trim();
+	const data = parseObject(skill ? body : body.slice(body.lastIndexOf("\n") + 1));
+	const info = asRecord(data?.momoInstall);
+	const install = parseInstall(skill ? { ...data, kind: "skill", name: data?.installed } : info);
+	const server = asRecord(call?.args.args);
+	const name = text(server?.name ?? server?.id) || install?.name;
+	const status = info?.status;
+	const completed = useMcpSignIns(s =>
+		status === "signingIn" && tabId
+			? s.recent.find(event => event.tabId === tabId && event.name === name && event.requestId === info?.requestId)
+			: undefined,
+	);
+	const [changed, setChanged] = useState<ConnectionState>();
+	const [busy, setBusy] = useState<string>();
+	if (!name || (install && name !== install.name) || (skill && !install)) return null;
+	const state =
+		completed?.status === "connected" ? "connected" : (changed ?? completed?.status ?? connectionState(status, body));
 	const removed = state === "removed";
-	const showSignIn = !removed && needsSignIn && state !== "signedIn";
+	const scope = install?.scope === "project" || install?.scope === "user" ? install.scope : undefined;
+	const detail = [
+		install?.transport?.toUpperCase(),
+		scope && t(`extDialog.scope.${scope}`),
+		state === "connected" && t("extDialog.nextTurn"),
+	]
+		.filter(Boolean)
+		.join(" · ");
 	async function run(action: string) {
-		if (busy || removed || (action !== "remove" && !(action === "signIn" && showSignIn))) return;
+		if (!name || busy || removed || skill || (action === "remove" && oauth)) return;
 		const signIn = action === "signIn";
-		setBusy(true);
+		if (!signIn && action !== "test" && action !== "remove") return;
+		setBusy(action);
 		try {
-			const res = await (signIn ? rpc.mcpReauth(name) : rpc.mcpAction(name, "remove"));
-			if (!res.success) throw new Error(res.error ?? (signIn ? "sign-in failed" : "remove failed"));
-			setState(signIn ? "signedIn" : "removed");
+			const res = await (signIn
+				? rpc.mcpReauth(name)
+				: action === "test"
+					? rpc.mcpTest({ name })
+					: scope
+						? rpc.mcpAction(name, "remove", scope)
+						: rpc.mcpAction(name, "remove"));
+			if (!res.success) throw new Error(res.error);
+			const response = asRecord(res.data);
+			if (action === "test" && response?.authRequired === true) {
+				setChanged("signInRequired");
+			} else if (response?.ok === false || (action === "test" && response?.ok !== true)) {
+				throw new Error(text(response?.error) || t("mcp.test.unknownError"));
+			} else if (action === "remove") {
+				setChanged("removed");
+			} else if (!signIn || (response?.ok === true && response.connected === true)) {
+				setChanged("connected");
+			} else {
+				setChanged(response?.ok !== true || response.connected === false ? "failed" : "signedIn");
+			}
 		} catch (error) {
+			if (action === "test") setChanged("failed");
 			toastError({
-				title: t(signIn ? "chat.botCards.tool.signInFailed" : "chat.botCards.tool.removeFailed"),
+				title: t(
+					signIn
+						? "chat.botCards.tool.signInFailed"
+						: action === "test"
+							? "mcp.test.failed"
+							: "chat.botCards.tool.removeFailed",
+				),
 				error,
 			});
 		} finally {
-			setBusy(false);
+			setBusy(undefined);
 		}
 	}
 	return (
@@ -532,7 +608,7 @@ function ToolAddedCard({ args, result }: { args: Record<string, unknown>; result
 				className="relative"
 				data-card-kind="tool-added"
 				label={name}
-				aria-busy={busy}
+				aria-busy={!!busy}
 				avatar={
 					<span className="flex size-7 items-center justify-center rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-popover) text-(--sc-text-muted)">
 						<Wrench aria-hidden className="size-(--sc-icon-sm)" />
@@ -543,19 +619,31 @@ function ToolAddedCard({ args, result }: { args: Record<string, unknown>; result
 					{busy && <Spinner size="sm" spin />}
 					<HideButton kind="toolsAdded" />
 				</div>
-				<div inert={busy} className={busy ? "opacity-60" : undefined}>
-					<A2uiSurface
-						className={cx(
-							FRAME_CONTENT,
-							busy && "[&_[data-a2ui-row]:first-child]:pe-12!",
-							"[&_[data-a2ui-surface]>div>:nth-child(2)]:font-mono",
-							removed &&
-								"[&_[data-a2ui-surface]>div>:nth-child(2)]:line-through [&_[data-a2ui-surface]>div>:nth-child(2)]:opacity-60",
-						)}
-						messages={toolSurface(t, name, removed, showSignIn)}
-						onAction={action => run(action.name)}
-					/>
-				</div>
+				{skill && install ? (
+					<div className="space-y-1 pe-7">
+						<p className="text-sc-sm text-(--sc-text-muted)">{t("extDialog.skillInstalled")}</p>
+						<InstallSummary install={install} />
+					</div>
+				) : (
+					<div inert={!!busy} className={busy ? "opacity-60" : undefined}>
+						<A2uiSurface
+							className={cx(
+								FRAME_CONTENT,
+								busy && "[&_[data-a2ui-row]:first-child]:pe-12!",
+								"[&_[data-a2ui-surface]>div>:nth-child(2)]:font-mono",
+								removed &&
+									"[&_[data-a2ui-surface]>div>:nth-child(2)]:line-through [&_[data-a2ui-surface]>div>:nth-child(2)]:opacity-60",
+							)}
+							messages={toolSurface(t, name, state, oauth, detail)}
+							onAction={action => run(action.name)}
+						/>
+					</div>
+				)}
+				{busy === "signIn" && (
+					<p role="status" className="text-sc-sm">
+						{t("extDialog.signingIn")}
+					</p>
+				)}
 			</CardFrame>
 		</div>
 	);
@@ -590,7 +678,7 @@ export function BotToolCard({
 		case "botRequests":
 			return <RequestCard args={args} failed={failed} result={result} toolName={toolName} />;
 		case "toolsAdded":
-			return <ToolAddedCard args={args} result={result} />;
+			return <ToolAddedCard args={args} result={result} toolName={toolName} />;
 		default:
 			return null;
 	}

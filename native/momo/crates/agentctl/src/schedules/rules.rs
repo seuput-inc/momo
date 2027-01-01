@@ -392,6 +392,31 @@ fn event_sound(event: Option<&Value>) -> bool {
         }
         // A bot's connectors (`routines/connectors.rs`): the account main keeps, who may ask, the bot's keyword.
         Some("slack") => account_sound(event) && askers_sound(event),
+        Some(service @ ("telegram" | "discord")) => {
+            use crate::routines::messenger::{valid_account, valid_id};
+            event
+                .get("account")
+                .and_then(Value::as_str)
+                .is_some_and(|account| valid_account(service, account))
+                && event
+                    .get("from")
+                    .and_then(Value::as_array)
+                    .is_some_and(|ids| {
+                        (1..=10).contains(&ids.len())
+                            && ids.iter().all(|id| id.as_str().is_some_and(valid_id))
+                    })
+                && if service == "discord" {
+                    event
+                        .get("channel")
+                        .and_then(Value::as_str)
+                        .is_some_and(valid_id)
+                } else {
+                    !event.contains_key("channel")
+                }
+                && event
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "source" | "account" | "channel" | "from"))
+        }
         Some("linear") => {
             account_sound(event)
                 && askers_sound(event)

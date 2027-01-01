@@ -13,12 +13,12 @@ use crate::agentctl::runtime::{same_bot_cwd, saved_bot_chat};
 use crate::schedules::rules::native_session_id;
 use serde_json::{Value, json};
 
-/// Only the room and Slack integrations can allocate private conversations outside Home.
+/// Only the room and connector integrations can allocate private conversations outside Home.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChatPurpose {
     Home,
     Room,
-    SlackThread,
+    ConnectorThread,
 }
 
 fn reply(folder: &str, path: &str, handle: Option<&ResumeHandle>) -> Value {
@@ -360,7 +360,7 @@ impl AgentControl {
         self.bots().all().iter().any(|bot| bot.is_home(session))
     }
 
-    /// A Slack thread's chat that became a bot's Home, by the person's pick or because the old Home is gone, is no
+    /// A connector thread's chat that became a bot's Home, by the person's pick or because the old Home is gone, is no
     /// longer that thread's: nothing typed there posts to it, and the thread's next ask opens a chat of its own.
     pub(super) fn release_home_threads(&self) {
         let schedules = self.bots().schedules_file();
@@ -393,7 +393,7 @@ impl AgentControl {
                 .iter()
                 .find(|bot| same_bot_cwd(&bot.folder, folder))
                 .cloned()
-                .ok_or_else(|| Fail::Tool("The bot of this Slack connector is gone.".into()))?;
+                .ok_or_else(|| Fail::Tool("The bot of this connector is gone.".into()))?;
             let profile = bots.profile().map(Path::to_path_buf);
             (
                 bot,
@@ -421,7 +421,9 @@ impl AgentControl {
         if !self.has_live_home(&bot) {
             self.open_home_chat(&bot.id).await?;
         }
-        let made = self.open_chat(&bot.id, ChatPurpose::SlackThread).await?;
+        let made = self
+            .open_chat(&bot.id, ChatPurpose::ConnectorThread)
+            .await?;
         let chat = made["path"]
             .as_str()
             .ok_or_else(|| Fail::Tool(format!("{} could not open a chat.", bot.name)))?;

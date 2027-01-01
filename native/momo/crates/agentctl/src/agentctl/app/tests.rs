@@ -369,6 +369,8 @@ struct World {
     writes: Vec<(String, Value)>,
     invoked: Vec<(String, Vec<Value>)>,
     rpcs: Vec<Value>,
+    delayed_login: bool,
+    event_sent: Arc<tokio::sync::Notify>,
     events: Vec<Value>,
     notes: Vec<String>,
     device: Option<String>,
@@ -425,9 +427,18 @@ impl AppPorts for Fake {
     }
     async fn rpc(&self, _caller: &str, command: &Value) -> Result<RpcResponse, PortError> {
         self.world().rpcs.push(command.clone());
+        if command["type"] == "mcp_reauth" && self.world().delayed_login {
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        }
         Ok(RpcResponse {
             success: true,
-            data: Some(json!({})),
+            data: Some(
+                self.world()
+                    .answers
+                    .get(command["type"].as_str().unwrap())
+                    .cloned()
+                    .unwrap_or(json!({})),
+            ),
             error: None,
         })
     }
@@ -469,6 +480,7 @@ impl AppPorts for Fake {
     }
     fn send(&self, _caller: &str, event: &Value) {
         self.world().events.push(event.clone());
+        self.world().event_sent.notify_one();
     }
     async fn confirm(&self, _caller: &str, _title: &str, message: &str) -> Result<bool, PortError> {
         let mut world = self.world();
@@ -1133,6 +1145,127 @@ async fn orchestration_set_refuses_what_the_models_do_not_offer_before_writing()
             == 1,
         "only the last call reached the write"
     );
+}
+
+#[tokio::test]
+async fn install_card_preset_shows_the_resolved_target_without_credential_headers() {
+    let fake = Fake::new();
+    let control = control(&fake);
+    let result = control
+        .run(
+            "tab",
+            Some(&json!("extensions.mcp_install_preset")),
+            Some(&json!({"id":"github"})),
+        )
+        .await
+        .unwrap();
+    let card = &fake.world().cards[0];
+    let data: Value = serde_json::from_str(card).unwrap();
+    assert_eq!(
+        data["momoInstall"],
+        json!({"kind":"mcp","name":"github","scope":"user","transport":"http"})
+    );
+    assert!(card.contains("GITHUB_TOKEN"));
+    for text in [card, &result] {
+        assert!(!text.contains("Authorization"));
+        assert!(!text.contains("Bearer"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn install_card_links_the_browser_completion_to_the_pending_request() {
+    let fake = Fake::new();
+    let control = control(&fake);
+    fake.world().delayed_login = true;
+    for (ok, connected, status) in [
+        (true, true, "connected"),
+        (true, false, "failed"),
+        (false, false, "failed"),
+    ] {
+        fake.world()
+            .answers
+            .insert("mcp_reauth".into(), json!({"ok":ok,"connected":connected}));
+        let result = control
+            .run(
+                "tab",
+                Some(&json!("extensions.mcp_sign_in")),
+                Some(&json!({"name":"docs"})),
+            )
+            .await
+            .unwrap();
+        let data: Value = serde_json::from_str(result.lines().last().unwrap()).unwrap();
+        let pending = &data["momoInstall"];
+        assert_eq!(pending["status"], "signingIn");
+        assert!(pending["requestId"].is_string());
+        assert!(fake.world().events.is_empty());
+        let sent = fake.world().event_sent.clone();
+        tokio::time::timeout(std::time::Duration::from_secs(10), sent.notified())
+            .await
+            .unwrap();
+        assert_eq!(
+            fake.world().events.pop().unwrap(),
+            json!({"kind":"mcp-sign-in","tabId":"tab","name":"docs","status":status,"requestId":pending["requestId"]})
+        );
+    }
+}
+
+#[tokio::test]
+async fn install_card_binds_target_scope_and_oauth_probe_to_the_existing_approval() {
+    let fake = Fake::new();
+    let control = control(&fake);
+    fake.world().manage = true;
+    fake.world().approve = false;
+    let args = json!({"name":"docs","transport":"http","url":"https://docs.example.test/mcp","scope":"project"});
+    refused(&control, "extensions.install_mcp", args.clone()).await;
+    assert!(fake.world().rpcs.is_empty());
+    let card: Value = serde_json::from_str(&fake.world().cards[0]).unwrap();
+    assert_eq!(
+        card["momoInstall"],
+        json!({"kind":"mcp","name":"docs","transport":"http","scope":"project"})
+    );
+    assert!(
+        card["message"]
+            .as_str()
+            .unwrap()
+            .contains("https://docs.example.test/mcp")
+    );
+    fake.world().approve = true;
+    fake.world().answers.insert(
+        "mcp_add".into(),
+        json!({"server":{"name":"docs","enabled":true,"authState":"required","transport":"http"}}),
+    );
+    let info = |text: String| {
+        serde_json::from_str::<Value>(text.lines().last().unwrap()).unwrap()["momoInstall"].clone()
+    };
+    let added = info(
+        control
+            .run("tab", Some(&json!("extensions.install_mcp")), Some(&args))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(added["status"], "signInRequired");
+    for (connected, status) in [(false, "failed"), (true, "connected")] {
+        fake.world().answers.insert(
+            "mcp_reauth".into(),
+            json!({"ok":true,"connected":connected,"toolCount":1}),
+        );
+        let signed = info(
+            control
+                .run(
+                    "tab",
+                    Some(&json!("extensions.mcp_sign_in")),
+                    Some(&json!({"name":"docs"})),
+                )
+                .await
+                .unwrap(),
+        );
+        assert_eq!(
+            signed,
+            json!({"kind":"oauth","name":"docs","status":status})
+        );
+        let card: Value = serde_json::from_str(fake.world().cards.last().unwrap()).unwrap();
+        assert_eq!(card["momoInstall"], json!({"kind":"oauth","name":"docs"}));
+    }
 }
 
 #[tokio::test]

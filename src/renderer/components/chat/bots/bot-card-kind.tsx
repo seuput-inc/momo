@@ -7,6 +7,7 @@ import { AGENT_CONTROL_TOOLS } from "../../../../shared/agent-control";
 import type { AgentMessage } from "../../../../shared/rpc-types";
 import { lazyChunk } from "../../../lib/chunk-load";
 import { resultDetails } from "../../../lib/format";
+import { momoActivityCall } from "../../../lib/learning-activity";
 import { useSessionRuntime } from "../../../stores/session-runtime-context";
 import { selectToolEntry, toolEntryKey, useToolsStore } from "../../../stores/tools";
 import { type ChatCardKind, ensureHiddenCards, useHiddenCards } from "./hidden-cards";
@@ -51,10 +52,16 @@ export function botCardOf(toolName: string, args: Record<string, unknown>): BotC
 		case AGENT_CONTROL_TOOLS.send:
 		case AGENT_CONTROL_TOOLS.report:
 			return botTarget(toolName, args) ? "botRequests" : null;
-		case AGENT_CONTROL_TOOLS.app:
-			return args.action === "extensions.install_mcp" ? "toolsAdded" : null;
-		default:
-			return null;
+		default: {
+			const call = momoActivityCall(toolName, args);
+			if (call?.tool === AGENT_CONTROL_TOOLS.skill && call.args.action === "install") return "toolsAdded";
+			return call?.tool === AGENT_CONTROL_TOOLS.app &&
+				["extensions.install_mcp", "extensions.mcp_install_preset", "extensions.mcp_sign_in"].includes(
+					text(call.args.action),
+				)
+				? "toolsAdded"
+				: null;
+		}
 	}
 }
 

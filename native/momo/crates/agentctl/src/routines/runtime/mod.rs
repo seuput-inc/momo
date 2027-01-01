@@ -8,6 +8,7 @@ mod git;
 mod github;
 mod google;
 mod linear;
+mod messenger;
 pub mod sessions;
 mod slack;
 mod watch;
@@ -181,6 +182,9 @@ impl Source {
                 "slack" => slack::run(&event, &context, &working).await,
                 "google" => google::run(&event, mark, &context, &working).await,
                 "linear" => linear::run(&event, mark, &context, &working, timing).await,
+                "telegram" | "discord" => {
+                    messenger::run(&event, mark, &context, &working, timing).await
+                }
                 _ => context.failure("could not start its trigger", Some("unknown source")),
             }
             drop(working);

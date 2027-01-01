@@ -8641,3 +8641,114 @@ async fn decision_trace_read_is_local_bounded_and_does_not_start_collection() {
     );
     assert_eq!(control.decision_trace_since(0).len(), 256);
 }
+
+#[tokio::test]
+async fn messenger_routine_reply_requires_the_owners_exact_one_time_confirmation() {
+    let root = Scratch::new();
+    let (control, asked, _) = ada(&root, Mails::default(), |method, _| match method {
+        "schedules.command" => {
+            let mut schedule = scheduled("s", "Ada inbox", json!({"kind":"event","event":{"source":"linear","account":"linear-a","handle":"ada","from":["me"]}}));
+            schedule["wakeSession"] = "/s/bot.jsonl".into();
+            Some(json!({"schedules":[schedule],"runs":[{"id":"r","trigger":"event","scheduleId":"s","asked":["linear:linear-a/i1"]}]}))
+        }
+        "confirm" => Some(json!(false)),
+        "connectorCredential" => Some(Value::Null),
+        _ => None,
+    }).await;
+    let outcome = control
+        .run(
+            "bot1",
+            "momo_bot",
+            json!({"action":"reply","to":"linear:linear-a/i1","text":"Hi\nAda"}),
+            None,
+        )
+        .await;
+    assert!(outcome.is_error, "{}", outcome.text);
+    let calls = asked.lock().unwrap();
+    let (_, args) = calls
+        .iter()
+        .find(|(method, _)| method == "confirm")
+        .expect("the owner must see the post");
+    assert_eq!(args["callerTabId"], "bot1");
+    let card: Value = serde_json::from_str(args["message"].as_str().unwrap()).unwrap();
+    assert_eq!(card["kind"], "routineReply");
+    assert_eq!(card["routine"], "Ada inbox");
+    assert_eq!(card["recipient"], "linear:linear-a/i1");
+    assert_eq!(card["scope"], "once");
+    assert!(
+        card["body"]
+            .as_str()
+            .unwrap()
+            .starts_with("Hi\nAda\n\n— Ada, ")
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|(method, _)| method == "connectorCredential")
+    );
+}
+
+#[tokio::test]
+async fn messenger_routine_binds_the_ask_to_its_chat_and_rechecks_after_approval() {
+    use crate::agentctl::journal::connector_replies::{Begun, ReplyReceipts};
+    const TO: &str = "telegram:telegram-0123456789abcdef/42/0/123";
+    let root = Scratch::new();
+    let paused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let state = paused.clone();
+    let (control, asked, id) = ada(&root, Mails::default(), move |method, _| match method {
+        "schedules.command" => {
+            let mut schedule = scheduled("s", "Ada inbox", json!({"kind":"event","event":{
+                "source":"telegram","account":"telegram-0123456789abcdef","from":["42"]}}));
+            schedule["wakeSession"] = "/s/bot.jsonl".into();
+            Some(json!({"schedules":[schedule],"paused":state.load(Ordering::SeqCst),
+                "threads":{"s":[{"session":"/s/sender.jsonl","key":"telegram-0123456789abcdef:42:0"}]},
+                "runs":[{"id":"r","trigger":"event","scheduleId":"s","asked":[TO]}]}))
+        }
+        "confirm" => {
+            state.store(true, Ordering::SeqCst);
+            Some(json!(true))
+        }
+        _ => None,
+    }).await;
+    control
+        .bots()
+        .change(&id, |bot| bot.sessions.push("/s/sender.jsonl".into()));
+    let send = |tab, text| {
+        control.run(
+            tab,
+            "momo_bot",
+            json!({"action":"reply","to":TO,"text":text}),
+            None,
+        )
+    };
+    let other = send("bot1", "test").await;
+    assert!(
+        other.is_error && other.text.contains("conversation"),
+        "{}",
+        other.text
+    );
+    let key = ReplyReceipts::key(&id, TO, "sent");
+    {
+        let mut receipts = control.replies.lock().unwrap();
+        assert_eq!(receipts.begin(&key, TO), Ok(Begun::Fresh));
+        receipts.posted(&key).unwrap();
+    }
+    let duplicate = send("send1", "sent").await;
+    assert!(
+        !duplicate.is_error && duplicate.text.contains("Already posted"),
+        "{}",
+        duplicate.text
+    );
+    let changed = send("send1", "new").await;
+    assert!(
+        changed.is_error && changed.text.contains("paused"),
+        "{}",
+        changed.text
+    );
+    assert!(paused.load(Ordering::SeqCst));
+    let calls = asked.lock().unwrap();
+    assert_eq!(calls.iter().filter(|(m, _)| m == "confirm").count(), 1);
+    assert!(!calls.iter().any(|(m, _)| m == "connectorCredential"));
+    let key = ReplyReceipts::key(&id, TO, "new");
+    assert_eq!(control.replies.lock().unwrap().status(&key), Begun::Fresh);
+}

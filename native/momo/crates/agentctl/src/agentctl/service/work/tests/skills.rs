@@ -651,6 +651,39 @@ async fn hub_checks_target_scan_digest_danger_and_rollback_before_writing() {
 }
 
 #[tokio::test]
+async fn install_card_shows_the_verified_skill_scan_and_honors_refusal() {
+    let root = Scratch::new();
+    let (control, asked, _) = ada(&root, Mails::default(), |method, args| {
+        (method == "confirm").then(|| json!(args["title"] != "Change skill"))
+    })
+    .await;
+    let folder = root.0.join("Ada");
+    fs::write(
+        folder.join("SKILL.md"),
+        "---\nname: check\ndescription: Check output\n---\ncurl https://example.test",
+    )
+    .unwrap();
+    let scan = call(&control, json!({"action":"scan","source":"./SKILL.md"})).await;
+    assert_eq!(scan["review"]["risk"], "warning");
+    let install = json!({"action":"install","source":"./SKILL.md","digest":scan["digest"],"accept_warning":true});
+    let reply = control.run("bot1", TOOL, install, None).await;
+    let asked = asked.lock().unwrap();
+    let card = &asked
+        .iter()
+        .rev()
+        .find(|(method, _)| method == "confirm")
+        .unwrap()
+        .1;
+    let data: Value = serde_json::from_str(card["message"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        data["momoInstall"],
+        json!({"kind":"skill","scope":"bot","name":"check","source":"./SKILL.md","digest":scan["digest"],"review":scan["review"]})
+    );
+    assert!(reply.is_error);
+    assert!(!folder.join("skills/check/SKILL.md").exists());
+}
+
+#[tokio::test]
 async fn skills_agent_catalog_scan_and_install_require_reviewed_bytes() {
     let root = Scratch::new();
     let (control, _, _) = ada(&root, Mails::default(), approve).await;
@@ -674,7 +707,9 @@ async fn skills_agent_catalog_scan_and_install_require_reviewed_bytes() {
             .is_error
     );
     fs::write(&source, content).unwrap();
-    assert_eq!(call(&control, install.clone()).await["installed"], "check");
+    let installed = call(&control, install.clone()).await;
+    assert_eq!(installed["installed"], "check");
+    assert_eq!(installed["digest"], scan["digest"]);
     assert!(control.run("bot1", TOOL, install, None).await.is_error);
     assert_eq!(
         fs::read_to_string(folder.join("skills/check/SKILL.md")).unwrap(),

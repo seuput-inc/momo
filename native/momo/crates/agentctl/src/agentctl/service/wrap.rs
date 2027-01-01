@@ -366,6 +366,12 @@ pub fn describe_frequency(frequency: &ScheduleFrequency) -> String {
                 ScheduleEvent::Calendar { lead_minutes, .. } => {
                     format!("{lead_minutes} min before each calendar event")
                 }
+                ScheduleEvent::Telegram { account, .. } => {
+                    format!("on a Telegram message through {account}")
+                }
+                ScheduleEvent::Discord { channel, .. } => {
+                    format!("on a Discord message in {channel}")
+                }
                 ScheduleEvent::Slack { account, .. } => {
                     format!("when someone asks in Slack through {account}")
                 }

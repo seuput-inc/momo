@@ -2746,6 +2746,7 @@ async fn h_extensions_install_mcp<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done 
 }
 
 async fn install_mcp<P: AppPorts>(ctx: Ctx<P>, name: String, config: Value, scope: &str) -> Done {
+    let card = mcp::target(&name, scope, &config["transport"]);
     let added = ctx
         .rpc(
             json!({"type": "mcp_add", "name": name, "config": config, "scope": scope}),
@@ -2757,14 +2758,18 @@ async fn install_mcp<P: AppPorts>(ctx: Ctx<P>, name: String, config: Value, scop
         Some(server) => mcp_server_line(server),
         None => format!("{}: added", name),
     };
-    let next = match server {
+    let (next, status) = match server {
         Some(server) if needs_sign_in(server) => {
-            format!(" {}", mcp_sign_in_next(&js_string(server.get("name"))))
+            (format!(" {}", mcp_sign_in_next(&name)), "signInRequired")
         }
-        _ => String::new(),
+        Some(server) if text_of(server.get("status")) == "connected" => {
+            (String::new(), "connected")
+        }
+        _ => (String::new(), "installed"),
     };
+    let receipt = mcp::receipt(card, status);
     Ok(ActionResult::changed(
-        format!("Added MCP server {}. {state}. {MCP_LIVE_NOTE}{next}", name),
+        format!("Added MCP server {name}. {state}. {MCP_LIVE_NOTE}{next}\n{receipt}"),
         "Added MCP server",
         "MCP 서버 추가",
         name,
@@ -2800,24 +2805,41 @@ async fn h_extensions_mcp_sign_in<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done 
     let mut login = login;
     let early = match tokio::time::timeout(MCP_SIGN_IN_EARLY, &mut login).await {
         Err(_) => {
-            // The handle is dropped: the login runs on and nobody waits for it.
+            // The agent gets its early answer. Retain the browser task so the card can
+            // show the probe outcome even if a later call signs in to the same server.
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT_LOGIN: AtomicU64 = AtomicU64::new(1);
+            let mut card = mcp::oauth(&name);
+            card["requestId"] = json!(format!(
+                "{}-{}",
+                now_ms(),
+                NEXT_LOGIN.fetch_add(1, Ordering::Relaxed)
+            ));
+            let mut event = json!({"kind":"mcp-sign-in","tabId":ctx.caller(),"name":name,"requestId":card["requestId"]});
+            tokio::spawn(async move {
+                let connected = matches!(login.await, Ok(Ok(result)) if result["ok"] == true && result["connected"] == true);
+                event["status"] = json!(if connected { "connected" } else { "failed" });
+                ctx.ui(event);
+            });
+            let receipt = mcp::receipt(card, "signingIn");
             return Ok(ActionResult::text(format!(
-                "Sign-in for MCP server {name} started: the person finishes it in the browser page that opened. When it succeeds the server is tested and every open session gets it (a Claude Code, Codex or Antigravity session from its next turn); check with extensions.mcp_servers."
+                "Sign-in for MCP server {name} started: the person finishes it in the browser page that opened. When it succeeds the server is tested. {MCP_LIVE_NOTE} Check with extensions.mcp_servers.\n{receipt}"
             )));
         }
         Ok(joined) => joined.map_err(|error| Fault::new("task_failed", error.to_string()))??,
     };
-    let tested = match (early.get("connected"), early.get("toolCount")) {
-        (Some(Value::Bool(true)), count) => {
-            format!(" It connects with {} tools.", js_string(count))
-        }
-        (Some(Value::Bool(false)), _) => format!(
-            " A test connection right after failed: {}.",
-            js_string(early.get("connectError"))
+    let (tested, status) = match (early.get("connected"), early.get("toolCount")) {
+        (Some(Value::Bool(true)), count) => (
+            format!(" It connects with {} tools.", js_string(count)),
+            "connected",
         ),
-        _ => String::new(),
+        (Some(Value::Bool(false)), _) => (
+            " A test connection right after failed.".to_owned(),
+            "failed",
+        ),
+        _ => (String::new(), "signedIn"),
     };
-    if early.get("ok") == Some(&Value::Bool(false)) {
+    if early["ok"] != true {
         let error = match early.get("error") {
             None | Some(Value::Null) => "unknown error".to_string(),
             other => js_string(other),
@@ -2826,8 +2848,9 @@ async fn h_extensions_mcp_sign_in<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done 
             "Sign-in for {name} did not finish: {error}."
         )));
     }
+    let receipt = mcp::receipt(mcp::oauth(&name), status);
     Ok(ActionResult::text(format!(
-        "Signed in to MCP server {name}.{tested} {MCP_LIVE_NOTE}"
+        "Signed in to MCP server {name}.{tested} {MCP_LIVE_NOTE}\n{receipt}"
     )))
 }
 

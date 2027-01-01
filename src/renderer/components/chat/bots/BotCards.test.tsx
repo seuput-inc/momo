@@ -5,8 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot } from "../../../../shared/bots";
 import type { AgentMessage } from "../../../../shared/rpc-types";
 import { scheduleResultNote } from "../../../../shared/schedule-result-note";
+import { applyAgentAppEvent } from "../../../lib/agent-app";
 import { I18nProvider } from "../../../lib/i18n";
 import { useBotsStore } from "../../../stores/bots";
+import { useMcpSignIns } from "../../../stores/mcp-sign-in";
 import { SessionRuntimeProvider } from "../../../stores/session-runtime-context";
 import { useToastStore } from "../../../stores/toast";
 import * as launch from "../../bots/bot-launch";
@@ -75,7 +77,7 @@ function note(id: string, text: string): AgentMessage {
 		timestamp: 1,
 	};
 }
-const rpc = { mcpReauth: vi.fn(), mcpAction: vi.fn() };
+const rpc = { mcpReauth: vi.fn(), mcpAction: vi.fn(), mcpTest: vi.fn() };
 const save = vi.fn();
 let root: Root;
 beforeEach(() => {
@@ -87,6 +89,7 @@ afterEach(async () => {
 	document.body.innerHTML = "";
 	launch.useBotDialogs.getState().close();
 	useBotsStore.getState().reset();
+	useMcpSignIns.setState({ recent: [] });
 	useHiddenCards.setState({ hidden: [] });
 	useToastStore.setState({ toasts: [] });
 	vi.restoreAllMocks();
@@ -111,6 +114,113 @@ async function click(element: Element | null | undefined) {
 	});
 }
 describe("bot card surfaces", () => {
+	it("applies a delayed OAuth result only to its own tab, server and sign-in request", async () => {
+		const text = JSON.stringify({
+			momoInstall: { kind: "oauth", name: "docs", status: "signingIn", requestId: "live" },
+		});
+		const event = {
+			kind: "mcp-sign-in",
+			tabId: "demo",
+			name: "docs",
+			requestId: "live",
+			status: "connected",
+		} as const;
+		await render(
+			<SessionRuntimeProvider runtime={{ tabId: "demo", command: vi.fn(), stores: new Map() }}>
+				<BotToolCard
+					kind="toolsAdded"
+					toolName="momo_app"
+					args={{ action: "extensions.mcp_sign_in", args: { name: "docs" } }}
+					result={{ content: [{ type: "text", text: `Sign-in has started.\n${text}` }] }}
+					failed={false}
+				/>
+			</SessionRuntimeProvider>,
+		);
+		expect(action("Remove")).toBeUndefined();
+		expect(action("Test connection")).toBeTruthy();
+		await act(async () => {
+			applyAgentAppEvent({ ...event, tabId: "another" });
+			applyAgentAppEvent({ ...event, name: "other" });
+			applyAgentAppEvent({ ...event, requestId: "previous" });
+			await vi.dynamicImportSettled();
+		});
+		expect(document.body.textContent).toContain("Waiting for sign-in");
+		await act(async () => {
+			applyAgentAppEvent(event);
+			await vi.dynamicImportSettled();
+		});
+		expect(document.body.textContent).toContain("Connected");
+		expect(action("Test connection")).toBeUndefined();
+	});
+	it("tests only the added server on demand and never mistakes HTTP authorization for a connection", async () => {
+		const text = JSON.stringify({
+			momoInstall: { kind: "mcp", name: "demo", scope: "user", transport: "http", status: "installed" },
+		});
+		await render(
+			<BotToolCard
+				kind="toolsAdded"
+				toolName="momo_app"
+				args={{ action: "extensions.install_mcp", args: { name: "demo" } }}
+				result={{ content: [{ type: "text", text }] }}
+				failed={false}
+			/>,
+		);
+		expect(rpc.mcpTest).not.toHaveBeenCalled();
+		rpc.mcpTest.mockResolvedValueOnce({ success: true, data: { ok: false, authRequired: true } });
+		rpc.mcpReauth.mockResolvedValueOnce({ success: true, data: { ok: true, connected: false } });
+		await click(action("Test connection"));
+		expect(rpc.mcpTest).toHaveBeenCalledExactlyOnceWith({ name: "demo" });
+		await click(action("Sign in"));
+		expect(document.body.textContent).toContain("Connection failed");
+		expect(action("Test connection")).toBeTruthy();
+		rpc.mcpAction.mockResolvedValueOnce({ success: true });
+		await click(action("Remove"));
+		expect(rpc.mcpAction).toHaveBeenCalledWith("demo", "remove", "user");
+	});
+	it("shows the installed skill with its reviewed scan, without MCP actions", async () => {
+		const text = JSON.stringify({
+			installed: "demo-skill",
+			scope: "project",
+			review: { risk: "pass", findings: [] },
+		});
+		await render(
+			<BotToolCard
+				kind="toolsAdded"
+				toolName="momo_skill"
+				args={{ action: "install" }}
+				result={{ content: [{ type: "text", text }] }}
+				failed={false}
+			/>,
+		);
+		expect(document.body.textContent).toContain("demo-skill");
+		expect(document.body.textContent).toContain("Passed");
+		expect(document.body.textContent).toContain("This project");
+		expect(action("Remove")).toBeUndefined();
+	});
+	it("only reports a live connection after OAuth confirms it, retaining sign-in after rejection", async () => {
+		const text = JSON.stringify({
+			momoInstall: { kind: "mcp", name: "demo", scope: "user", transport: "http", status: "signInRequired" },
+		});
+		await render(
+			<BotToolCard
+				kind="toolsAdded"
+				toolName="mcp__momo__momo_app"
+				args={{ action: "extensions.install_mcp" }}
+				result={{ content: [{ type: "text", text }] }}
+				failed={false}
+			/>,
+		);
+		expect(document.body.textContent).toContain("demo");
+		rpc.mcpReauth
+			.mockResolvedValueOnce({ success: true, data: { ok: false, error: "cancelled" } })
+			.mockResolvedValueOnce({ success: true, data: { ok: true, connected: true } });
+		await click(action("Sign in"));
+		expect(document.body.textContent).not.toContain("Connected");
+		await click(action("Sign in"));
+		expect(document.body.textContent).toContain("Connected");
+		expect(action("Sign in")).toBeUndefined();
+		expect(rpc.mcpReauth).toHaveBeenCalledWith("demo");
+	});
 	it("renders all four with one transcript frame each for the offer and tool, and keeps the draft literal", async () => {
 		await render(
 			<>

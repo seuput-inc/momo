@@ -267,6 +267,9 @@ async fn a_paired_caller_is_refused_before_a_picker_or_a_credential_write() {
     let dir = tempfile::tempdir().unwrap();
     for request in [
         json!({"action": "importSlack", "mode": "url"}),
+        json!({"action":"importMessenger","service":"telegram"}),
+        json!({"action":"importMessenger","service":"discord"}),
+        json!({"action":"removeMessenger","id":"telegram-0123456789abcdef"}),
         json!({"action": "importLinear"}),
         json!({"action": "signInGoogle"}),
         json!({"action": "removeSlack", "id": "slack-0123456789abcdef"}),

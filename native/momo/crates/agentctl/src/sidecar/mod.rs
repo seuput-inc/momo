@@ -811,6 +811,7 @@ impl LocalLane {
                     | "agent_control_aside"
                     | "agent_control_a2ui_call"
                     | "agent_control_a2ui_form"
+                    | "agent_control_confirm"
                     | "set_next_prompt_children"
             )
             || (spawn.is_some() && LocalCommand::is_page_abort(kind))

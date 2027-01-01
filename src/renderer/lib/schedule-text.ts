@@ -147,6 +147,9 @@ function eventSummary(event: ScheduleEvent, botName?: (path: string) => string |
 			].join("");
 		case "calendar":
 			return translate("schedules.event.calendar", { minutes: event.leadMinutes });
+		case "telegram":
+		case "discord":
+			return translate(`schedules.event.${event.source}`);
 		case "slack":
 			return translate("schedules.event.slack");
 		case "linear":

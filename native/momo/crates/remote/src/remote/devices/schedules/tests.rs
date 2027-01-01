@@ -152,6 +152,16 @@ fn projects_each_event_source_and_rejects_invalid_optional_fields() {
             json!("x".repeat(2001)),
         ),
         (
+            json!({"source":"telegram","account":"a","from":["42"]}),
+            "from",
+            json!([42]),
+        ),
+        (
+            json!({"source":"discord","account":"a","channel":"73","from":["42"]}),
+            "channel",
+            json!(73),
+        ),
+        (
             json!({"source":"slack","account":"a","from":[]}),
             "from",
             json!(vec![""; 11]),

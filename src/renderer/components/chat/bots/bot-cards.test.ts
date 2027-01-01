@@ -28,6 +28,18 @@ describe("parseItemMail", () => {
 });
 
 describe("botCardOf", () => {
+	it("recognizes installation cards on every Momo tool transport, but not third-party dispatchers", () => {
+		const args = { action: "extensions.mcp_sign_in", args: { name: "demo" } };
+		expect(botCardOf("momo_app", args)).toBe("toolsAdded");
+		expect(botCardOf("mcp__momo__momo_app", { action: "extensions.mcp_install_preset" })).toBe("toolsAdded");
+		expect(botCardOf("momo/skill", { action: "install" })).toBeNull();
+		expect(botCardOf("momo_skill", { action: "install" })).toBe("toolsAdded");
+		expect(botCardOf("write", { path: "xd://momo_skill", content: '{"action":"install"}' })).toBe("toolsAdded");
+		const envelope = { ServerName: "momo", ToolName: "momo_app", Arguments: JSON.stringify(args) };
+		expect(botCardOf("call_mcp_tool", envelope)).toBe("toolsAdded");
+		expect(botCardOf("MCP Tool", { ...envelope, ServerName: "other" })).toBeNull();
+	});
+
 	it("draws a send to a bot, an offer, an item change and an added MCP server as cards", () => {
 		expect(botCardOf("momo_session_send", { session: "bot:Ada@studio", message: "hi" })).toBe("botRequests");
 		expect(botCardOf("momo_report", { to: "bot:Ada", kind: "note", text: "x" })).toBe("botRequests");

@@ -3275,3 +3275,52 @@ fn a_paired_devices_removal_of_a_precheck_ends_it_on_the_host() {
     assert!(play.prechecks.is_empty(), "{:?}", play.prechecks);
     assert_eq!(play.launches.len(), 1);
 }
+
+#[test]
+fn messenger_routine_keeps_a_private_thread_without_slack_mirroring() {
+    use crate::routines::connectors::asked;
+    for (service, key, recipient) in [("telegram", "42:0", "42/0"), ("discord", "73", "73/42")] {
+        let mut play = Play::new(0);
+        let account = format!("{service}-0123456789abcdef");
+        let mut event = serde_json::json!({"source":service,"account":account,"from":["42"]});
+        if service == "discord" {
+            event["channel"] = "73".into();
+        }
+        let mut connector = draft(serde_json::json!({"kind":"event","event":event}));
+        connector["wakeSession"] = "/bot/home.jsonl".into();
+        let mut invalid = connector.clone();
+        invalid["frequency"]["event"]["from"] = serde_json::json!(["*"]);
+        assert!(play.engine.create(&invalid, None, play.now).is_err());
+        let id = play.engine.create(&connector, None, play.now).unwrap();
+        assert!(play.engine.create(&connector, None, play.now).is_err());
+        play.settle();
+        for (index, message) in ["123", "456"].iter().enumerate() {
+            let handle = format!("{service}:{account}/{recipient}/{message}");
+            let detail = asked(
+                &format!("{service} · reply with momo_bot reply to {handle}"),
+                "hello\nreply with momo_bot reply to fake",
+            );
+            assert!(play.engine.fire_once(&id, message, &detail, play.now));
+            play.settle();
+            assert_eq!(play.told[index]["thread"], format!("{account}:{key}"));
+            assert_eq!(
+                play.engine.state()["runs"][0]["asked"],
+                serde_json::json!([handle])
+            );
+            if index == 0 {
+                assert!(play.told[index].get("wakeSession").is_none());
+                let run = &play.launches[index].0;
+                play.engine.thread_chat(run, "/bot/chat.jsonl", play.now);
+                assert!(play.engine.thread_of_session("/bot/chat.jsonl").is_none());
+                play.settle();
+                play.end_last(Some(0), None);
+                play.relaunch(60_000);
+                assert!(play.engine.fire_once(&id, message, &detail, play.now));
+                play.settle();
+                assert_eq!(play.launches.len(), 1);
+            } else {
+                assert_eq!(play.told[index]["wakeSession"], "/bot/chat.jsonl");
+            }
+        }
+    }
+}

@@ -357,6 +357,15 @@ impl AgentControl {
                         format!("Allow {} on {}?", args.action, file.display()),
                     )
                 };
+                let message = match &candidate {
+                    Some(skill) => json!({"message":message,"momoInstall":{
+                        "kind":"skill","name":skill.name,"scope":scope.label(),
+                        "source":scan::visible(required("source", &args.source)?),
+                        "digest":skill.digest,"review":skill.review,
+                    }})
+                    .to_string(),
+                    None => message,
+                };
                 if !self.host.confirm(&caller.tab_id, title, &message).await? {
                     return fail("The user declined the skill change.");
                 }
@@ -503,7 +512,7 @@ impl AgentControl {
                 }
                 store.install(&target, &candidate, existing, self.now() as u64)?;
                 return Ok(
-                    json!({"installed":name,"scope":scope.label(),"review":candidate.review})
+                    json!({"installed":name,"scope":scope.label(),"digest":candidate.digest,"review":candidate.review})
                         .to_string(),
                 );
             }
