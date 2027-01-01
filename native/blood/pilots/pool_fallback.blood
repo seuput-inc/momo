@@ -1,0 +1,45 @@
+namespace pilots.pool_fallback
+
+@derive(std.Json)
+pub struct Filter { owners: Vec<str>, accountId: str }
+
+@derive(std.Json)
+pub struct Fallback {
+    enabled: bool, triggers: Vec<str>, defaultChain: Vec<u64>, roleChains: Vec<pilots.pool_read.Chain>,
+}
+
+@derive(std.Json)
+struct Request { fallback: Fallback, filter: Filter }
+
+pub fn keep(models: Vec<u64>, filter: Filter) -> Vec<u64> {
+    [id for id in models if id < filter.owners.len() && filter.owners[id] != filter.accountId]
+}
+
+pub fn prune(old: Fallback, filter: Filter) -> Fallback {
+    let rows = Vec.new<pilots.pool_read.Chain>()
+    for row in old.roleChains {
+        let kept = keep(row.models, filter)
+        if !kept.is_empty() {
+            rows.push(pilots.pool_read.Chain { role: row.role.clone(), models: move kept })
+        }
+    }
+    Fallback {
+        enabled: old.enabled, triggers: old.triggers.clone(),
+        defaultChain: keep(old.defaultChain, filter), roleChains: move rows,
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Request, Fallback>({ q => prune(q.fallback, q.filter) })?
+}
+
+test "all occurrences disappear without reordering other models" {
+    let filter = Filter { owners: ["a", "b", "a", "c"], accountId: "a" }
+    assert keep([0, 3, 2, 1, 3], filter) == [3, 1, 3]
+}
+test "empty role chains are dropped even if fallback is disabled" {
+    let row = pilots.pool_read.Chain { role: "worker", models: [] }
+    let old = Fallback { enabled: false, triggers: ["overloaded"], defaultChain: [], roleChains: [row] }
+    let result = prune(old, Filter { owners: [], accountId: "a" })
+    assert result.roleChains.is_empty() && !result.enabled && result.triggers == ["overloaded"]
+}

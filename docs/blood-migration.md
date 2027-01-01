@@ -1961,3 +1961,4 @@ Each mutation changes one line in a disposable copy before the original passes.
 | pool_ref | accountModelRefKey | 360 | 37.21 | include only empty provider paths | 240 |
 | pool_read | roleModels | 63 | 65.84 | read alternates from a different role | 42 |
 | pool_write | withRoleModels | 420 | 72.83 | repeat the primary in the alternate list | 350 |
+| pool_fallback | pruneAccountFromOrchestration fallback chains | 288 | 70.03 | retain only empty role chains | 288 |

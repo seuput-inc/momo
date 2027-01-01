@@ -2,8 +2,11 @@ import {
 	type AccountModelRef,
 	accountModelRefKey,
 	emptyOrchestrationConfig,
+	FALLBACK_TRIGGERS,
+	type FallbackConfig,
 	ORCHESTRATION_ROLES,
 	type OrchestrationConfig,
+	pruneAccountFromOrchestration,
 	roleModels,
 	withRoleModels,
 } from "../../src/shared/orchestration";
@@ -71,5 +74,34 @@ export function verifyPools(compare: Compare) {
 			const { config, role, models } = writes[i];
 			return state(withRoleModels(config, role, models));
 		},
+	);
+	const fallbackState = ({ enabled, triggers, defaultChain, roleChains }: FallbackConfig) => ({
+		enabled,
+		triggers,
+		defaultChain: defaultChain.map(index),
+		roleChains: chains(roleChains),
+	});
+	const policies = lists.flatMap(defaultChain =>
+		lists.flatMap(models =>
+			[true, false].map(enabled => ({
+				enabled,
+				triggers: enabled ? [...FALLBACK_TRIGGERS] : [],
+				defaultChain,
+				roleChains: { worker: models, review: [], curator: [...models].reverse(), future: defaultChain },
+			})),
+		),
+	);
+	const filters = ["a", "b", "다", "missing"].map(accountId => ({
+		owners: refs.map(ref => ref.accountId),
+		accountId,
+	}));
+	const pruning = policies.flatMap(fallback => filters.map(filter => ({ fallback, filter })));
+	compare(
+		"pool_fallback",
+		pruning.map(({ fallback, filter }) => ({ fallback: fallbackState(fallback), filter })),
+		({ filter }, i) =>
+			fallbackState(
+				pruneAccountFromOrchestration({ fallback: pruning[i].fallback }, filter.accountId).config.fallback,
+			),
 	);
 }
