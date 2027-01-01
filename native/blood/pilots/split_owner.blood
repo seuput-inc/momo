@@ -1,0 +1,29 @@
+namespace pilots.split_owner
+
+@derive(std.Json)
+pub struct Input { splits: Vec<pilots.split_inventory.Node>, tab: str }
+
+pub fn index(q: Input) -> Option<u64> {
+    for i in 0..q.splits.len() {
+        if pilots.split_inventory.tabs(q.splits[i]).contains(q.tab) { return .Some(i) }
+    }
+    .None
+}
+
+fn owner(q: Input) -> Option<pilots.split_inventory.Node> {
+    let .Some(i) = index(q) else { return .None }
+    .Some(q.splits[i].clone())
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Option<pilots.split_inventory.Node>>(owner)?
+}
+
+test "no remembered splits" { assert owner(Input { splits: [], tab: "a" }) is .None }
+test "a view identifies its session" {
+    let root = pilots.split_inventory.Node { axis: "rows", ratio: 0.5, children: [
+        pilots.split_inventory.Node { pane: .Some(pilots.split_placement.Leaf { tab: "a" }) },
+        pilots.split_inventory.Node { pane: .Some(pilots.split_placement.Leaf { tab: "b", view: .Some("preview") }) },
+    ] }
+    assert index(Input { splits: [root], tab: "b" }) == .Some(0)
+}

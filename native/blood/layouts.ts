@@ -6,6 +6,7 @@ import {
 	leafKey,
 	mapSplitTabs,
 	placeSplitLeaf,
+	rememberedSplitOf,
 	type SplitLayout,
 	type SplitLeaf,
 	type SplitNode,
@@ -271,4 +272,19 @@ export function verifyLayouts(compare: Compare) {
 			return rest ? pack(rest) : null;
 		},
 	);
+	const shelves: SplitLayout[][] = [[], ...Array.from({ length: 70 }, (_, i) => trees.slice(i * 3, i * 3 + 3))];
+	const lookups = shelves.flatMap(splits =>
+		[
+			...splits.map((split, i) => {
+				const ids = splitTabIds(split);
+				return ids[i % ids.length];
+			}),
+			"missing",
+		].map(tab => ({ splits, tab })),
+	);
+	const packed = lookups.map(({ splits, tab }) => ({ splits: splits.map(pack), tab }));
+	compare("split_owner", packed, ({ tab }, i) => {
+		const found = rememberedSplitOf(lookups[i].splits, tab);
+		return found ? pack(found) : null;
+	});
 }
