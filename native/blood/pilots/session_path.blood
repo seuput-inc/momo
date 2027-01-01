@@ -15,7 +15,24 @@ fn strip_extended(raw: str) -> str {
 
 // Relative paths and URI schemes stay literal, including a single-letter scheme.
 pub fn key(path: str, windows: bool) -> str {
-    if pilots.drive_path.drive(path) && path.byte(2) == 47 && path.len() > 3 && path.byte(3) == 47 { return path.clone() }
+    normalize_path(path, windows, false)
+}
+
+fn drive_scheme(path: str) -> bool {
+    pilots.drive_path.drive(path) && path.byte(2) == 47 && path.len() > 3 && path.byte(3) == 47
+}
+
+pub fn folder_key(path: str, windows: bool) -> Option<str> {
+    if !path.replace("\\", "/").split("/").contains("..") { return .Some(key(path, windows)) }
+    // Relative and URI paths have no filesystem anchor for a parent.
+    if drive_scheme(path) { return .None }
+    let result = normalize_path(path, windows, true)
+    if !result.starts_with("/") && !pilots.drive_path.windows(result) { return .None }
+    .Some(result.clone())
+}
+
+priv fn normalize_path(path: str, windows: bool, climb: bool) -> str {
+    if drive_scheme(path) { return path.clone() }
     let double = path.starts_with("//") && !path.starts_with("///")
     let raw = if windows && double { path.replace("/", "\\") } else { path.clone() }
     let p = strip_extended(raw)
@@ -34,7 +51,13 @@ pub fn key(path: str, windows: bool) -> str {
         prefix = parts[0].clone()
         start = 1
     }
-    let tail = [parts[i].clone() for i in start..parts.len() if parts[i] != "."]
+    let tail = Vec.new<str>()
+    for i in start..parts.len() {
+        if parts[i] == "." { continue }
+        if climb && parts[i] == ".." {
+            if tail.len() > 0 { tail.truncate(tail.len() - 1) }
+        } else { tail.push(parts[i].clone()) }
+    }
     let result = std.text.join([prefix, std.text.join(tail, sep)], sep)
     if !win && !double && !tail.contains("..") && tail.len() >= 2 && tail[0] == "private" &&
         (tail[1] == "var" || tail[1] == "tmp" || tail[1] == "etc") {

@@ -1086,3 +1086,12 @@ Ten heavy jobs were queued on resumption. Rust checks remain pending.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 8,092 | 182 | 146,484 |
+
+## Milestone 38
+
+[Profile fixtures](../native/blood/scopes.ts) use synthetic folders and worktrees.
+Folder containment resolves parent segments while session keys preserve them.
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| scope_within | [isPathWithin](../src/shared/session-path-match.ts) | 2,156 | 35.52 | invert normalized equality |

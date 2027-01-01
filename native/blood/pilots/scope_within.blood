@@ -1,0 +1,23 @@
+namespace pilots.scope_within
+
+@derive(std.Json)
+struct Query { folder: str, root: str, windows: bool }
+
+pub fn within(folder: str, root: str, windows: bool) -> bool {
+    if folder == root { return true }
+    let .Some(inside) = pilots.session_path.folder_key(folder, windows) else { return false }
+    let .Some(base) = pilots.session_path.folder_key(root, windows) else { return false }
+    if inside == base { return true }
+    let sep = if pilots.drive_path.windows(base) { "\\" } else { "/" }
+    if base.ends_with(sep) { return inside.starts_with(base) }
+    inside.starts_with("${base}${sep}")
+}
+
+fn check(q: Query) -> bool { within(q.folder, q.root, q.windows) }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, bool>(check)?
+}
+
+test "parents may leave the project" { assert !within("/p/../q", "/p", false) }
+test "parents stop at the share" { assert within("//host/share/../../q", "//host/share", true) }
