@@ -1498,3 +1498,4 @@ edits with [memory-lines.ts](../src/renderer/components/bots/memory-lines.ts).
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | memory_tidy | lastTidy | 781 | 44.09 | select chat instead of tidy |
+| memory_changes | rowLineChanges | 320 | 34.51 | drop last anchor |

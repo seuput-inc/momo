@@ -1,0 +1,32 @@
+namespace pilots.memory_changes
+
+@derive(std.Json)
+pub struct Row { added: Vec<str>, removed: Vec<str>, anchors: Vec<str> = [] }
+
+@derive(std.Json)
+pub struct Change { kind: str, line: str, after: Option<str> = .None }
+
+pub fn changes(row: Row) -> Vec<Change> {
+    let out = Vec.new<Change>()
+    for i in 0..row.removed.len() {
+        let after = if i < row.anchors.len() { row.anchors[i].clone() } else { "" }
+        out.push(Change { kind: "removed", line: row.removed[i].clone(), after: .Some(after) })
+    }
+    for line in row.added {
+        out.push(Change { kind: "added", line: line.clone() })
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Row, Vec<Change>>(changes)?
+}
+
+test "removed precedes added" {
+    let edits = changes(Row { added: ["b"], removed: ["a"] })
+    assert edits[0].after == .Some("") && edits[1].after is .None
+}
+test "duplicate lines keep separate anchors" {
+    let edits = changes(Row { added: [], removed: ["a", "a"], anchors: ["x", "y"] })
+    assert edits[1].after == .Some("y")
+}

@@ -1,4 +1,4 @@
-import { lastTidy } from "../../src/renderer/components/bots/memory-lines";
+import { lastTidy, rowLineChanges } from "../../src/renderer/components/bots/memory-lines";
 import type { BotMemoryRow } from "../../src/shared/bots";
 import type { Compare } from "./verify";
 
@@ -13,4 +13,19 @@ export function verifyMemlines(compare: Compare) {
 		const result = lastTidy(history.map((kind, at) => ({ by: { kind }, at, added: [], removed: [] })));
 		return result && { row: result.row.at, later: result.later.map(row => row.at) };
 	});
+	const sets = [[], ["a"], ["b"], [""], ["a", "a"], ["a", "b"], ["한글🚀", "a"], ["b", "a", "b"]];
+	const rows: BotMemoryRow[] = sets.flatMap(removed =>
+		sets.flatMap(added =>
+			[undefined, [], ["x"], ["", "a", "b"], ["x", "y", "z"]].map(anchors => ({
+				at: 1,
+				by: { kind: "tidy" as const },
+				added,
+				removed,
+				anchors,
+			})),
+		),
+	);
+	compare("memory_changes", rows, row =>
+		rowLineChanges(row).map(change => ({ ...change, after: change.after ?? null })),
+	);
 }
