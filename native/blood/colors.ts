@@ -1,4 +1,13 @@
-import { flatten, hexToRgb, hue, luminance, mix, rgbToHex, withAlpha } from "../../src/renderer/lib/theme-color";
+import {
+	contrastRatio,
+	flatten,
+	hexToRgb,
+	hue,
+	luminance,
+	mix,
+	rgbToHex,
+	withAlpha,
+} from "../../src/renderer/lib/theme-color";
 import type { Compare } from "./verify";
 
 function outcome<T>(compute: () => T) {
@@ -85,4 +94,8 @@ export function verifyColors(compare: Compare) {
 	const swatches = [...short, ...grey, ...wrapped, ...invalid];
 	const scaled = (n: number) => Math.round(n * 1e7);
 	compare("color_luminance", swatches, hex => outcome(() => scaled(luminance(hex))));
+	const pairs = swatches.flatMap((a, i) =>
+		[a, "#000", "#fff", palette[i % palette.length], invalid[i % invalid.length]].map(b => ({ a, b })),
+	);
+	compare("color_contrast", pairs, ({ a, b }) => outcome(() => scaled(contrastRatio(a, b))));
 }

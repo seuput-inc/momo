@@ -1630,3 +1630,4 @@ One of two heavy slots was in use with 19 jobs waiting and 16 GiB free.
 | --- | --- | ---: | ---: | --- |
 | color_alpha | withAlpha | 5,439 | 42.01 | repeat red for green |
 | color_luminance | luminance | 4,873 | 66.60 | decrease red weight |
+| color_contrast | contrastRatio | 24,365 | 38.59 | use darker numerator |
