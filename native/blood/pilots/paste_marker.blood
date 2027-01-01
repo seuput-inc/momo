@@ -1,0 +1,22 @@
+namespace pilots.paste_marker
+
+@derive(std.Json)
+struct Query { id: u64, text: str }
+
+fn marker(q: Query) -> str {
+    let count = pilots.paste_size.lines(q.text)
+    if pilots.paste_size.show_lines(count) { return "[Paste #${q.id}, +$count lines]" }
+    let chars = pilots.paste_size.units(q.text)
+    "[Paste #${q.id}, $chars chars]"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, str>(marker)?
+}
+
+test "a supplementary character occupies two units" {
+    assert marker(Query { id: 12, text: "🍑한" }) == "[Paste #12, 3 chars]"
+}
+test "a trailing line break counts toward the line label" {
+    assert marker(Query { id: 1, text: "\n\n\n\n\n\n\n\n\n\n" }) == "[Paste #1, +11 lines]"
+}

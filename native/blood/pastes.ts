@@ -1,4 +1,4 @@
-import { isMarkerSized, shouldOfferPasteMenu } from "../../src/renderer/lib/paste-blobs";
+import { isMarkerSized, pasteMarkerText, shouldOfferPasteMenu } from "../../src/renderer/lib/paste-blobs";
 import type { Compare } from "./verify";
 
 export function verifyPastes(compare: Compare) {
@@ -24,5 +24,10 @@ export function verifyPastes(compare: Compare) {
 			collapse: isMarkerSized(text),
 			menu: shouldOfferPasteMenu(text.split("\n").length, threshold),
 		}),
+	);
+	compare(
+		"paste_marker",
+		texts.flatMap(text => [1, 9, 10, 100, 123456789].map(id => ({ text, id }))),
+		({ text, id }) => pasteMarkerText(id, text),
 	);
 }
