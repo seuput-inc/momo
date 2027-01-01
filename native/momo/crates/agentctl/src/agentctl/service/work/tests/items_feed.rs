@@ -3655,6 +3655,73 @@ async fn board_landing_checks_fetched_branches_and_releases_before_declaring_wor
 }
 
 #[tokio::test]
+async fn board_landing_distinguishes_a_clean_divergence_from_a_squash() {
+    use crate::git::sh;
+    let root = Scratch::new();
+    let branch = "momo/agent/board";
+    let host = landing_board(&root, branch);
+    let repo = root.0.join("repo");
+    let tree = root.0.join("worker");
+    std::fs::write(tree.join("README.md"), "worker").unwrap();
+    sh(&tree, &["commit", "-qam", "feature"]);
+    // The worker's own remote copy must not count as integration.
+    sh(&repo, &["remote", "add", "origin", "."]);
+    sh(
+        &repo,
+        &[
+            "update-ref",
+            &format!("refs/remotes/origin/{branch}"),
+            branch,
+        ],
+    );
+    sh(
+        &tree,
+        &["branch", "--set-upstream-to", &format!("origin/{branch}")],
+    );
+    std::fs::write(repo.join("other.txt"), "unrelated").unwrap();
+    sh(&repo, &["add", "other.txt"]);
+    sh(&repo, &["commit", "-qm", "independent change"]);
+    sh(&repo, &["tag", "v1.0.0"]);
+    let feed = json!({"protocol":2,"action":"itemsFeed"});
+    let pending = host.items_answer_from(&feed).await.unwrap();
+    sh(&repo, &["merge", "--no-ff", "-qm", "integrated", branch]);
+    let page = json!({"protocol":2,"action":"itemsPage","id":"b"});
+    let merged = host.items_answer_from(&page).await.unwrap();
+    assert_eq!(
+        json!([
+            pending["open"][0]["landing"],
+            merged["closed"][0]["landing"]
+        ]),
+        json!(["pending", "unpublished"])
+    );
+    assert_eq!(pending["counts"]["b"]["closedTotal"], 0);
+    assert_eq!(merged["doneTotal"], 1);
+}
+
+#[tokio::test]
+async fn board_landing_keeps_conflicting_or_shallow_history_unverified() {
+    use crate::git::sh;
+    for shallow in [false, true] {
+        let root = Scratch::new();
+        let host = landing_board(&root, "momo/agent/board");
+        let repo = root.0.join("repo");
+        let tree = root.0.join("worker");
+        std::fs::write(tree.join("README.md"), "worker").unwrap();
+        sh(&tree, &["commit", "-qam", "feature"]);
+        if shallow {
+            let boundary = sh(&repo, &["rev-parse", "HEAD"]);
+            std::fs::write(repo.join(".git/shallow"), format!("{boundary}\n")).unwrap();
+        } else {
+            std::fs::write(repo.join("README.md"), "conflict").unwrap();
+            sh(&repo, &["commit", "-qam", "conflicting change"]);
+        }
+        let page = json!({"protocol":2,"action":"itemsPage","id":"b"});
+        let row = &host.items_answer_from(&page).await.unwrap()["closed"][0];
+        assert_eq!(row["landing"], "unknown", "shallow={shallow}");
+    }
+}
+
+#[tokio::test]
 async fn board_landing_recognizes_a_squash_without_worker_ancestry() {
     use crate::git::sh;
     let root = Scratch::new();
