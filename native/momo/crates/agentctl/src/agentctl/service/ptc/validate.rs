@@ -122,6 +122,24 @@ fn path(known: &[Step], raw: &str) -> Checked<usize> {
         ) => index(i),
         (PtcTool::Memory, ["text"]) => true,
         (PtcTool::Mcp, ["output"]) => true,
+        (PtcTool::Item, p)
+            if matches!(step.args["action"].as_str(), Some("list" | "show"))
+                && (step.args.get("room").is_some() || step.args.get("scope").is_some()) =>
+        {
+            match p {
+                ["scope" | "room" | "room_device" | "items" | "members" | "count"] => true,
+                ["members", i]
+                | ["members", i, "bot" | "name" | "device" | "availability"]
+                | ["items", i]
+                | [
+                    "items",
+                    i,
+                    "id" | "bot" | "title" | "number" | "version" | "status" | "done_means"
+                    | "wait" | "until" | "ask" | "after" | "description",
+                ] => index(i),
+                _ => false,
+            }
+        }
         (PtcTool::Item, p) => match step.args["action"].as_str() {
             Some("list") => match p {
                 ["items" | "count"] => true,

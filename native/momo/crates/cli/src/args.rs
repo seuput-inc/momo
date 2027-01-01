@@ -795,11 +795,16 @@ fn build_item(p: &Parsed) -> Result<Built, String> {
         "comment" => action_shape(p, "item", &["ITEM", "TEXT"], &[]),
         "done" | "cancel" => action_shape(p, "item", &["ITEM"], &["note"]),
         "link" => action_shape(p, "item", &["ITEM"], ITEM_LINKS),
-        "list" => action_shape(p, "item", &[], &["status"]),
+        "list" => action_shape(p, "item", &[], &["status", "scope", "room"]),
+        "show" => action_shape(p, "item", &["ITEM"], &["scope", "room"]),
         _ => action_shape(p, "item", &["ITEM"], &[]),
     };
     shape?;
     one_of(p.str("status"), ITEM_STATUSES, "status")?;
+    one_of(p.str("scope"), &["group"], "scope")?;
+    if p.str("room").is_some_and(|room| room.trim().is_empty()) {
+        return Err("--room needs a group id or name".into());
+    }
     if action == "link" && ITEM_LINKS.iter().filter(|f| p.str(f).is_some()).count() != 1 {
         return Err("item link takes one of --url, --file, --session, --pr".into());
     }
@@ -817,7 +822,7 @@ fn build_item(p: &Parsed) -> Result<Built, String> {
     if !stdin {
         p.args_into(&mut a, &["description"]);
     }
-    p.args_into(&mut a, &["done-means", "status", "ask"]);
+    p.args_into(&mut a, &["done-means", "status", "scope", "room", "ask"]);
     if let Some(options) = p.list("option") {
         a.insert("options".into(), json!(options));
     }
@@ -1503,12 +1508,14 @@ pub static SPECS: &[Spec] = &[
     },
     Spec {
         name: "item",
-        usage: "item ACTION [ARGS]; ACTION is add TITLE [--description D|-] [--done-means D] [--status S] | set ITEM [--status S] [--title T] [--description D|-] [--ask Q] [--option O]... [--recommended N] [--image PATH]... [--wait W] [--until ISO] [--snooze-until ISO] | withdraw ITEM --question ID --note WHY | self_decide ITEM --question ID --note DECISION | comment ITEM TEXT|-|--text-file PATH|- | done ITEM [--note N] | cancel ITEM [--note N] | link ITEM --url U|--file F|--session S|--pr P | list [--status S] | show ITEM",
-        summary: "A bot's work items (momo_item); ITEM is its number or id, S planned, working, review, merge, waiting, needs_you, done or canceled.",
+        usage: "item ACTION [ARGS]; ACTION is add TITLE [--description D|-] [--done-means D] [--status S] | set ITEM [--status S] [--title T] [--description D|-] [--ask Q] [--option O]... [--recommended N] [--image PATH]... [--wait W] [--until ISO] [--snooze-until ISO] | withdraw ITEM --question ID --note WHY | self_decide ITEM --question ID --note DECISION | comment ITEM TEXT|-|--text-file PATH|- | done ITEM [--note N] | cancel ITEM [--note N] | link ITEM --url U|--file F|--session S|--pr P | list [--status S] [--scope group] [--room ID|NAME] | show ITEM [--scope group] [--room ID|NAME]",
+        summary: "A bot's work items (momo_item). ITEM is its number or id, S planned, working, review, merge, waiting, needs_you, done or canceled. Use --scope group or --room ID|NAME to read your group's boards. Only the owning bot can change an item.",
         flags: &[
             ("description", S),
             ("done-means", S),
             ("status", S),
+            ("scope", S),
+            ("room", S),
             ("title", S),
             ("ask", S),
             ("option", M),
@@ -1956,6 +1963,41 @@ mod tests {
             &["bot", "restart-self", "--on", "dev-a"],
             &["bot", "item", "list", "--on", "dev-a"],
             &["bot", "work", "list", "--on", "dev-a"],
+        ] {
+            assert!(matches!(parse(&argv(args)), Command::Usage(_)), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn group_board_options_only_reach_item_reads() {
+        let list = ["item", "list", "--scope", "group", "--status", "waiting"];
+        assert_eq!(
+            Value::Object(run(&list).body),
+            tool(
+                "momo_item",
+                json!({"action":"list","scope":"group","status":"waiting"})
+            )
+        );
+        let show = ["bot", "item", "show", "3", "--scope=group", "--room=ops"];
+        assert_eq!(
+            Value::Object(run(&show).body),
+            tool(
+                "momo_item",
+                json!({"action":"show","item":"3","scope":"group","room":"ops"})
+            )
+        );
+        assert_eq!(
+            Value::Object(run(&["item", "show", "item-a", "--room", "Ops team"]).body),
+            tool(
+                "momo_item",
+                json!({"action":"show","item":"item-a","room":"Ops team"})
+            )
+        );
+        for args in [
+            &["item", "list", "--scope", "all"][..],
+            &["item", "show", "3", "--room", " "],
+            &["bot", "item", "set", "3", "--scope", "group"],
+            &["item", "done", "3", "--room", "Ops"],
         ] {
             assert!(matches!(parse(&argv(args)), Command::Usage(_)), "{args:?}");
         }

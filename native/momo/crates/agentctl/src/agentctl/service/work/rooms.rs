@@ -14,6 +14,7 @@
 //! - A member's question to the owner on one of its items goes to the group's leader first (`room_reviews.rs`).
 //! - Stop (`roomStop {id, bot?}`) stops active queues. Only `{id, bot, seq}` cancels a saved question.
 
+mod board;
 mod folders;
 mod membership;
 pub(super) mod owner_folders;

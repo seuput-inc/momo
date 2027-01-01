@@ -1648,6 +1648,17 @@ impl AgentControl {
 
     /// `momo_item`: only a bot's chat (a session in its folder) has items.
     pub async fn item_tool(&self, caller: &ControlTab, args: ItemArgs) -> R<String> {
+        if args.scope.is_some() || args.room.is_some() {
+            if !matches!(args.action.as_str(), "list" | "show") {
+                return fail(
+                    "Group boards are read-only. Use scope or room only with list or show. Change only your own items without either selector.",
+                );
+            }
+            if let Some(status) = args.status.as_deref() {
+                parse_bot_status(status)?;
+            }
+            return self.group_board(caller, &args).await;
+        }
         if args.action == "claim" {
             return self.confirm_item_assignment(caller, &args);
         }

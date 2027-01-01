@@ -1,0 +1,202 @@
+//! Run the public tool in registered bot chats on paired test cores.
+
+use super::paired::{Link, computer};
+use super::*;
+
+impl Team {
+    async fn board_call(&self, chat: &str, args: Value, error: bool) -> String {
+        let out = self
+            .control
+            .run(&tab_id(chat), "momo_item", args.clone(), None)
+            .await;
+        assert_eq!(out.is_error, error, "{args} returned {}", out.text);
+        out.text
+    }
+
+    async fn board(&self, chat: &str, args: Value) -> Value {
+        let text = self.board_call(chat, args, false).await;
+        serde_json::from_str(&text).unwrap_or_else(|_| panic!("{text}"))
+    }
+
+    async fn task(&self, chat: &str, name: &str, title: &str) -> String {
+        self.board_call(
+            chat,
+            json!({
+                "action":"add","title":title,"done_means":format!("verify {title}"),
+            }),
+            false,
+        )
+        .await;
+        self.control
+            .items()
+            .find(&self.ids[name], "1")
+            .unwrap()
+            .unwrap()
+            .id
+            .clone()
+    }
+}
+
+#[tokio::test]
+async fn group_board_limits_reads_to_members_and_rejects_scoped_writes() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Rex", "Sol", "Jim"]).await;
+    team.update(json!({"bots":["Ada","Rex"]})).await;
+    let other = team.second_group(&["Sol"]);
+    let ada = team.home("Ada").await;
+    let rex = team.home("Rex").await;
+    let sol = team.home("Sol").await;
+    let jim = team.home("Jim").await;
+    let own = team.task(&ada, "Ada", "Lead").await;
+    let id = team.task(&rex, "Rex", "Build").await;
+    let outside = team.task(&sol, "Sol", "Private").await;
+    team.task(&jim, "Jim", "Standalone").await;
+    team.board_call(
+        &rex,
+        json!({"action":"set","item":id,"wait":"runner"}),
+        false,
+    )
+    .await;
+    let plain = team.board_call(&ada, json!({"action":"list"}), false).await;
+    assert!(plain.contains("Lead") && !plain.contains("Build"));
+    let board = team
+        .board(&ada, json!({"action":"list","scope":"group"}))
+        .await;
+    assert_eq!(board["count"], 2);
+    assert_eq!(board["members"].as_array().unwrap().len(), 2);
+    assert!(!board.to_string().contains("Private"));
+    assert!(!board.to_string().contains("Standalone"));
+    let shown = team
+        .board(&ada, json!({"action":"show","room":"team","item":id}))
+        .await;
+    let row = &shown["items"][0];
+    assert_eq!(row["bot"], team.ids["Rex"]);
+    assert_eq!(row["status"], "waiting");
+    assert_eq!(row["wait"], "runner");
+    assert_eq!(row["done_means"], "verify Build");
+    for field in ["work", "mail", "session", "links", "events"] {
+        assert!(row.get(field).is_none());
+    }
+    for args in [
+        json!({"action":"list","room":other}),
+        json!({"action":"show","room":"Two","item":outside}),
+        json!({"action":"show","scope":"group","item":outside}),
+        json!({"action":"show","scope":"group","item":"1"}),
+        json!({"action":"show","item":id}),
+        json!({"action":"done","item":id}),
+    ] {
+        team.board_call(&ada, args, true).await;
+    }
+    team.board_call(&jim, json!({"action":"list","scope":"group"}), true)
+        .await;
+    for action in [
+        "set",
+        "done",
+        "cancel",
+        "withdraw",
+        "self_decide",
+        "link",
+        "comment",
+        "claim",
+        "add",
+    ] {
+        for mut args in [json!({"room":"Team"}), json!({"scope":"group"})] {
+            args["action"] = json!(action);
+            args["item"] = json!(own);
+            args["title"] = json!("Changed");
+            let error = team.board_call(&ada, args, true).await;
+            assert!(error.contains("read-only"), "{error}");
+        }
+    }
+    assert_eq!(team.control.items().get(&own).unwrap().version, 1);
+    assert_eq!(team.control.items().get(&id).unwrap().status, "waiting");
+}
+
+#[tokio::test]
+async fn group_board_checks_the_live_owner_and_separates_offline_members() {
+    let roots = [Scratch::new(), Scratch::new(), Scratch::new()];
+    let link = Link::default();
+    let mut mini = computer(&roots[0], &link, "Mini", &["Rex"]).await;
+    let desk = computer(&roots[1], &link, "Desk", &["Uma", "Sol"]).await;
+    let mac = computer(&roots[2], &link, "Mac", &["Ada"]).await;
+    let rex = mini.home("Rex").await;
+    let uma = desk.home("Uma").await;
+    let sol = desk.home("Sol").await;
+    let ada = mac.home("Ada").await;
+    mini.task(&rex, "Rex", "Lead").await;
+    let id = desk.task(&uma, "Uma", "Ship").await;
+    desk.board_call(
+        &uma,
+        json!({"action":"set","item":id,"status":"review"}),
+        false,
+    )
+    .await;
+    desk.task(&sol, "Sol", "Private").await;
+    mac.task(&ada, "Ada", "Test").await;
+    mini.follows("Mini", "Desk", &desk).await;
+    mini.follows("Mini", "Mac", &mac).await;
+    mini.group(&["Rex", "Uma", "Ada"]).await;
+    desk.follows("Desk", "Mini", &mini).await;
+    mac.follows("Mac", "Mini", &mini).await;
+    let private = json!({"action":"itemBoardRows","room":mini.room, "actor":mini.ids["Rex"],
+        "bots":[desk.ids["Sol"]],"filter":{}});
+    assert!(
+        desk.control
+            .bots_from(private, "Mini", "Mini", None)
+            .await
+            .is_err()
+    );
+    let list = json!({"action":"list","scope":"group"});
+    let forged = json!({"action":"roomBoard","actor":desk.ids["Uma"],"room":mini.room,
+        "device":"Desk","filter":{}});
+    assert!(
+        mini.control
+            .bots_from(forged, "Mac", "Desk", None)
+            .await
+            .is_err()
+    );
+    let board = desk.board(&uma, list.clone()).await;
+    assert_eq!(board["count"], 3);
+    assert!(board.to_string().contains("verify Test"));
+    assert!(!board.to_string().contains("Private"));
+    let filtered = mini
+        .board(
+            &rex,
+            json!({"action":"list","room":mini.room,"status":"review"}),
+        )
+        .await;
+    assert_eq!(filtered["count"], 1);
+    assert_eq!(filtered["items"][0]["id"], id);
+    let shown = mini
+        .board(&rex, json!({"action":"show","room":"Team","item":id}))
+        .await;
+    assert_eq!(shown["items"][0]["done_means"], "verify Ship");
+    mini.board_call(&rex, json!({"action":"cancel","item":id}), true)
+        .await;
+    desk.board_call(&sol, list.clone(), true).await;
+    mini.goes_offline("Desk");
+    let partial = mini.board(&rex, list.clone()).await;
+    assert_eq!(partial["count"], 2);
+    assert!(!partial.to_string().contains("Ship"));
+    assert!(
+        partial["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["bot"] == desk.ids["Uma"] && row["availability"] == "offline")
+    );
+    mini.board_call(
+        &rex,
+        json!({"action":"show","scope":"group","item":"1"}),
+        true,
+    )
+    .await;
+    desk.goes_offline("Mini");
+    let error = desk.board_call(&uma, list.clone(), true).await;
+    assert!(error.contains("offline"));
+    desk.follows("Desk", "Mini", &mini).await;
+    mini.follows("Mini", "Desk", &desk).await;
+    mini.update(json!({"bots":["Rex","Ada"]})).await;
+    // Desk still has the old roster. Its copy cannot authorize the read.
+    desk.board_call(&uma, list, true).await;
+}
