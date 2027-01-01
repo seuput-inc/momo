@@ -1,5 +1,19 @@
 import { asyncJobResults, completionNoticeText } from "../../src/shared/async-results";
+import { restartEvidence } from "../../src/shared/restart-cuts";
+import type { AgentMessage } from "../../src/shared/rpc-types";
 import type { Compare } from "./verify";
+
+type Job = { jobId: string | null; agentId: string | null; kind: string; status: string };
+type Notice = { content: string; jobs: Job[] };
+function message({ content, jobs }: Notice): AgentMessage {
+	return {
+		role: "custom",
+		customType: "async-result",
+		content,
+		timestamp: 1,
+		details: { jobs: jobs.map(({ kind, ...row }) => ({ ...row, type: kind })) },
+	};
+}
 
 export function verifyNotices(compare: Compare) {
 	const tags = [
@@ -67,5 +81,31 @@ export function verifyNotices(compare: Compare) {
 				),
 				([id, text]) => ({ id, text }),
 			),
+	);
+	const task: Job = { jobId: "a", agentId: "A", kind: "task", status: "failed" };
+	const second = { ...task, jobId: "b", agentId: null };
+	const batches = [
+		[],
+		[task],
+		[second],
+		[task, second],
+		[task, { ...second, jobId: null }],
+		[second, task],
+		[{ ...task, jobId: null }],
+		[{ ...task, jobId: "" }],
+		[{ ...task, kind: "bash" }],
+		[{ ...task, status: "completed" }],
+		[{ ...task, jobId: "🍑" }],
+	];
+	compare(
+		"notice_evidence",
+		contents.flatMap(content => batches.map(jobs => ({ content, jobs }))),
+		notice =>
+			restartEvidence(message(notice))?.jobs?.map(({ agentId, jobId, task, emptyFailure }) => ({
+				agentId: agentId ?? null,
+				jobId: jobId ?? null,
+				task,
+				emptyFailure,
+			})),
 	);
 }

@@ -1,0 +1,45 @@
+namespace pilots.notice_evidence
+
+@derive(std.Json)
+pub struct Job { jobId: Option<str> = .None, agentId: Option<str> = .None, kind: str, status: str }
+
+@derive(std.Json)
+pub struct Notice { content: str, jobs: Vec<Job> }
+
+pub fn decoded(q: Notice) -> Vec<pilots.cut_jobs.Job> {
+    // Preserve unnamed jobs when deciding whether single-job fallback is valid.
+    let ids = [(job.jobId ?? "").clone() for job in q.jobs]
+    let texts = Map.new<str, str>()
+    for row in pilots.notice_results.results(q.content, ids) {
+        texts.insert(row.id.clone(), row.text.clone())
+    }
+    let out = Vec.new<pilots.cut_jobs.Job>()
+    for job in q.jobs {
+        out.push(pilots.cut_jobs.Job {
+            agentId: job.agentId.clone(), jobId: job.jobId.clone(),
+            kind: job.kind.clone(), status: job.status.clone(),
+            text: (texts.lookup(job.jobId ?? "") ?? "").clone()
+        })
+    }
+    move out
+}
+
+fn evidence(q: Notice) -> Vec<pilots.cut_jobs.Evidence> {
+    [pilots.cut_jobs.classify(row) for row in decoded(q)]
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Notice, Vec<pilots.cut_jobs.Evidence>>(evidence)?
+}
+
+test "failed jobs read their own result regardless of section order" {
+    let a = Job { jobId: .Some("a"), kind: "task", status: "failed" }
+    let b = Job { jobId: .Some("b"), kind: "task", status: "failed" }
+    let rows = evidence(Notice { content: "── Job b ──\nerror\n── Job a ──\n(no output)", jobs: [a, b] })
+    assert rows[0].emptyFailure && !rows[1].emptyFailure
+}
+test "a second unnamed job prevents single-job fallback" {
+    let a = Job { jobId: .Some("a"), kind: "task", status: "failed" }
+    let b = Job { kind: "bash", status: "completed" }
+    assert evidence(Notice { content: "sent\nerror", jobs: [a, b] })[0].emptyFailure
+}
