@@ -1,4 +1,4 @@
-import { parseChord } from "../../src/renderer/lib/keymap";
+import { parseChord, serializeChord } from "../../src/renderer/lib/keymap";
 import type { Compare } from "./verify";
 export function verifyChords(compare: Compare) {
 	const keys = [
@@ -51,4 +51,8 @@ export function verifyChords(compare: Compare) {
 		}
 	}
 	compare("chord_parse", [...labels], parseChord);
+	const chords = masks.flatMap(mask =>
+		keys.map(key => ({ meta: !!(mask & 1), shift: !!(mask & 2), alt: !!(mask & 4), ctrl: !!(mask & 8), key })),
+	);
+	compare("chord_serialize", chords, serializeChord);
 }

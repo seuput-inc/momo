@@ -1229,3 +1229,4 @@ helpers in [keymap.ts](../src/renderer/lib/keymap.ts).
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | chord_parse | parseChord | 2,957 | 46.06 | exclude F12 |
+| chord_serialize | serializeChord | 1,424 | 29.24 | invert Option flag |
