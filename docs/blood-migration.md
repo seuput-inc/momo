@@ -2021,3 +2021,4 @@ binary must differ from the TypeScript reference before the original passes.
 | paste_size | isMarkerSized and shouldOfferPasteMenu | 266 | 61.96 | collapse exactly 1,000 UTF-16 units | 21 |
 | paste_marker | pasteMarkerText | 190 | 54.56 | drop the plus sign on line labels | 80 |
 | paste_spans | pasteMarkerSpans | 540 | 56.34 | reverse known marker membership | 372 |
+| paste_widen | widenToPasteMarkers | 2,731 | 41.13 | include a marker starting at the exclusive end | 86 |

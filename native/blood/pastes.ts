@@ -6,6 +6,7 @@ import {
 	releasePaste,
 	shouldOfferPasteMenu,
 	storePaste,
+	widenToPasteMarkers,
 } from "../../src/renderer/lib/paste-blobs";
 import type { Compare } from "./verify";
 
@@ -74,6 +75,20 @@ export function verifyPastes(compare: Compare) {
 			drafts.map(draft => ({ draft, known })),
 			({ draft }) => pasteMarkerSpans(draft),
 		);
+		const short = `[Paste #${known[0]}]`;
+		const edits = [
+			"",
+			"🍑" + short + "한",
+			short + short,
+			markers[0] + markers[1],
+			short + "\n[Paste #0] " + markers[2],
+			"a" + markers[3] + "b🍑" + short + "c",
+		];
+		const ranges = edits.flatMap(draft => {
+			const points = Array.from({ length: draft.length + 1 }, (_, i) => i);
+			return points.flatMap(from => points.slice(from).map(to => ({ input: { draft, known }, from, to })));
+		});
+		compare("paste_widen", ranges, ({ input, from, to }) => widenToPasteMarkers(input.draft, from, to));
 	} finally {
 		for (const blob of blobs) dropPaste(blob.id);
 	}
