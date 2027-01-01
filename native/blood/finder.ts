@@ -1,6 +1,7 @@
 import {
 	matchesSessionOperators,
 	mergeContentMatches,
+	partitionSessions,
 	rankSessions,
 	splitSessionQuery,
 } from "../../src/renderer/lib/session-search";
@@ -170,6 +171,24 @@ export function verifyFinder(compare: Compare) {
 			const { source, ranked } = merges[i];
 			const result = mergeContentMatches(ranked, source, new Set(paths));
 			return { ids: ids(result), reused: result === ranked };
+		},
+	);
+
+	const groups = sources.flatMap(list =>
+		subsets.flatMap(tabs => subsets.map(hidden => ({ list, open: tabs.map(s => s.path), hidden: ids(hidden) }))),
+	);
+	compare(
+		"finder_groups",
+		groups.map(({ list, open, hidden }) => ({ ranked: list.map(compact), open, hidden })),
+		({ open, hidden }, i) => {
+			const { list } = groups[i];
+			const tabs = new Set(open);
+			const { held, rest } = partitionSessions(
+				list,
+				path => (tabs.has(path) ? true : undefined),
+				hidden.length ? (s, tab) => Boolean(tab) || !hidden.includes(s.id) : undefined,
+			);
+			return { held: ids(held), rest: ids(rest) };
 		},
 	);
 }

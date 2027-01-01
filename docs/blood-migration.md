@@ -1820,3 +1820,18 @@ and compared in a disposable copy before restoring the original for the passing 
 | finder_filter | matchesSessionOperators | 1,664 | 47.30 | invert term membership | 1,336 |
 | finder_rank | rankSessions | 368 | 58.10 | put fuzzy hits before literal hits | 48 |
 | finder_merge | mergeContentMatches | 1,024 | 66.84 | append only already ranked paths | 720 |
+| finder_groups | partitionSessions | 1,024 | 54.08 | hide open rows instead of closed rows | 720 |
+
+The parser covers quoted and unfinished operands, Unicode whitespace and adjacent
+tokens. Case conversion is limited to ASCII. TypeScript supplies parsed timestamps
+and collation ranks for alphabetical ties. Ranking reuses the UTF-16 fuzzy scorer.
+Merge results include the decision to reuse the ranked list when nothing was added.
+Partition cases use path membership for tabs and a predicate retaining open rows
+even when their IDs are hidden. No session files or live tabs are read.
+
+One of two heavy slots was in use with 15 jobs waiting and 13 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 6,024 | 322 | 443,036 |
