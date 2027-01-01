@@ -2406,3 +2406,164 @@ async fn implicit_skills_send_only_public_values_to_mcp_and_writes() {
     );
     ctl.host.port().close();
 }
+
+async fn kernel_call(ctl: &AgentControl, id: &str, args: Value) -> Value {
+    let response = ctl.run("a", "momo_ptc", args, Some(parent(id))).await;
+    assert!(response.text.len() <= OUTPUT);
+    serde_json::from_str(&response.text).unwrap()
+}
+
+#[tokio::test]
+async fn kernel_carries_projections_and_calculations_between_runtime_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctl = local_host(dir.path(), json!({}));
+    let listing = dir.path().join("stored");
+    let mut rows = json!([
+        {"id":"first","path":"a_1.jsonl","title":"one","status":"ready"},
+        {"id":"second","path":"b_2.jsonl","title":"two","status":"complete"}
+    ]);
+    std::fs::write(&listing, rows.to_string()).unwrap();
+    let plan = json!({
+        "steps":[{"id":"all","tool":"momo_sessions","args":{"scope":"stored"}}],
+        "kernel":"rows = @all/sessions\ntotal = @all/count",
+        "select":["$total"]
+    });
+    let initial = kernel_call(&ctl, "first", plan).await;
+    assert_eq!(initial["selected"], json!({"$total":2}), "{initial}");
+    let next = json!({
+        "kernel":"done = filter rows status \"complete\"\nids = map done id\nn = count ids\ntotal = add total n",
+        "select":["$ids","$total"]
+    });
+    let result = kernel_call(&ctl, "next", next).await;
+    assert_eq!(
+        result["selected"],
+        json!({"$ids":["second"],"$total":3}),
+        "{result}"
+    );
+    assert!(!dir.path().join("agent-ptc.json").exists());
+    rows[1]["hidden"] = json!(true);
+    std::fs::write(&listing, rows.to_string()).unwrap();
+    let hidden = kernel_call(
+        &ctl,
+        "hidden",
+        json!({"kernel":"n = total","select":["$n"]}),
+    )
+    .await;
+    assert_eq!(hidden["code"], "hidden", "{hidden}");
+    assert_eq!(hidden["selected"], json!({}));
+    ctl.host.port().close();
+}
+
+#[tokio::test(start_paused = true)]
+async fn kernel_expires_and_releases_variables() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctl = local_host(dir.path(), json!({}));
+    let set = json!({"kernel":"numbers = [2,3,5]"});
+    let sum = json!({"kernel":"n = sum numbers","select":["$n"]});
+    for (id, close) in [("expiry", false), ("close", true)] {
+        let result = kernel_call(&ctl, id, set.clone()).await;
+        assert_eq!(result["status"], "ok", "{result}");
+        let read = kernel_call(&ctl, &format!("read-{id}"), sum.clone()).await;
+        assert_eq!(read["selected"]["$n"], 10, "{read}");
+        if close {
+            ctl.released("a", None);
+        } else {
+            tokio::time::advance(std::time::Duration::from_secs(901)).await;
+            tokio::task::yield_now().await;
+        }
+        assert!(ctl.mem().ptc_sessions.is_empty(), "{id}");
+        let empty = kernel_call(&ctl, &format!("again-{id}"), sum.clone()).await;
+        assert_eq!(empty["code"], "missing_variable", "{empty}");
+    }
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn kernel_is_atomic_bounded_and_cannot_dispatch_or_replay_effects() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctl = local_host(dir.path(), json!({}));
+    for args in [
+        json!({"kernel":"x = 1","request_id":"persist"}),
+        json!({"kernel":"x = 1","session_id":"other"}),
+        json!({"kernel":"x = @s0/secrets","steps":[read(0)]}),
+        json!({"kernel":"x = 1","steps":[{"id":"stop","tool":"momo_session_stop","args":{"session":"a"}}]}),
+        json!({"kernel":"x = exec command"}),
+    ] {
+        assert!(validate::parse(&args).is_err(), "{args}");
+    }
+    let big = "x".repeat(12000);
+    let body = json!({"kernel": format!("n = 7\nblob = \"{big}\""), "select":["$blob"]});
+    let first = kernel_call(&ctl, "seed", body).await;
+    assert_eq!(first["truncated"], true, "{first}");
+    let mut resent = parent("seed");
+    resent.resent = true;
+    assert!(
+        ctl.run(
+            "a",
+            "momo_ptc",
+            json!({"kernel":"n = add n 1"}),
+            Some(resent)
+        )
+        .await
+        .is_error
+    );
+    for (code, program) in [
+        ("missing_variable", "n = 99\nx = missing".to_owned()),
+        ("overflow", "n = add n 9223372036854775807".into()),
+        (
+            "max_state",
+            (0..50).map(|i| format!("v{i} = blob\n")).collect(),
+        ),
+        (
+            "max_operations",
+            format!("a = [{}0]\nn = sum a", "0,".repeat(10000)),
+        ),
+    ] {
+        let result = kernel_call(&ctl, code, json!({"kernel":program})).await;
+        assert_eq!(result["code"], code, "{result}");
+    }
+    let read = kernel_call(&ctl, "after", json!({"kernel":"drop blob","select":["$n"]})).await;
+    assert_eq!(read["selected"]["$n"], 7, "{read}");
+    let reset = kernel_call(&ctl, "reset", json!({"kernel":"reset"})).await;
+    assert_eq!(reset["status"], "ok", "{reset}");
+    assert!(ctl.mem().ptc_sessions.is_empty());
+    ctl.host.port().close();
+}
+
+#[tokio::test(start_paused = true)]
+async fn kernel_timeout_discards_in_flight_state_and_permit() {
+    let (ctl, mut lines) = host(Files::default());
+    let pending = tokio::spawn({
+        let ctl = ctl.clone();
+        async move { kernel_call(&ctl, "timeout", json!({"kernel":"x = 1","timeout_ms":100})).await }
+    });
+    let ask: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(ask["data"]["method"], "state");
+    assert!(ctl.mem().ptc_sessions.contains_key("a"));
+    tokio::time::advance(std::time::Duration::from_millis(101)).await;
+    let result = pending.await.unwrap();
+    assert_eq!(result["code"], "timeout", "{result}");
+    assert!(ctl.mem().ptc_sessions.is_empty());
+    assert!(ctl.mem().ptc_running.is_empty());
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn kernel_state_is_private_to_the_calling_tab() {
+    let (ctl, lines) = host(Files::default());
+    play_main(Arc::clone(ctl.host.port()), lines, |_, _| Ok(Value::Null));
+    let seed = kernel_call(&ctl, "seed", json!({"kernel":"x = 41"})).await;
+    assert_eq!(seed["status"], "ok", "{seed}");
+    let args = json!({"kernel":"x = add x 1", "select":["$x"]});
+    let other = ctl
+        .run("b", "momo_ptc", args.clone(), Some(parent("other")))
+        .await;
+    assert!(
+        other.is_error && other.text.contains("missing_variable"),
+        "{}",
+        other.text
+    );
+    let own = kernel_call(&ctl, "own", args).await;
+    assert_eq!(own["selected"]["$x"], 42, "{own}");
+    ctl.host.port().close();
+}

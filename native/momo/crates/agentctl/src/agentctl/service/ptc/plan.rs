@@ -1,4 +1,4 @@
-//! Only the declarative plan is deserializable. No caller, permissions or budgets on the wire.
+//! Only the plan and optional cell are deserializable. No caller, permissions or budgets on the wire.
 use super::super::types::Tool;
 use serde::Deserialize;
 use serde_json::Value;
@@ -6,6 +6,8 @@ use serde_json::Value;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Plan {
+    pub kernel: Option<super::program::Program>,
+    #[serde(default)]
     pub steps: Vec<Step>,
     pub select: Option<Vec<String>>,
     pub request_id: Option<String>,

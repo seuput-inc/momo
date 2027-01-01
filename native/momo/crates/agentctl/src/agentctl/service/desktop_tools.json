@@ -35,10 +35,14 @@
     {
       "name": "momo_ptc",
       "label": "Momo plan",
-      "description": "Use a bounded plan for dependent steps or large intermediate results.\nCall simple lookups directly. Use unique ids. Group adjacent independent reads. Order comparisons and writes. Use {\"$from\":\"step/path\"} in args, when {\"at\":\"step/path\",\"eq\":true} or {\"in\":\"step/ids\",\"value\":\"id\"}, select [\"list/ids\"]. Keep request_id stable for writes. Check status, ops and completedWrites. Retry only retryable steps. Never replay completed writes. No rollback.\nOne session per conditional open. Call momo_session_open directly for parallel workers. Limit momo_skill to list/view/match/record_outcome and momo_memory to read. For mcp {server,tool,arguments} require explicit read-only. Select untrusted step/output (\u22648 KiB) or pass only to another read on that server.\nHome tools and momo_recall with include_home allow local reads only. Chain {\"ref\":{\"$from\":\"search/hits/0/ref\"}} to read or follow links. Call momo_home_propose directly.",
+      "description": "Use a bounded plan for dependent steps or large intermediate results.\nCall simple lookups directly. Use unique ids. Group adjacent independent reads. Order comparisons and writes. Use {\"$from\":\"step/path\"} in args, when {\"at\":\"step/path\",\"eq\":true} or {\"in\":\"step/ids\",\"value\":\"id\"}, select [\"list/ids\"]. Keep request_id stable for writes. Check status, ops and completedWrites. Retry only retryable steps. Never replay completed writes. No rollback.\nOne session per conditional open. Call momo_session_open directly for parallel workers. Limit momo_skill to list/view/match/record_outcome and momo_memory to read. For mcp {server,tool,arguments} require explicit read-only. Select untrusted step/output (\u22648 KiB) or pass only to another read on that server.\nHome tools and momo_recall with include_home allow local reads only. Chain {\"ref\":{\"$from\":\"search/hits/0/ref\"}} to read or follow links. Call momo_home_propose directly.\nOptional kernel keeps variables in this session for 15 idle minutes (512 KiB). Use alone or with momo_sessions steps only, without request_id. One assignment per line, e.g. rows = @list/sessions, done = filter rows status \"complete\", ids = map done id, n = count ids. Use select [\"$n\"]. Also supports JSON literals, variable copies, sum numbers, add n 1, drop name and reset on the first line.",
       "parameters": {
         "type": "object",
         "properties": {
+          "kernel": {
+            "type": "string",
+            "minLength": 1
+          },
           "steps": {
             "type": "array",
             "items": {
@@ -145,9 +149,6 @@
             "default": 30000
           }
         },
-        "required": [
-          "steps"
-        ],
         "additionalProperties": false
       }
     },
@@ -2033,6 +2034,10 @@
     "momo_ptc": {
       "type": "object",
       "properties": {
+        "kernel": {
+          "type": "string",
+          "minLength": 1
+        },
         "steps": {
           "type": "array",
           "items": {
@@ -2139,9 +2144,6 @@
           "default": 30000
         }
       },
-      "required": [
-        "steps"
-      ],
       "additionalProperties": false
     },
     "momo_sessions": {

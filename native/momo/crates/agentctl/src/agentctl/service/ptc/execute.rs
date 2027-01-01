@@ -20,7 +20,7 @@ use tokio::time::{Instant, timeout_at};
 struct Running(AgentControl, String);
 impl Drop for Running {
     fn drop(&mut self) {
-        self.0.mem().ptc_running.remove(&self.1);
+        kernel::completed(&self.0, &self.1);
     }
 }
 
@@ -41,6 +41,9 @@ pub(in crate::agentctl::service) fn run<'a>(
             Ok(p) => p,
             Err(code) => return rejected(code),
         };
+        if plan.kernel.is_some() && parent.resent {
+            return rejected("unknown");
+        }
         let deadline = start + Duration::from_millis(plan.timeout_ms.unwrap_or(DEFAULT_MS));
         let Ok(caller) = VerifiedCaller::verify(ctl, tab, deadline) else {
             return rejected("invalid_caller");
@@ -390,6 +393,14 @@ async fn execute(
     watch: &mut Visibility,
 ) -> ToolOutcome {
     let ctl = &running.0;
+    let cell = if let Some(program) = &plan.kernel {
+        match kernel::Cell::open(ctl, ctx, program.reset, watch) {
+            Ok(cell) => Some((program, cell)),
+            Err(code) => return rejected(code),
+        }
+    } else {
+        None
+    };
     let mut ops: Vec<Op> = Vec::new();
     let mut error = None;
     while ops.len() < plan.steps.len() {
@@ -443,6 +454,21 @@ async fn execute(
     }
     if error.is_none() {
         error = visible(ctl, ctx, watch).await.err()
+    }
+    if let Some((program, mut cell)) = cell
+        && error.is_none()
+        && !ops.iter().any(Op::failed)
+    {
+        if let Err(code) = program.run(&mut cell.vars, &ops, &ctx.budget, ctx.deadline) {
+            return finish(plan, &ops, &ctx.budget, Some(code));
+        }
+        let result = finish_cell(plan, &ops, &ctx.budget, None, Some(&cell.vars));
+        if !result.is_error
+            && let Err(code) = cell.commit(ctl, ctx, std::mem::take(watch))
+        {
+            return finish(plan, &ops, &ctx.budget, Some(code));
+        }
+        return result;
     }
     finish(plan, &ops, &ctx.budget, error)
 }

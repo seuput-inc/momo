@@ -188,6 +188,7 @@ struct RestoredReport {
 #[derive(Default)]
 pub struct Mem {
     restored_reports: HashMap<String, RestoredReport>,
+    ptc_sessions: HashMap<String, ptc::Entry>,
     ptc_running: HashSet<String>,
     pub role_slots: HashMap<(Option<String>, String), u32>,
     /// Tabs each calling tab opened, for the "opened by you" marks (`#opened`).
@@ -789,7 +790,8 @@ impl AgentControl {
         session: Option<&ReleasedSession>,
     ) -> Option<tokio::task::JoinHandle<()>> {
         let closing = {
-            let mem = self.mem();
+            let mut mem = self.mem();
+            mem.ptc_sessions.remove(tab_id);
             self.continuations().interrupt(tab_id);
             mem.closing.contains(tab_id)
         };
