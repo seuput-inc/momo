@@ -1329,3 +1329,12 @@ Five heavy jobs were waiting at startup with 12.5 GB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 2,202 | 227 | 233,807 |
+
+## Milestone 47
+
+[Usage fixtures](../native/blood/usage.ts) compare sorting and refresh state
+decisions with [usage-overview.ts](../src/shared/usage-overview.ts).
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| usage_sort | isUsageSort and nextUsageSort | 100 | 28.04 | change name branch to usage |

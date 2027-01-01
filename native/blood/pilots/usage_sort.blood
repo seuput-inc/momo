@@ -1,0 +1,22 @@
+namespace pilots.usage_sort
+
+@derive(std.Json)
+struct Sort { key: str = "", order: str = "" }
+
+fn next(q: Sort) -> Option<Sort> {
+    if q.order != "desc" && q.order != "asc" { return .None }
+    if q.key == "name" { return .Some(Sort { key: "usage", order: "desc" }) }
+    if q.key != "usage" { return .None }
+    let key = if q.order == "desc" { "usage" } else { "name" }
+    .Some(Sort { key, order: "asc" })
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Sort, Option<Sort>>(next)?
+}
+
+test "least used advances to name" {
+    let result = next(Sort { key: "usage", order: "asc" }) ?? Sort {}
+    assert result.key == "name" && result.order == "asc"
+}
+test "missing order is invalid" { assert next(Sort { key: "name" }) is .None }
