@@ -1,0 +1,29 @@
+namespace pilots.note_label
+
+@derive(std.Json)
+struct Anchor {
+    kind: str, lines: Option<pilots.note_file.Lines> = .None,
+    n: u64 = 0, title: str = "", url: str = "",
+}
+
+pub fn page(title: str, url: str) -> str {
+    if title.is_empty() { url.clone() } else { title.clone() }
+}
+
+fn label(a: Anchor) -> str {
+    if a.kind == "preview" {
+        return "reviewNotes.place.preview|${a.n}|${page(a.title, a.url)}"
+    }
+    if a.lines is .Some(r) {
+        if r.start == r.end { return "reviewNotes.place.line|${r.start}" }
+        return "reviewNotes.place.lines|${r.start}|${r.end}"
+    }
+    "reviewNotes.place.file"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Anchor, str>(label)?
+}
+
+test "empty title uses address" { assert page("", "url") == "url" }
+test "space remains a title" { assert page(" ", "url") == " " }

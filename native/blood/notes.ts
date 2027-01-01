@@ -1,4 +1,4 @@
-import { escapeNoteBody, formatFileNote, quoteExcerpt } from "../../src/renderer/lib/review-notes";
+import { escapeNoteBody, formatFileNote, noteLabel, quoteExcerpt } from "../../src/renderer/lib/review-notes";
 import type { Compare } from "./verify";
 
 export function verifyNotes(compare: Compare) {
@@ -24,4 +24,13 @@ export function verifyNotes(compare: Compare) {
 		files.flatMap(anchor => tokens.map(body => ({ anchor, body }))),
 		({ anchor, body }) => formatFileNote(anchor, body),
 	);
+	const translate = (key: string, params?: Record<string, string | number>) =>
+		params ? key + "|" + Object.values(params).join("|") : key;
+	const anchors: Parameters<typeof noteLabel>[1][] = [...files];
+	const url = "https://example.test/page";
+	for (const title of tokens)
+		for (const n of [1, 2, 10, 500])
+			for (const pick of ["element", "region"] as const)
+				anchors.push({ kind: "preview", page: url, url, title, n, pick, elements: [] });
+	compare("note_label", anchors, anchor => noteLabel(translate, anchor));
 }
