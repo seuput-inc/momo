@@ -1,4 +1,9 @@
-import { isUsageSort, nextUsageSort, refreshFailureCode } from "../../src/shared/usage-overview";
+import {
+	isPermanentRefreshFailure,
+	isUsageSort,
+	nextUsageSort,
+	refreshFailureCode,
+} from "../../src/shared/usage-overview";
 import type { Compare } from "./verify";
 
 export function verifyUsage(compare: Compare) {
@@ -24,4 +29,5 @@ export function verifyUsage(compare: Compare) {
 		["", ":", "::", ":19.6.0", ": 응답: 없음 ", ":\n다시 시도", ":no_quota", ":🧪:x"].map(suffix => code + suffix),
 	);
 	compare("usage_failure", messages, refreshFailureCode);
+	compare("usage_permanent", messages, isPermanentRefreshFailure);
 }

@@ -1,0 +1,16 @@
+namespace pilots.usage_permanent
+
+pub fn permanent(message: str) -> bool {
+    match pilots.usage_failure.parse(message).code {
+        "agy_missing" | "agy_update" | "omp_update" | "binary_missing" |
+        "signin_scope" | "no_quota" => true,
+        _ => false,
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, bool>(permanent)?
+}
+
+test "version detail does not affect classification" { assert permanent("omp_update:19.6.0") }
+test "detail alone cannot make failure permanent" { assert !permanent("timeout:no_quota") }
