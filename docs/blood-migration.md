@@ -1656,3 +1656,4 @@ Both heavy slots were in use with 18 jobs waiting and 16 GiB free.
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | fold_group | deviceGroupKey | 144 | 29.06 | replace LF with CR |
+| fold_session | isRememberedSession | 346 | 36.77 | exclude exactly 200 units |

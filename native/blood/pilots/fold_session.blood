@@ -1,0 +1,14 @@
+namespace pilots.fold_session
+
+pub fn valid(key: str) -> bool {
+    !key.is_empty() && std.utf16.utf8_to_utf16(key).len() <= 200
+}
+
+pub fn remember(key: str) -> bool { !key.starts_with("tab:") && valid(key) }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, bool>(remember)?
+}
+
+test "ephemeral tab" { assert !remember("tab:1") }
+test "literal prefix" { assert remember("Tab:1") && remember(" tab:1") }

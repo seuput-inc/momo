@@ -1,4 +1,4 @@
-import { deviceGroupKey } from "../../src/renderer/lib/sidebar-memory";
+import { deviceGroupKey, isRememberedSession } from "../../src/renderer/lib/sidebar-memory";
 import { RAIL_PINS, readSidebarPrefs, sidebarPatch } from "../../src/shared/sidebar-prefs";
 import type { Compare } from "./verify";
 
@@ -76,4 +76,15 @@ export function verifySidebar(compare: Compare) {
 		devices.flatMap(device => folders.map(cwd => ({ device, cwd }))),
 		({ device, cwd }) => deviceGroupKey(device, cwd),
 	);
+	const sessionKeys = [
+		...new Set([
+			...folders,
+			...["", "tab:", "Tab:", " tab:", "tab", "tab：", "path:", "🚀"].flatMap(prefix =>
+				["a", "한", "🚀"].flatMap(unit =>
+					[0, 1, 2, 97, 98, 99, 100, 101, 195, 196, 197, 198, 199, 200, 201].map(n => prefix + unit.repeat(n)),
+				),
+			),
+		]),
+	];
+	compare("fold_session", sessionKeys, isRememberedSession);
 }
