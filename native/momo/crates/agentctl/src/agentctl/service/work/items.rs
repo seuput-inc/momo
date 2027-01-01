@@ -2321,9 +2321,108 @@ impl AgentControl {
         }
     }
 
+    // A local tab can be just a view. Only a known summary from the online
+    // execution host can corroborate a close or an idle terminal assignment.
+    // Keep reservations and pending native ids until the binding is certain.
+    pub(in crate::agentctl::service) fn reconcile_remote_workers(
+        &self,
+        closing: Option<(&str, &super::super::types::ReleasedSession)>,
+        moving: Option<&std::collections::BTreeSet<String>>,
+    ) {
+        let mut store = self.items();
+        let state = self.host.state();
+        let changes = store
+            .held_workers()
+            .filter_map(|(item, work)| {
+                let device = work.device.as_deref()?;
+                let accepted = work.accepted_tab.as_ref()?;
+                let path = work.session.as_deref()?;
+                if accepted.is_empty()
+                    || path.is_empty()
+                    || crate::agent::journal::is_pending_native_id(path)
+                    || self.mem().item_opens.contains_key(&item.id)
+                    || state.device(device)?.state != DeviceState::Online
+                    || !state.summaries_known(Some(device))
+                    || moving.is_some_and(|ids| !ids.contains(&item.bot))
+                {
+                    return None;
+                }
+                if let Some((tab, session)) = closing
+                    && (session.device != work.device
+                        || session.path != path
+                        || (accepted != tab && !session.former_ids.contains(accepted)))
+                {
+                    return None;
+                }
+                // A paused worker can resume with its assignment. Only a move
+                // may retire it while the host still lists an idle session.
+                let ended = matches!(item.status.as_str(), "done" | "canceled");
+                let idle_ok =
+                    closing.is_none() && (ended || (moving.is_some() && item.status == "waiting"));
+                if state.tabs.iter().any(|tab| {
+                    matches_work(tab, work)
+                        && closing.is_none_or(|(id, _)| tab.tab_id != id)
+                        && (!idle_ok
+                            || tab.reconnecting
+                            || tab.busy
+                            || tab.recovering()
+                            || tab.session_held
+                            || tab.session_moved
+                            || !tab.asks.is_empty()
+                            || tab.status != TabStatus::Ready)
+                }) || state.summaries(Some(device)).iter().any(|row| {
+                    (row.tab_id == *accepted
+                        || row.session_path == path
+                        || row.session_id.as_deref() == Some(path)
+                        || crate::agentctl::journal::items::lists_conversation(
+                            &row.session_path,
+                            path,
+                        )
+                        || crate::agentctl::journal::items::lists_conversation(
+                            path,
+                            &row.session_path,
+                        ))
+                        && (!idle_ok
+                            || row.status != TabStatus::Ready
+                            || row.ask.is_some()
+                            || row.settling
+                            || super::super::types::running_agent_count(Some(row)) > 0)
+                }) {
+                    return None;
+                }
+                if !ended
+                    && closing.is_none()
+                    && moving.is_none()
+                    && !self
+                        .fates()
+                        .of(path, Some(device))
+                        .is_some_and(|f| f.session.ids.contains(accepted))
+                {
+                    return None;
+                }
+                let mut release = work.clone();
+                release.revoked = true;
+                release.released = true;
+                Some((item.id.clone(), release))
+            })
+            .collect::<Vec<_>>();
+        let mut changed = false;
+        for (id, work) in changes {
+            match store.commit_work(&id, work) {
+                Ok(()) => changed = true,
+                Err(error) => eprintln!("[items] remote worker release not saved: {error}"),
+            }
+        }
+        drop(store);
+        if changed {
+            self.items_changed(true);
+        }
+    }
+
     /// Confirmed teardown can outlive the process that recorded it. Repair old releases
     /// in the same pass as new ones. A missing tab alone never frees or reassigns work.
     pub(super) fn recover_released_workers(&self) -> std::io::Result<()> {
+        self.reconcile_remote_workers(None, None);
         let state = self.host.state();
         let now = self.now();
         let mut store = self.items();

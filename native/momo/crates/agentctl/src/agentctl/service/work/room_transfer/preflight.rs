@@ -235,7 +235,7 @@ impl AgentControl {
                 Some(need.servers.iter().cloned().collect()),
             );
             for missing in need.servers.difference(&available) {
-                blockers.push(format!("{label} needs MCP server {missing}."));
+                warnings.push(format!("{label} will skip MCP server {missing}. It is unavailable on the destination computer."));
             }
         }
         Ok(json!({"blockers":blockers,"warnings":warnings}))

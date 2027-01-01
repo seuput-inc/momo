@@ -15,6 +15,8 @@ pub struct ChatSummary {
     pub rooms: Vec<String>,
     pub other: Vec<String>,
     pub home_reason: Option<HomeReason>,
+    #[serde(skip)]
+    pub(crate) home_issue: Option<String>,
 }
 
 impl ChatSummary {
@@ -24,6 +26,7 @@ impl ChatSummary {
             rooms: Vec::new(),
             other: Vec::new(),
             home_reason: Some(reason),
+            home_issue: None,
         }
     }
 
@@ -95,8 +98,11 @@ pub fn preview(
         |entry, _, _, home, verified| {
             match verified {
                 Ok(row) => entry.add(row.logical_id, home, row.room),
-                Err(_) if home => entry.home_reason = Some(HomeReason::Unverified),
-                Err(_) => return Err(invalid()),
+                Err(error) if home => {
+                    entry.home_reason = Some(HomeReason::Unverified);
+                    entry.home_issue = Some(HistoryIssue::reason(&error));
+                }
+                Err(error) => return Err(error),
             }
             Ok(())
         },

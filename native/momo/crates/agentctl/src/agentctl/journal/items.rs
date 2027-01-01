@@ -711,6 +711,15 @@ impl Items {
             .any(|next| next.after.as_deref() == Some(id))
     }
 
+    /// Include closed rows as their assignments still fence ownership transfers.
+    pub(crate) fn held_workers(&self) -> impl Iterator<Item = (&ItemRecord, &ItemWork)> {
+        let access = self.access();
+        self.items.iter().filter_map(move |item| {
+            let work = item.work.as_ref()?;
+            (!work.released && !access.blocked(&item.bot)).then_some((item, work))
+        })
+    }
+
     pub fn bound_worker(&self, tab: Option<&str>, session: Option<&str>) -> Option<(&str, u64)> {
         self.items.iter().find_map(|item| {
             let work = item.work.as_ref()?;

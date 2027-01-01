@@ -14,7 +14,7 @@ use crate::agent::{
     ResumeHandle,
 };
 use crate::agentctl::journal::bots::BotRecord;
-use crate::agentctl::journal::ownership::{Claim, Ledger, Phase};
+use crate::agentctl::journal::ownership::{Claim, HistoryIssue, Ledger, Phase};
 use crate::agentctl::service::host::HostState;
 use crate::ipc::IpcContext;
 use crate::schedules::rules::native_session_id;
@@ -46,10 +46,14 @@ fn invalid() -> io::Error {
     )
 }
 
+fn issue(reason: &'static str) -> io::Error {
+    HistoryIssue::error(io::ErrorKind::InvalidData, reason)
+}
+
 fn supported(backend: BackendId) -> io::Result<()> {
     match backend {
         BackendId::ProviderCli(ProviderCliKind::GenericPty) | BackendId::Omp => {
-            Err(io::Error::new(
+            Err(HistoryIssue::error(
                 io::ErrorKind::Unsupported,
                 format!("Cannot transfer {backend} conversations"),
             ))
@@ -63,19 +67,35 @@ fn hidden(state: &HostState) -> io::Result<Vec<String>> {
         .map_err(|_| invalid())
 }
 
-fn visible(state: &HostState, hidden: &[String], path: &str) -> bool {
-    !hidden
+fn visible(state: &HostState, hidden: &[String], path: &str) -> io::Result<()> {
+    if hidden
         .iter()
         .any(|key| key == path || crate::agentctl::journal::items::lists_conversation(key, path))
-        && state.deleted_at_path(path, None).is_none()
-        && state.deleted_local_id(path).is_none()
-        && !super::deleted::has(path, None)
-        && !super::deleted::mutating(path, None)
-        && !state.tabs.iter().any(|tab| {
-            tab.device.is_none()
-                && tab.session_path.as_deref() == Some(path)
-                && (tab.hidden || tab.busy || tab.resuming || !tab.asks.is_empty())
-        })
+    {
+        return Err(issue("conversation is hidden"));
+    }
+    if state.deleted_at_path(path, None).is_some()
+        || state.deleted_local_id(path).is_some()
+        || super::deleted::has(path, None)
+        || super::deleted::mutating(path, None)
+    {
+        return Err(issue("conversation is deleted or being deleted"));
+    }
+    for tab in state
+        .tabs
+        .iter()
+        .filter(|tab| tab.device.is_none() && tab.session_path.as_deref() == Some(path))
+    {
+        if tab.hidden {
+            return Err(issue("conversation is hidden"));
+        }
+        if tab.busy || tab.resuming || !tab.asks.is_empty() {
+            return Err(issue(
+                "conversation is busy, resuming or awaiting a response",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn registered(profile: &Path, bot: &BotRecord, path: &str) -> io::Result<ResumeHandle> {
@@ -83,14 +103,18 @@ fn registered(profile: &Path, bot: &BotRecord, path: &str) -> io::Result<ResumeH
         supported(BackendId::Omp)?;
     }
     if path.starts_with("momo-journal:") {
-        return super::bot_journal_resume(profile, path).ok_or_else(invalid);
+        return super::bot_journal_resume(profile, path)
+            .ok_or_else(|| issue("journal reference is missing or unreadable"));
     }
     if !native_session_id(path) {
-        return Err(invalid());
+        return Err(issue("invalid saved session ID"));
     }
     let mut journals = super::bot_chat_journals(profile, &bot.folder, path);
-    if journals.foreign || journals.owned.len() != 1 {
-        return Err(invalid());
+    if journals.foreign || journals.owned.len() > 1 {
+        return Err(issue("journal is unreadable or ownership is ambiguous"));
+    }
+    if journals.owned.is_empty() {
+        return Err(issue("registered journal is missing or unreadable"));
     }
     Ok(journals.owned.remove(0))
 }
@@ -130,9 +154,7 @@ fn inspect<T>(
     let workers =
         crate::agentctl::service::paired_item::bound_sessions(profile).ok_or_else(invalid)?;
     let verify = |bot: &BotRecord, path: &String| {
-        if !visible(state, &concealed, path) {
-            return Err(invalid());
-        }
+        visible(state, &concealed, path)?;
         let handle = registered(profile, bot, path)?;
         supported(handle.backend)?;
         let id = handle.journal_id().ok_or_else(invalid)?;
@@ -145,29 +167,35 @@ fn inspect<T>(
             .collect();
         aliases.extend([handle.native_id.clone(), reference]);
         aliases.remove(path);
-        if handle.is_worker()
-            || super::agent_journal_hidden(profile, &concealed, &handle)
-            || std::iter::once(path).chain(&aliases).any(|key| {
-                !visible(state, &concealed, key)
-                    || workers.contains(key)
-                    || bots
-                        .iter()
-                        .any(|other| other.id != bot.id && other.has_session(key))
-            })
-        {
-            return Err(invalid());
+        if handle.is_worker() {
+            return Err(issue("conversation belongs to a worker"));
+        }
+        if super::agent_journal_hidden(profile, &concealed, &handle) {
+            return Err(issue("journal is hidden"));
+        }
+        for key in std::iter::once(path).chain(&aliases) {
+            visible(state, &concealed, key)?;
+            if workers.contains(key) {
+                return Err(issue("conversation is bound to a paired worker"));
+            }
+            if bots
+                .iter()
+                .any(|other| other.id != bot.id && other.has_session(key))
+            {
+                return Err(issue("conversation is shared with another bot"));
+            }
         }
         let header = store
             .header(&id)
-            .map_err(io::Error::other)?
-            .ok_or_else(invalid)?;
+            .map_err(|_| issue("journal header is unreadable"))?
+            .ok_or_else(|| issue("journal header is missing"))?;
         if !super::bot_chat_header_matches(&header, handle.backend, &handle.native_id, &bot.folder)
             || header
                 .metadata
                 .get(OWNER)
                 .is_some_and(|owner| owner != &bot.id)
         {
-            return Err(invalid());
+            return Err(issue("journal header does not match the bot or backend"));
         }
 
         let logical_id = header
@@ -176,7 +204,7 @@ fn inspect<T>(
             .cloned()
             .unwrap_or_else(|| crate::sha256_hex(format!("{}:{id}", bot.id).as_bytes()));
         if !valid_logical_id(&logical_id) {
-            return Err(invalid());
+            return Err(issue("journal has an invalid logical conversation ID"));
         }
         let room = bot.is_room_chat(path) || aliases.iter().any(|alias| bot.is_room_chat(alias));
         if bot.home.as_ref() == Some(path)
@@ -185,7 +213,9 @@ fn inspect<T>(
                     h.is_worker() || h.backend != handle.backend || h.native_id != handle.native_id
                 }))
         {
-            return Err(invalid());
+            return Err(issue(
+                "Home conflicts with the group conversation or the saved resume identity",
+            ));
         }
         Ok(Verified {
             header,
@@ -214,20 +244,41 @@ fn inspect<T>(
             if bot.superseded_sessions.contains_key(path) || !known.insert(path) {
                 continue;
             }
-            let verified = verify(bot, path);
+            let context = |error: io::Error| {
+                let role = if bot.home.as_ref() == Some(path) {
+                    "Home"
+                } else if bot.is_room_chat(path) {
+                    "group"
+                } else {
+                    "other"
+                };
+                let key = crate::sha256_hex(format!("{}:{path}", bot.id).as_bytes());
+                HistoryIssue::error(
+                    error.kind(),
+                    format!(
+                        "{} · {role} session {} · {}",
+                        bot.name,
+                        &key[..10],
+                        HistoryIssue::reason(&error)
+                    ),
+                )
+            };
+            let verified = verify(bot, path).map_err(context);
             if let Ok(row) = &verified
                 && (!seen.insert(row.header.journal_id.clone())
                     || !logical.insert(row.logical_id.clone()))
             {
-                return Err(invalid());
+                return Err(context(issue("duplicate journal or logical conversation")));
             }
+            let valid_header = verified.is_ok();
             visit(
                 &mut entry,
                 &store,
                 path,
                 bot.home.as_ref() == Some(path),
                 verified,
-            )?;
+            )
+            .map_err(|error| if valid_header { context(error) } else { error })?;
         }
         result.insert(bot.id.clone(), entry);
     }
@@ -258,12 +309,14 @@ pub async fn capture(ctx: &IpcContext, state: &HostState, bots: &[BotRecord]) ->
             } = verified?;
             let mut saved = store
                 .portable_history(&header.journal_id)
-                .map_err(io::Error::other)?;
+                .map_err(|_| issue("cannot read portable message and attachment history"))?;
             if saved.backend != Some(header.backend)
                 || saved.cwd != header.cwd
                 || saved.messages.len() != saved.message_timestamps.len()
             {
-                return Err(invalid());
+                return Err(issue(
+                    "journal backend, working folder or message timestamps changed",
+                ));
             }
             for message in &mut saved.messages {
                 for attachment in &mut message.attachments {

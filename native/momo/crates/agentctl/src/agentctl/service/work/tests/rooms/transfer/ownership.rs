@@ -8,7 +8,7 @@ use crate::agent::{
 };
 use crate::agentctl::journal::{
     bots::BotRecord,
-    items::{ItemQuestion, ItemRecord},
+    items::{ItemQuestion, ItemRecord, ItemWait},
     rooms::RoomFile,
 };
 use std::{fs, path::Path};
@@ -1238,4 +1238,315 @@ async fn transfer_1415_blocks_missing_or_corrupt_recorded_home() {
         assert!(!preview["blockers"].as_array().unwrap().is_empty());
         assert!(preview["token"].as_str().unwrap_or_default().is_empty());
     }
+}
+
+#[tokio::test]
+async fn transfer_1430_warns_and_limits_explicit_and_all_mcp_scopes() {
+    let fixture = Move::new("").await;
+    let pair = &fixture.pair;
+    for (root, names) in pair
+        .roots
+        .iter()
+        .zip([["shared", "missing"], ["shared", "extra"]])
+    {
+        let dir = root.0.join(".momo");
+        fs::create_dir_all(&dir).unwrap();
+        let servers = json!({
+            (names[0]): {"command":"fixture"},
+            (names[1]): {"command":"fixture"},
+            "unsigned": {"url":"https://unsigned.example/mcp","type":"http","oauth":{}}
+        });
+        fs::write(
+            dir.join("mcp.json"),
+            json!({"mcpServers":servers}).to_string(),
+        )
+        .unwrap();
+    }
+    let source = &pair.win.control;
+    let alpha = &pair.win.ids["Alpha"];
+    let beta = &pair.win.ids["Beta"];
+    source
+        .bots()
+        .change(alpha, |bot| {
+            bot.host_mcp = Some(vec!["shared".into(), "missing".into(), "unsigned".into()])
+        })
+        .unwrap();
+    source
+        .bots()
+        .change(beta, |bot| bot.host_mcp = None)
+        .unwrap();
+    let answer = source.room_transfer(fixture.request.clone()).await.unwrap();
+    let preview = &answer["roomTransfer"];
+    assert_eq!(preview["blockers"], json!([]), "{preview}");
+    for (bot, server) in [
+        ("Alpha", "missing"),
+        ("Alpha", "unsigned"),
+        ("Beta", "missing"),
+    ] {
+        assert!(
+            preview["warnings"].as_array().unwrap().iter().any(|w| w
+                .as_str()
+                .is_some_and(|s| s.contains(bot) && s.contains(server))),
+            "{preview}"
+        );
+    }
+    let mut commit = fixture.request;
+    commit["step"] = json!("commit");
+    commit["token"] = preview["token"].clone();
+    let moved = source.room_transfer(commit).await.unwrap();
+    assert_eq!(moved["roomTransfer"]["phase"], "moved", "{moved}");
+    for id in [alpha, beta] {
+        assert_eq!(
+            pair.mac.control.bot_by_id(id).unwrap().host_mcp,
+            Some(vec!["shared".into()])
+        );
+    }
+}
+
+fn held_worker(fixture: &Move, status: &str) -> String {
+    let source = &fixture.pair.win.control;
+    let bot = &fixture.bots[0];
+    let id = format!("task-{}", bot.id);
+    source
+        .items()
+        .change(&id, |row| {
+            row.status = status.into();
+            if row.is_open() {
+                row.closed = None;
+            }
+            let work = json!({
+                "generation":7, "requestedBy":bot.home, "device":"mini", "acceptedTab":"worker-tab",
+                "session":"private-session", "effectKey":"private-effect", "revoked":status=="canceled"
+            });
+            row.work = Some(serde_json::from_value(work).unwrap());
+        })
+        .unwrap()
+        .unwrap();
+    id
+}
+
+fn paired_state(fixture: &Move, summaries: Value) {
+    let team = &fixture.pair.win;
+    let mut state = world(&team.chats);
+    state["devices"] = json!([{"id":"mini","name":"Mini","state":"online"}]);
+    state["summaries"] = json!({"mini":summaries});
+    crate::ports::apply_state(
+        team.control.host.port(),
+        team.version.fetch_add(1, Ordering::Relaxed),
+        &state.to_string(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn transfer_1430_identifies_busy_worker_without_private_history() {
+    let fixture = Move::new("").await;
+    held_worker(&fixture, "done");
+    paired_state(
+        &fixture,
+        json!([{"tabId":"worker-tab","sessionPath":"private-session","status":"running"}]),
+    );
+    let answer = fixture
+        .pair
+        .win
+        .control
+        .room_transfer(fixture.request.clone())
+        .await
+        .unwrap();
+    let preview = &answer["roomTransfer"];
+    assert_eq!(preview["token"], "");
+    let error = preview["blockers"].to_string();
+    for word in ["Alpha", "#1", "generation 7", "mini", "worker"] {
+        assert!(error.contains(word), "{error}");
+    }
+    assert!(
+        !error.contains("private-") && !error.contains("original-"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn transfer_1430_repairs_remote_holds_with_confirmed_absence() {
+    for status in ["done", "waiting", "canceled"] {
+        let fixture = Move::new("").await;
+        let id = held_worker(&fixture, status);
+        let source = &fixture.pair.win.control;
+        let blocked = source.room_transfer(fixture.request.clone()).await.unwrap();
+        assert_eq!(blocked["roomTransfer"]["token"], "");
+        paired_state(&fixture, json!([]));
+        let answer = source.room_transfer(fixture.request.clone()).await.unwrap();
+        assert_eq!(
+            answer["roomTransfer"]["blockers"],
+            json!([]),
+            "{status} {}",
+            answer["roomTransfer"]
+        );
+        assert!(
+            source
+                .items()
+                .get(&id)
+                .unwrap()
+                .work
+                .as_ref()
+                .unwrap()
+                .released
+        );
+        let mut commit = fixture.request;
+        commit["step"] = json!("commit");
+        commit["token"] = answer["roomTransfer"]["token"].clone();
+        let moved = source.room_transfer(commit).await.unwrap();
+        assert_eq!(moved["roomTransfer"]["phase"], "moved", "{moved}");
+    }
+}
+
+#[tokio::test]
+async fn transfer_1430_remote_close_releases_only_the_matching_worker() {
+    let fixture = Move::new("").await;
+    let id = held_worker(&fixture, "working");
+    paired_state(&fixture, json!([]));
+    let source = &fixture.pair.win.control;
+    for (tab, expected) in [("wrong", false), ("worker-tab", true)] {
+        let session =
+            serde_json::from_value(json!({"device":"mini","path":"private-session"})).unwrap();
+        if let Some(job) = source.released(tab, Some(&session)) {
+            job.await.unwrap();
+        }
+        assert_eq!(
+            source
+                .items()
+                .get(&id)
+                .unwrap()
+                .work
+                .as_ref()
+                .unwrap()
+                .released,
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn transfer_1430_names_unreadable_home_without_disclosing_its_body_or_handle() {
+    let fixture = Move::new("").await;
+    let bot = &fixture.bots[0];
+    let journal = bot.home_handle.as_ref().unwrap().journal_id().unwrap();
+    let path = JournalStore::new(fixture.pair.roots[0].0.join("agent-journals"))
+        .path_for(&journal)
+        .unwrap();
+    fs::write(path, "private-body\n").unwrap();
+    let reply = fixture
+        .pair
+        .win
+        .control
+        .room_transfer(fixture.request.clone())
+        .await
+        .unwrap();
+    let preview = &reply["roomTransfer"];
+    let error = preview["blockers"].to_string();
+    assert_eq!(preview["token"], "");
+    assert!(
+        error.contains("Alpha") && error.contains("Home session") && error.contains("journal"),
+        "{error}"
+    );
+    for secret in ["private-body", &journal, bot.home.as_deref().unwrap()] {
+        assert!(!preview.to_string().contains(secret));
+    }
+}
+
+#[tokio::test]
+async fn transfer_1430_sweep_preserves_paused_remote_assignment() {
+    let fixture = Move::new("").await;
+    let source = &fixture.pair.win.control;
+    let id = held_worker(&fixture, "waiting");
+    source
+        .items()
+        .change(&id, |row| {
+            row.wait = Some(ItemWait {
+                text: "일시정지".into(),
+                ..Default::default()
+            });
+        })
+        .unwrap()
+        .unwrap();
+    let paused = source.items().committed_get(&id).unwrap();
+    let idle = json!([{"tabId":"worker-tab","sessionPath":"private-session","status":"ready"}]);
+    for summaries in [idle.clone(), json!([])] {
+        paired_state(&fixture, summaries);
+        source.recover_released_workers().unwrap();
+        let after = source.items().committed_get(&id).unwrap();
+        assert_eq!(after.work, paused.work);
+        assert_eq!(after.wait, paused.wait);
+    }
+
+    // A close observed before the host drops the session needs both signals.
+    paired_state(&fixture, idle);
+    let session =
+        serde_json::from_value(json!({"device":"mini","path":"private-session"})).unwrap();
+    if let Some(job) = source.released("worker-tab", Some(&session)) {
+        job.await.unwrap();
+    }
+    source.recover_released_workers().unwrap();
+    assert_eq!(source.items().committed_get(&id).unwrap().work, paused.work);
+    paired_state(&fixture, json!([]));
+    source.recover_released_workers().unwrap();
+    assert!(
+        source
+            .items()
+            .committed_get(&id)
+            .unwrap()
+            .work
+            .unwrap()
+            .released
+    );
+}
+
+#[tokio::test]
+async fn transfer_1430_sweep_waits_for_idle_and_keeps_reservations() {
+    let fixture = Move::new("").await;
+    let source = &fixture.pair.win.control;
+    let id = held_worker(&fixture, "waiting");
+    let moving = [fixture.bots[0].id.clone()].into();
+    let released = || {
+        source
+            .items()
+            .get(&id)
+            .unwrap()
+            .work
+            .as_ref()
+            .unwrap()
+            .released
+    };
+    for host in [
+        json!([{"tabId":"another-tab","sessionPath":"private-session","status":"running"}]),
+        json!([{"tabId":"worker-tab","sessionPath":"another-session","status":"running"}]),
+        json!([{"sessionPath":"private-session","status":"ready","ask":"approval"}]),
+        json!([{"sessionPath":"private-session","status":"ready","settling":true}]),
+    ] {
+        paired_state(&fixture, host);
+        source.recover_released_workers().unwrap();
+        source.reconcile_remote_workers(None, Some(&moving));
+        assert!(!released());
+    }
+    paired_state(
+        &fixture,
+        json!([{"sessionPath":"private-session","status":"ready"}]),
+    );
+    source.recover_released_workers().unwrap();
+    assert!(!released());
+    source.reconcile_remote_workers(None, Some(&moving));
+    assert!(released());
+    source
+        .items()
+        .change(&id, |row| {
+            let work = row.work.as_mut().unwrap();
+            work.released = false;
+            work.revoked = false;
+            work.session = None;
+        })
+        .unwrap()
+        .unwrap();
+    paired_state(&fixture, json!([]));
+    source.recover_released_workers().unwrap();
+    source.reconcile_remote_workers(None, Some(&moving));
+    assert!(!released());
 }

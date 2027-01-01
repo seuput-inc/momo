@@ -233,13 +233,13 @@ pub(super) async fn inventory(
     let mut issues = include_open(bots, state, room);
     let mut rows = Vec::new();
     let inspected = ownership::preview(ctx, state, bots);
-    if inspected.is_err() {
+    if let Err(error) = &inspected {
         // A combined failure can be a cross-bot conflict. Individual checks
         // below are diagnostic only and must never clear this blocker.
-        issues.push(
-            "Cannot verify all conversations together. Check for shared or unavailable histories."
-                .into(),
-        );
+        issues.push(format!(
+            "Cannot verify all conversations together. {}.",
+            crate::agentctl::journal::ownership::HistoryIssue::reason(error)
+        ));
     }
     for bot in bots {
         let one = std::slice::from_ref(&*bot);
@@ -260,8 +260,11 @@ pub(super) async fn inventory(
             continue;
         };
         let mut captured = Value::Null;
-        if before.home_reason != Some(HomeReason::Unverified) {
+        if let Some(reason) = &before.home_issue {
+            issues.push(reason.clone());
+        } else if before.home_reason != Some(HomeReason::Unverified) {
             match ownership::capture(ctx, state, one).await {
+                Err(error) => issues.push(super::data::board_error(error).message()),
                 Ok(data) if ownership::summary(&data)
                     .is_ok_and(|map| map.get(&bot.id) == Some(before)) => {
                     captured = data;
