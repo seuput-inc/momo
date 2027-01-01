@@ -1,0 +1,23 @@
+namespace pilots.chain_move
+
+@derive(std.Json)
+struct Input { chain: Vec<str>, index: i64, delta: i64 }
+
+fn shift(q: Input) -> Vec<str> {
+    let out = q.chain.clone()
+    if q.index < 0 || q.index >= out.len().to_i64() { return out }
+    let target = q.index + q.delta
+    if target < 0 || target >= out.len().to_i64() { return out }
+    let a = q.index.to_u64()
+    let b = target.to_u64()
+    out[a] = q.chain[b].clone()
+    out[b] = q.chain[a].clone()
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Vec<str>>(shift)?
+}
+
+test "first stays at the top" { assert shift(Input { chain: ["a", "b"], index: 0, delta: -1 }) == ["a", "b"] }
+test "move only one duplicate" { assert shift(Input { chain: ["a", "a", "b"], index: 1, delta: 1 }) == ["a", "b", "a"] }

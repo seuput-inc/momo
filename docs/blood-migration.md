@@ -1524,3 +1524,4 @@ Two heavy jobs were waiting at startup with 9.7 GiB free.
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | chain_selector | selectorKind | 444 | 45.71 | reject single-letter providers |
+| chain_move | moveEntry | 1,108 | 48.86 | disallow moving to first position |

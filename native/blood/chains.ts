@@ -1,4 +1,4 @@
-import { selectorKind } from "../../src/renderer/components/settings/fallback-chains";
+import { moveEntry, selectorKind } from "../../src/renderer/components/settings/fallback-chains";
 import type { Compare } from "./verify";
 
 export function verifyChains(compare: Compare) {
@@ -16,4 +16,24 @@ export function verifyChains(compare: Compare) {
 			role: "role" in s ? s.role : null,
 		};
 	});
+	const entries = ["a/b", "a/*", "role", "p/q:high", "한글🚀"];
+	const lists = [
+		[],
+		...entries.flatMap(a => [
+			[a],
+			...entries.flatMap(b => [
+				[a, b],
+				[a, b, a],
+				[a, a, b, a],
+			]),
+		]),
+	];
+	const positions = lists.flatMap(chain =>
+		Array.from({ length: chain.length + 4 }, (_, i) => ({ chain, index: i - 2 })),
+	);
+	compare(
+		"chain_move",
+		positions.flatMap(p => ([-1, 1] as const).map(delta => ({ ...p, delta }))),
+		({ chain, index, delta }) => moveEntry(chain, index, delta),
+	);
 }
