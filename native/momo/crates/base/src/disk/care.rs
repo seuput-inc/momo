@@ -999,9 +999,14 @@ mod tests {
         const FIXTURE: &str = "MOMO_TEST_DISK_EXTERNAL_ROOTS";
         let Some(root) = std::env::var_os(FIXTURE).map(PathBuf::from) else {
             let dir = tempfile::tempdir().unwrap();
-            let root = dir.path().canonicalize().unwrap();
-            for folder in ["external/momo/workspaces", "cache/checks", "profile"] {
-                let path = root.join(folder);
+            let root = PathBuf::from(crate::fs::disk::spelled(
+                &dir.path().canonicalize().unwrap(),
+            ));
+            for path in [
+                root.join("external").join("momo").join("workspaces"),
+                root.join("cache").join("checks"),
+                root.join("profile"),
+            ] {
                 std::fs::create_dir_all(&path).unwrap();
                 std::fs::write(path.join("fixture"), [42; 8192]).unwrap();
             }
@@ -1017,7 +1022,7 @@ mod tests {
                 .env("USERPROFILE", root.join("home"))
                 .env("PI_CODING_AGENT_DIR", root.join("agent"))
                 .env("MOMO_WORKSPACES_HOME", root.join("external"))
-                .env("MOMO_CHECKS_DIR", root.join("cache/checks"))
+                .env("MOMO_CHECKS_DIR", root.join("cache").join("checks"))
                 .output()
                 .unwrap();
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1028,8 +1033,8 @@ mod tests {
             );
             return;
         };
-        let worktrees = root.join("external/momo/workspaces");
-        let checks = root.join("cache/checks");
+        let worktrees = root.join("external").join("momo").join("workspaces");
+        let checks = root.join("cache").join("checks");
         let profile = root.join("profile");
         let pressure = Pressure {
             folders: pressure_folders(&profile, true),
@@ -1073,7 +1078,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             isolated["parts"][0]["path"],
-            json!(profile.join("momo/workspaces"))
+            json!(profile.join("momo").join("workspaces"))
         );
         assert!(
             isolated["parts"]

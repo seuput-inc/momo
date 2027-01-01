@@ -109,7 +109,7 @@ mod tests {
             assert_eq!(roots.bots, home.join(".momo/bots"));
             assert_eq!(roots.legacy_worktrees, home.join(".omp/wt"));
             let external = PathBuf::from(dir);
-            assert_eq!(roots.workspaces, external.join("momo/workspaces"));
+            assert_eq!(roots.workspaces, external.join("momo").join("workspaces"));
             assert_eq!(
                 checked_workspaces_root(&home).is_ok(),
                 std::env::var_os("MOMO_TEST_AVAILABLE").is_some()
@@ -121,7 +121,10 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        let external = dir.path().canonicalize().unwrap().join("external");
+        let external = PathBuf::from(crate::fs::disk::spelled(
+            &dir.path().canonicalize().unwrap(),
+        ))
+        .join("external");
         let check = |available: bool| {
             let mut child = std::process::Command::new(std::env::current_exe().unwrap());
             child
