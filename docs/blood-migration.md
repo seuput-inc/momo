@@ -1763,3 +1763,4 @@ Each edited copy compiled and produced mismatches before the original passed.
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
 | --- | --- | ---: | ---: | --- | ---: |
 | desktop_tool | isAgentDesktopTool | 648 | 29.82 | search anywhere | 216 |
+| desktop_command | agentDesktopCommand | 648 | 42.30 | retain prefix separator | 108 |

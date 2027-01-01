@@ -1,5 +1,5 @@
 import { AGENT_DESKTOP_TOOL_PREFIX } from "../../resources/gui-bridge/modes/computer-use-contracts";
-import { isAgentDesktopTool } from "../../src/renderer/lib/agent-desktop-name";
+import { agentDesktopCommand, isAgentDesktopTool } from "../../src/renderer/lib/agent-desktop-name";
 import type { Compare } from "./verify";
 
 export function verifyDesktopNames(compare: Compare) {
@@ -44,4 +44,5 @@ export function verifyDesktopNames(compare: Compare) {
 		),
 	];
 	compare("desktop_tool", tools, isAgentDesktopTool);
+	compare("desktop_command", tools, agentDesktopCommand);
 }

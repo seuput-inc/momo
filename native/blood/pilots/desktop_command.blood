@@ -1,0 +1,17 @@
+namespace pilots.desktop_command
+
+fn command(name: str) -> str {
+    let start = if pilots.desktop_tool.matches(name) { pilots.desktop_tool.prefix().len() } else { 0 }
+    let bare = name[start..name.len()]
+    let offset: u64 = if bare.starts_with("desktop_") { 8 } else { 0 }
+    bare[offset..bare.len()].clone().replace("_", " ")
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, str>(command)?
+}
+
+test "remove one command prefix" {
+    assert command("mcp__agent_desktop_desktop_desktop_find") == "desktop find"
+}
+test "keep separator spacing" { assert command("list__all_") == "list  all " }
