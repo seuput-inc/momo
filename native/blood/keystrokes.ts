@@ -6,6 +6,7 @@ import {
 	resetHardwareKeyboardForTests,
 } from "../../src/renderer/lib/hardware-keyboard";
 import { isImeKeyEvent, noteCompositionEnd } from "../../src/renderer/lib/ime";
+import { onEscape } from "../../src/renderer/lib/keymap";
 import type { Compare } from "./verify";
 
 export function verifyKeystrokes(compare: Compare) {
@@ -90,25 +91,28 @@ export function verifyKeystrokes(compare: Compare) {
 	);
 	const ended = 1000;
 	const composing = [undefined, ...switches];
+	const nativeEvents = [
+		undefined,
+		...composing.flatMap(flag => [undefined, 999, 1039, 1040].map(at => ({ isComposing: flag, timeStamp: at }))),
+	];
 	const imeEvents = [];
 	for (const key of ["Enter", "Escape", "Process", "a"])
 		for (const keyCode of [undefined, 13, 229])
 			for (const isComposing of composing)
 				for (const timeStamp of [undefined, 999, 1000, 1039.99, 1040, 1041])
-					for (const nativeEvent of [
-						undefined,
-						...composing.flatMap(flag =>
-							[undefined, 999, 1039, 1040].map(at => ({ isComposing: flag, timeStamp: at })),
-						),
-					])
+					for (const nativeEvent of nativeEvents)
 						imeEvents.push({ key, keyCode, isComposing, timeStamp, nativeEvent });
+	const inputs = imeEvents.map(event => ({ event, ended }));
 	noteCompositionEnd({ timeStamp: ended });
 	try {
-		compare(
-			"key_ime",
-			imeEvents.map(event => ({ event, ended })),
-			({ event }) => isImeKeyEvent(event),
-		);
+		compare("key_ime", inputs, ({ event }) => isImeKeyEvent(event));
+		compare("key_escape", inputs, ({ event }) => {
+			const calls: string[] = [];
+			const handled = onEscape({ ...event, preventDefault: () => calls.push("preventDefault") }, () =>
+				calls.push("dismiss"),
+			);
+			return { handled, calls };
+		});
 	} finally {
 		noteCompositionEnd({ timeStamp: Number.NEGATIVE_INFINITY });
 	}
