@@ -1231,3 +1231,4 @@ helpers in [keymap.ts](../src/renderer/lib/keymap.ts).
 | chord_parse | parseChord | 2,957 | 46.06 | exclude F12 |
 | chord_serialize | serializeChord | 1,424 | 29.24 | invert Option flag |
 | chord_platform | platformChord | 5,914 | 33.70 | keep Command on Windows |
+| chord_format | formatChord | 5,914 | 36.21 | rename Win modifier |
