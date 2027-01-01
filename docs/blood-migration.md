@@ -2100,3 +2100,15 @@ One of two heavy slots was in use with 11 jobs waiting and 7.0 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 7,465 | 367 | 480,610 |
+
+## Milestone 75
+
+[Notice fixtures](../native/blood/notices.ts) compare synthetic completion
+messages with [async result parsing](../src/shared/async-results.ts) and
+[completion events](../src/renderer/components/chat/completion-events.ts).
+Each timed incremental check changes one line in a disposable copy before
+the changed and original binaries are compared with TypeScript.
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
+| --- | --- | ---: | ---: | --- | ---: |
+| notice_text | completionNoticeText | 567 | 38.85 | keep the closing angle bracket | 442 |
