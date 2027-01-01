@@ -1,4 +1,4 @@
-import { type AccountModelDescriptor, modelAnswersTo } from "../../src/shared/accounts";
+import { type AccountModelDescriptor, findAccountModel, modelAnswersTo } from "../../src/shared/accounts";
 import { legacyModelAlias } from "../../src/shared/model-restore";
 import type { Compare } from "./verify";
 
@@ -87,5 +87,16 @@ export function verifyRoleModels(compare: Compare) {
 		"role_answers",
 		rows.flatMap(model => ids.map(modelId => ({ model, modelId }))),
 		({ model, modelId }) => modelAnswersTo(model, modelId),
+	);
+	const catalogs = [[], rows, [...rows].reverse(), [rows[4]], ...rows.map((_, i) => rows.slice(i, i + 3))];
+	const lookups = catalogs.flatMap(models =>
+		ids.flatMap(modelId =>
+			[null, "", "one", "two", "unknown"].map(subProvider => ({ models, modelId, subProvider })),
+		),
+	);
+	compare(
+		"role_lookup",
+		lookups,
+		({ models, modelId, subProvider }) => findAccountModel(models, modelId, subProvider) ?? null,
 	);
 }

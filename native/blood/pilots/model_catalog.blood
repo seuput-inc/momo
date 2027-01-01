@@ -18,7 +18,7 @@ fn label(text: str) -> str {
     text.clone()
 }
 
-fn concrete(raw: str) -> bool {
+pub fn concrete(raw: str) -> bool {
     let id = std.text.ascii_lower_str(pilots.js_text.trim(raw))
     if id.is_empty() || id.ends_with("/@default") { return false }
     match pilots.one_line.collapse(label(id)) {
