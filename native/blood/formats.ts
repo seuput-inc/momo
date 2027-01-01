@@ -31,6 +31,7 @@ export async function verifyFormats(compare: Compare) {
 			formatPercent,
 			formatCost,
 			formatPricePerMillion,
+			formatTokens,
 			oneLine,
 			escapeHtml,
 			escapeRegExp,
@@ -69,6 +70,20 @@ export async function verifyFormats(compare: Compare) {
 		compare("decimal_percent", optional, ({ value, digits }) => formatPercent(value, digits));
 		compare("decimal_cost", optional, ({ value, digits }) => formatCost(value, digits));
 		compare("decimal_price", values, formatPricePerMillion);
+		const tokenCounts = [
+			null,
+			...values,
+			...[1000, 1000000].flatMap(unit =>
+				[1, 1.05, 1.15, 1.25, 2, 12.3, 850, 999.95].flatMap(n =>
+					[-1, 0, 1].map(offset => Math.round(n * unit) + offset),
+				),
+			),
+		];
+		compare(
+			"decimal_tokens",
+			tokenCounts.flatMap(value => [false, true].map(trimZero => ({ value, trimZero }))),
+			({ value, trimZero }) => formatTokens(value, { trimZero }),
+		);
 
 		const sizes = new Set([0, 1, 998, 999, 1000, 1001, Number.MAX_SAFE_INTEGER]);
 		for (const unit of [1024, 1024 ** 2, 1024 ** 3]) {

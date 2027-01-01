@@ -1179,3 +1179,16 @@ zero to four decimal places. The time duration pilot now uses the same helper.
 | decimal_percent | formatPercent | 800 | 44.96 | force zero digits |
 | decimal_cost | formatCost | 800 | 34.81 | include exact threshold |
 | decimal_price | formatPricePerMillion | 159 | 150.03 | lower whole-dollar cutoff |
+| decimal_tokens | formatTokens | 416 | 31.84 | exclude exactly one million |
+
+Fixtures include null values for optional amounts, both signs, values near
+rounding boundaries and both token display modes. Token units are selected
+before rounding. This comparison does not cover non-finite inputs.
+
+The write volume was reserved with three heavy checks waiting at startup
+and 13 GiB free. Rust checks remain pending.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 2,970 | 202 | 165,363 |
