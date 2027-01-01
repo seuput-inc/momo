@@ -1047,3 +1047,4 @@ candidate still needs macOS and Windows checks before handoff for dev.
 | summary_key | unsavedSessionKey and isUnsavedSession | 70 | 25.58 | change prefix |
 | summary_hosted | hostedSummaries | 281 | 104.60 | invert unsaved filter |
 | summary_failure | failureOf and isSessionDown | 120 | 30.42 | mark ready as down |
+| summary_agent | summaryAgentSnapshot | 972 | 64.30 | shift last update |

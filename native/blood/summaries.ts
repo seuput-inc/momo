@@ -4,6 +4,8 @@ import {
 	isSessionDown,
 	isUnsavedSession,
 	type SessionSummary,
+	type SummaryAgent,
+	summaryAgentSnapshot,
 	unsavedSessionKey,
 } from "../../src/shared/session-summary";
 import type { Compare } from "./verify";
@@ -54,4 +56,28 @@ export function verifySummaries(compare: Compare) {
 		down: isSessionDown(payload),
 		failure: failureOf(payload) ?? null,
 	}));
+	const agents: SummaryAgent[] = [];
+	for (const agentSource of [undefined, "bundled", "project", "user"] as const) {
+		for (const kind of [undefined, "sub", "advisor"] as const) {
+			for (let mask = 0; mask < 81; mask++) {
+				const field = (i: number) => [undefined, "", ids[i + 4]][Math.floor(mask / 3 ** i) % 3];
+				agents.push({
+					id: "agent",
+					index: mask,
+					agent: "review",
+					status: statuses[mask % 8],
+					startedAt: 1700000000000 + mask,
+					agentSource,
+					kind,
+					title: field(0),
+					parentToolCallId: field(1),
+					parentSubagentId: field(2),
+					sessionFile: field(3),
+					tokens: 42,
+					step: "ignored",
+				});
+			}
+		}
+	}
+	compare("summary_agent", agents, summaryAgentSnapshot);
 }
