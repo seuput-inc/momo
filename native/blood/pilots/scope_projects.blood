@@ -1,0 +1,36 @@
+namespace pilots.scope_projects
+
+@derive(std.Json)
+pub struct Listing { state: pilots.scope_foreign.State, items: Vec<str> }
+
+@derive(std.Json)
+pub struct Selection { reuse: bool, indices: Vec<u64> }
+
+fn select(list: Listing) -> Selection {
+    let keys = Set.new<str>()
+    for root in list.state.foreign {
+        keys.insert(pilots.session_path.key(root, list.state.windows))
+    }
+    let reuse = list.state.foreign.len() == 0
+    let indices = Vec.new<u64>()
+    for i in 0..list.items.len() {
+        if reuse || !keys.contains(pilots.session_path.key(list.items[i], list.state.windows)) {
+            indices.push(i)
+        }
+    }
+    Selection { reuse, indices: move indices }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Listing, Selection>(select)?
+}
+
+test "only exact project keys are filtered" {
+    let state = pilots.scope_foreign.State { foreign: ["/tmp/p"], worktrees: Map.new<str, str>() }
+    assert select(Listing { state: move state, items: ["/private/tmp/p", "/tmp/p/sub"] }).indices == [1]
+}
+
+test "an empty foreign list allows reuse" {
+    let state = pilots.scope_foreign.State { foreign: [], worktrees: Map.new<str, str>() }
+    assert select(Listing { state: move state, items: [] }).reuse
+}

@@ -1,5 +1,5 @@
 import { isPathWithin } from "../../src/shared/session-path-match";
-import { inForeignProject, tabInForeignProject } from "../../src/shared/sidebar-projects";
+import { inForeignProject, profileScopedProjects, tabInForeignProject } from "../../src/shared/sidebar-projects";
 import type { Compare } from "./verify";
 
 export function verifyScopes(compare: Compare) {
@@ -57,4 +57,17 @@ export function verifyScopes(compare: Compare) {
 			worktree: path === undefined && baseCwd === undefined ? undefined : { path, baseCwd },
 		}),
 	);
+	const lists = states.flatMap(state =>
+		[
+			[],
+			folders,
+			...roots.map(root => [root, "/tmp/p", root, "/wt", root + "/child", "c:/p", "/private/tmp/p", "/tmp/p/../q"]),
+		].map(items => ({ state, items })),
+	);
+	compare("scope_projects", lists, ({ state, items }) => {
+		const projects = items.map((path, addedAt) => ({ path, addedAt }));
+		const input = { ...state, projects, removed: [] };
+		const output = profileScopedProjects(input);
+		return { reuse: input === output, indices: output.projects.map(entry => projects.indexOf(entry)) };
+	});
 }

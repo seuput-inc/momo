@@ -1097,3 +1097,4 @@ Folder containment resolves parent segments while session keys preserve them.
 | scope_within | [isPathWithin](../src/shared/session-path-match.ts) | 2,156 | 35.52 | invert normalized equality |
 | scope_foreign | [inForeignProject](../src/shared/sidebar-projects.ts) | 1,610 | 57.53 | invert empty cwd guard |
 | scope_tab | tabInForeignProject | 3,430 | 54.79 | ignore bound checkout |
+| scope_projects | profileScopedProjects | 160 | 187.93 | reverse key membership |
