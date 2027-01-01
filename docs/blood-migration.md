@@ -1780,3 +1780,13 @@ Both heavy slots were in use with 17 jobs waiting and 14 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 5,424 | 312 | 430,154 |
+
+## Milestone 64
+
+[Update notice fixtures](../native/blood/news.ts) compare synthetic version strings,
+preferences and bilingual Markdown with [What's New](../src/renderer/lib/whats-new.ts).
+Each single-line mutation runs in a disposable copy before the original is tested.
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
+| --- | --- | ---: | ---: | --- | ---: |
+| news_final | endsWithFinalConsonant | 325 | 38.00 | replace terminal 6 with 7 | 10 |
