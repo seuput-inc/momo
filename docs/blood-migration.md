@@ -1205,3 +1205,18 @@ and 13 GiB free. Rust checks remain pending.
 | search_initials | hangulInitials | 11,286 | 38.19 | enlarge initial block |
 | search_jamo | decomposeHangul | 11,286 | 37.36 | shift vowel indexing |
 | search_tier | matchTier | 1,620 | 28.58 | reduce exact tier |
+| search_command | matchCommand | 1,952 | 44.70 | allow fuzzy descriptions |
+
+The decomposition and initial fixtures each cover all 11,172 modern Hangul
+syllables and 51 compatibility jamo. Inputs are NFC with ASCII case folding.
+The pilots do not normalize decomposed Unicode or implement general Unicode
+case folding. Scoring counts UTF-16 units. These comparisons stop before
+ranking and command execution.
+
+Eleven heavy jobs were waiting at startup with 13 GiB free. Rust checks
+remain pending.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 27,764 | 207 | 193,127 |

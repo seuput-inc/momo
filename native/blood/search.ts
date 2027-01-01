@@ -1,4 +1,4 @@
-import { decomposeHangul, hangulInitials, matchTier } from "../../src/renderer/lib/command-search";
+import { decomposeHangul, hangulInitials, matchCommand, matchTier } from "../../src/renderer/lib/command-search";
 import { fuzzyScore } from "../../src/renderer/lib/fuzzy-score";
 import type { Compare } from "./verify";
 
@@ -67,4 +67,15 @@ export function verifySearch(compare: Compare) {
 	compare("search_initials", syllables, hangulInitials);
 	compare("search_jamo", syllables, decomposeHangul);
 	compare("search_tier", pairs, ({ query, target }) => matchTier(query, target));
+	const commands = targets.map((label, i) => ({
+		label,
+		name: targets[(i + 7) % targets.length],
+		aliases: i % 2 ? [targets[(i + 13) % targets.length], "트리"] : undefined,
+		description: i % 3 ? targets[(i + 21) % targets.length] : undefined,
+	}));
+	commands.push({ label: "open", name: "show", aliases: undefined, description: "a-b-c" });
+	const requests = [...queries, "  ///트리 ", "// abc", "ㅁ　ㅁ", "\t  ", "///"].flatMap(query =>
+		commands.map(command => ({ query, command })),
+	);
+	compare("search_command", requests, ({ query, command }) => matchCommand(query, command));
 }
