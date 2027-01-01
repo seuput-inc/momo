@@ -1583,7 +1583,7 @@ pub(super) fn local_worker_backend(
     if let Some(selector) = request["requestedModel"].as_str() {
         return match explicit_worker(registry, selector, None)? {
             ExplicitWorker::Selected(start) => Ok(start.backend),
-            ExplicitWorker::Unavailable => Ok(None),
+            ExplicitWorker::Unavailable(_) => Ok(None),
             ExplicitWorker::Unlisted => role_worker_backend(registry, current, route).map(Some),
         };
     }
@@ -1651,7 +1651,7 @@ fn role_worker_backend(
 
 enum ExplicitWorker<T> {
     Unlisted,
-    Unavailable,
+    Unavailable(Fault),
     Selected(T),
 }
 
@@ -1659,7 +1659,7 @@ impl<T> ExplicitWorker<T> {
     fn into_start(self) -> R<Option<T>> {
         match self {
             Self::Unlisted => Ok(None),
-            Self::Unavailable => Err(explicit_quota_error()),
+            Self::Unavailable(error) => Err(error),
             Self::Selected(start) => Ok(Some(start)),
         }
     }
@@ -1685,6 +1685,7 @@ fn explicit_worker(
     let mut accounts = registry.list().map_err(failed)?.accounts;
     let mut candidates = Vec::new();
     let mut matched = false;
+    let mut unavailable = explicit_quota_error();
     for account in &mut accounts {
         // Rotation also considers implicit siblings. Keep only the requested
         // provider's route, even on an OMP profile offering the id twice.
@@ -1697,6 +1698,12 @@ fn explicit_worker(
             continue;
         };
         matched = true;
+        if account.enabled
+            && account.status == AccountStatus::NeedsAuth
+            && pinned.is_none_or(|backend| backend == account.backend)
+        {
+            unavailable = failed(crate::usage::rotation::SIGN_IN_AGAIN);
+        }
         if !account.enabled
             || account.status != AccountStatus::Ready
             || pinned.is_some_and(|backend| account.backend != backend)
@@ -1754,7 +1761,11 @@ fn explicit_worker(
         for account in &mut accounts {
             account.enabled = models.iter().any(|m| m.account_id == account.id);
         }
-        if let Some(choice) = worker.launch(&book, &accounts, &models, strategy, pinned.is_some()) {
+        let attempt = worker.launch(&book, &accounts, &models, strategy, pinned.is_some());
+        if let Err(crate::usage::rotation::SIGN_IN_AGAIN) = attempt {
+            unavailable = failed(crate::usage::rotation::SIGN_IN_AGAIN);
+        }
+        if let Ok(choice) = attempt {
             let account = accounts
                 .iter()
                 .find(|a| a.id == choice.account_id && a.enabled)
@@ -1777,9 +1788,9 @@ fn explicit_worker(
     // A catalog match alone is insufficient. Preserve binding failures when
     // no account could even enter quota selection.
     if candidates.is_empty() {
-        return Err(explicit_quota_error());
+        return Err(unavailable);
     }
-    Ok(ExplicitWorker::Unavailable)
+    Ok(ExplicitWorker::Unavailable(unavailable))
 }
 
 fn worker_launch(route: &Value) -> Value {
@@ -1946,14 +1957,15 @@ fn select_from_accounts(
                 if let Some(ctx) = super::ctx_of(super::DESKTOP) {
                     ctx.with(|pool| pool.worker_load(&mut worker));
                 }
-                let Some(choice) = worker.launch(
+                let choice = match worker.launch(
                     &crate::usage::book_for_dir(registry.user_data()),
                     accounts,
                     &models,
                     config.rotation_strategy,
                     !probe && item["tab"].is_string(),
-                ) else {
-                    return unavailable("No eligible account has available quota.");
+                ) {
+                    Ok(choice) => choice,
+                    Err(message) => return unavailable(message),
                 };
                 let mut selected = from_ref(&choice);
                 selected["spawnRotation"] = json!("already_selected");
@@ -2663,6 +2675,72 @@ pub(super) mod tests {
         assert!(
             paired_worker_backend(&registry, &json!({"workerRoute":{"role":"bogus","slot":0}}))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn worker_pool_spawn_skips_revoked_logins_until_signed_in_again() {
+        use crate::usage::rotation::{self, Request};
+        let profile = tempfile::tempdir().unwrap();
+        let registry = explicit_accounts(profile.path(), &["first", "second", "claude"]);
+        let config = serde_json::from_value(json!({
+            "worker":{"accountId":"first","modelId":"gpt-test"},
+            "roleAlternates":{"worker":[{"accountId":"claude","modelId":"claude-opus-5-6"}]},
+            "rotationStrategy":"drain"
+        }))
+        .unwrap();
+        assert!(registry.orchestration_update(config).ok);
+        let reject = |account: &str, error: Value| {
+            rotation::record_rejection(
+                &registry,
+                &Request {
+                    account_id: account.into(),
+                    error: Some(error),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let launch = || {
+            select_launch(
+                &registry,
+                &worker_launch(&json!({"role":"worker","slot":0})),
+            )
+        };
+        assert_eq!(launch().unwrap()["accountId"], "first");
+        reject("first", json!({"message":super::super::turn::REVOKED}));
+        assert_eq!(launch().unwrap()["accountId"], "second");
+        let request = json!({"requestedModel":"openai-codex/gpt-test"});
+        assert_eq!(
+            worker_start(&registry, BackendId::Omp, &request)
+                .unwrap()
+                .account_id
+                .as_deref(),
+            Some("second")
+        );
+        reject("second", json!({"code":401}));
+        assert!(
+            worker_start(&registry, BackendId::Omp, &request)
+                .err()
+                .unwrap()
+                .message
+                .contains("sign in again")
+        );
+        let saved = json!({"restoredAccount":{"accountId":"first","model":"gpt-test"}});
+        assert_eq!(
+            select_launch(&registry, &saved).unwrap()["accountId"],
+            "first"
+        );
+        assert_eq!(launch().unwrap()["accountId"], "claude");
+        reject("claude", json!({"message":"Authentication failed"}));
+        let error = launch().unwrap_err();
+        assert!(error.message.contains("sign in again"), "{}", error.message);
+        assert!(registry.record_sign_in("first", true));
+        assert_eq!(launch().unwrap()["accountId"], "first");
+        assert!(
+            crate::usage::book_for_dir(profile.path())
+                .active_cooldowns(0)
+                .is_empty()
         );
     }
 

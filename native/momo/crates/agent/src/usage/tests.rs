@@ -1250,6 +1250,116 @@ fn early_reset_keeps_a_spent_window_missing_from_a_partial_read() {
 }
 
 #[test]
+fn auth_rejections_override_fresh_readings_until_recovery_without_spending_quota() {
+    use super::rotation::{Request, RotationPhase, decide};
+    use crate::accounts::RotationStrategy;
+    let accounts = [account("a", CODEX, "A"), account("b", CODEX, "B")];
+    let (_dir, book) = fresh_book();
+    book.record_reading("a", codex_limits(0, 0, NOW + DAY, NOW - 1), NOW);
+    book.record_reading("b", codex_limits(20, 24, NOW + DAY, NOW - 1), NOW);
+    let pick = |phase, error| {
+        decide(
+            &book,
+            &accounts,
+            &Request {
+                account_id: "a".into(),
+                phase: Some(phase),
+                error,
+                ..Default::default()
+            },
+            RotationStrategy::Drain,
+            NOW,
+        )
+    };
+    for error in [
+        json!({"code":"invalid_grant"}),
+        json!({"code":"refresh_token_reused"}),
+        json!({"code":"authentication_error"}),
+        json!({"code":401}),
+        json!({"message":"HTTP 401 Unauthorized"}),
+        json!({"message":"Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again."}),
+        json!({"message":"Your login session has expired. Please sign in again."}),
+        json!({"message":"Failed to refresh access token"}),
+        json!({"message":"Re-authentication required"}),
+    ] {
+        assert_eq!(
+            pick(RotationPhase::Error, Some(error.clone()))["accountId"],
+            "b",
+            "{error}"
+        );
+        assert!(book.active_cooldowns(NOW).is_empty());
+        for phase in [RotationPhase::Spawn, RotationPhase::TurnStart] {
+            assert_eq!(pick(phase, None)["accountId"], "b");
+        }
+        assert!(book.clear_auth_failure("a"));
+        assert_eq!(pick(RotationPhase::Spawn, None)["action"], "stay");
+    }
+    for message in [
+        "Could not refresh access token: network timeout",
+        "Failed to refresh access token: HTTP 503",
+        "HTTP 403 Forbidden",
+        "Tool failed at line 401",
+        "MCP server requires authentication",
+    ] {
+        assert_eq!(
+            pick(RotationPhase::Error, Some(json!({"message":message})))["action"],
+            "stay",
+            "{message}"
+        );
+        assert_eq!(pick(RotationPhase::Spawn, None)["action"], "stay");
+    }
+}
+
+#[test]
+fn auth_rejections_override_only_the_refused_omp_provider() {
+    use super::rotation::{Request, decide};
+    use crate::accounts::RotationStrategy;
+    let [_, _, mut omp] = omp_and_cli_accounts();
+    let mut second = omp.cached_models[0].clone();
+    second.sub_provider = Some("second".into());
+    omp.cached_models.push(second);
+    omp.catalog
+        .omp_providers
+        .as_mut()
+        .unwrap()
+        .insert("second".into());
+    let (_dir, book) = fresh_book();
+    let pick = |provider: &str, error| {
+        decide(
+            &book,
+            std::slice::from_ref(&omp),
+            &Request {
+                account_id: "omp".into(),
+                provider: Some(provider.into()),
+                model: Some("gemini-4-neon".into()),
+                error,
+                ..Default::default()
+            },
+            RotationStrategy::Drain,
+            NOW,
+        )
+    };
+    let first = "google-ai-ultra";
+    assert_eq!(
+        pick(first, Some(json!({"code":"invalid_grant"})))["subProvider"],
+        "second"
+    );
+    assert_eq!(pick(first, None)["subProvider"], "second");
+    assert_eq!(pick("second", None)["action"], "stay");
+    assert!(book.ingest_profile(
+        &omp,
+        stock_readings(&[ultra_report_resetting(0.01, NOW + DAY)]),
+        NOW + 1
+    ));
+    // This report predates the rejection. A newer provider reading proves recovery.
+    assert_eq!(pick(first, None)["subProvider"], "second");
+    let mut fresh = ultra_report(0.01);
+    fresh["fetchedAt"] = json!(NOW + 2);
+    assert!(book.ingest_profile(&omp, stock_readings(&[fresh]), NOW + 2));
+    assert_eq!(pick(first, None)["action"], "stay");
+}
+
+#[test]
 fn account_rotation_uses_whole_account_windows_and_one_explicit_cooldown() {
     use super::rotation::{Request, decide};
     use crate::accounts::RotationStrategy;

@@ -69,7 +69,7 @@ pub enum RotationPhase {
     Spawn,
     /// Existing session about to send a user prompt (switch on exhaustion, hot->cool, or >= 2x drain).
     TurnStart,
-    /// Mid-turn or prompt failure with an explicit quota/rate-limit error.
+    /// Mid-turn or prompt failure with an explicit account rejection.
     Error,
     /// A local turn's concrete model was refused. Never spend or cool the whole account.
     #[serde(skip)]
@@ -791,10 +791,59 @@ pub fn account_exhausted(code: &str, message: &str) -> bool {
         || exhausted(&message)
 }
 
+/// Recognize provider rejections in both notices and terminal failures. A temporary failure
+/// contacting the token endpoint is not proof that the login was revoked.
+pub fn auth_required(code: &str, message: &str) -> bool {
+    static AUTH: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)(?:^401\b|\b(?:http|status(?:[ _]?code)?|provider error)[ _:(=]+401\b|\b401 unauthorized\b",
+            r"|\b(?:unauthenticated|unauthorized|invalid_grant|invalid_token|invalid_refresh_token|invalid_api_key|account_deactivated|account_deleted|needs_auth|signed_out)\b",
+            r"|\b(?:access[ _-]|refresh[ _-])?token(?: (?:has been|was|is|has))?[ _-](?:expired|revoked|invalidated|reused)\b",
+            r"|\b(?:login|sign[ _-]?in|session|auth(?:entication)?)(?: (?:has|is))?[ _-](?:expired|required|failed|error)\b",
+            r"|\bre[ _-]?auth(?:entication)?[ _-]required\b|\bnot (?:logged in|signed in|authenticated)\b",
+            r"|\b(?:please (?:log in|sign in)|sign in again|log in again|invalid (?:x-)?api[ -]key)\b)"
+        )).expect("sign-in rejection pattern")
+    });
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("mcp server") || lower.contains("mcp tool") {
+        return false;
+    }
+    AUTH.is_match(code)
+        || AUTH.is_match(&lower)
+        || ([
+            "failed to refresh access token",
+            "could not refresh access token",
+            "access token could not be refreshed",
+            "token refresh failed",
+            "failed to refresh token",
+            "failed to refresh oauth token",
+        ]
+        .iter()
+        .any(|phrase| lower.contains(phrase))
+            && !super::active::antigravity::is_transient_transport_error(&lower)
+            && !lower.contains("429")
+            && !lower.contains("rate limit"))
+}
+
+pub fn auth_error(error: &Value) -> bool {
+    let code = if ["code", "status", "statusCode"]
+        .iter()
+        .any(|key| error[*key] == 401 || error[*key] == "401")
+    {
+        "401"
+    } else {
+        error["code"].as_str().unwrap_or_default()
+    };
+    auth_required(code, error["message"].as_str().unwrap_or_default())
+}
+
+pub const SIGN_IN_AGAIN: &str =
+    "No eligible account is available. Please sign in again in Settings > Accounts.";
+
 pub fn explicit(error: &Value, backend: BackendId) -> bool {
     let code = error.get("code").and_then(Value::as_str).unwrap_or("");
     let message = error.get("message").and_then(Value::as_str).unwrap_or("");
-    explicit_reason(code, message, backend)
+    auth_error(error) || quota_reason(code, message, backend)
 }
 
 /// The notice can carry a code while the final assistant message carries just its text.
@@ -806,6 +855,10 @@ pub fn unavailable(error: &Value) -> bool {
 }
 
 pub fn explicit_reason(code: &str, message: &str, backend: BackendId) -> bool {
+    auth_required(code, message) || quota_reason(code, message, backend)
+}
+
+pub fn quota_reason(code: &str, message: &str, backend: BackendId) -> bool {
     if account_exhausted(code, message) {
         return true;
     }
@@ -1014,6 +1067,23 @@ fn snapshot(
     let index = find_current_index(&entries, accounts, req)?;
     if let Some(error) = &req.error {
         let current = &entries[index];
+        if auth_error(error) {
+            // Persist only a stable reason, never the provider response. Stock
+            // profiles may still serve other independent provider sign-ins.
+            let key = if current.backend == BackendId::Omp {
+                super::book::omp_key(&current.account_id, &current.provider, None)
+            } else {
+                current.account_id.clone()
+            };
+            book.record_failure(&key, "signed_out", true, now);
+            let provider = current.provider.clone();
+            for entry in &mut entries {
+                if entry.account_id == req.account_id && entry.provider == provider {
+                    entry.state = UsageState::AuthExpired;
+                }
+            }
+            return Some((entries, index));
+        }
         if !explicit(error, current.backend) {
             return None;
         }
@@ -1035,7 +1105,13 @@ pub fn record_rejection(
         .accounts;
     let book = super::book_for_dir(registry.user_data());
     let _decision = book.rotation.relock();
-    snapshot(&book, &accounts, req, crate::clock::now_ms(), None);
+    if let Some((entries, index)) = snapshot(&book, &accounts, req, crate::clock::now_ms(), None)
+        && matches!(entries[index].backend, BackendId::ProviderCli(_))
+        && req.error.as_ref().is_some_and(auth_error)
+    {
+        // CLI sign-in and verification restore Ready and clear the book together.
+        registry.record_sign_in(&req.account_id, false);
+    }
     Ok(())
 }
 
@@ -1061,7 +1137,7 @@ impl WorkerPool {
         models: &[&AccountModelRef],
         strategy: RotationStrategy,
         commit: bool,
-    ) -> Option<AccountModelRef> {
+    ) -> Result<AccountModelRef, &'static str> {
         let _guard = book.rotation.relock();
         let now = crate::clock::now_ms();
         let request = Request::default();
@@ -1078,11 +1154,29 @@ impl WorkerPool {
             cooldowns: &book.active_cooldowns(now),
             now,
         };
-        let (choice, _) = self.choose(&snapshot, models, strategy, None)?;
+        let (choice, _) = self
+            .choose(&snapshot, models, strategy, None)
+            .ok_or_else(|| {
+                if entries.iter().any(|entry| {
+                    entry.state == UsageState::AuthExpired
+                        && self.pinned.is_none_or(|backend| backend == entry.backend)
+                        && models.iter().any(|model| {
+                            entry.account_id == model.account_id
+                                && model
+                                    .sub_provider
+                                    .as_deref()
+                                    .is_none_or(|p| p == entry.provider)
+                        })
+                }) {
+                    SIGN_IN_AGAIN
+                } else {
+                    "No eligible account has available quota."
+                }
+            })?;
         if commit {
             book.record_assignment(&choice.account_id, now);
         }
-        Some(choice)
+        Ok(choice)
     }
 
     // A metered image route needs its own explicit pool entry. It cannot be
@@ -1137,6 +1231,9 @@ impl WorkerPool {
                     && failed.is_none_or(|(current, req)| {
                         if req.phase == Some(RotationPhase::Unavailable) {
                             return ranking.offers(e, id);
+                        }
+                        if current.state == UsageState::AuthExpired {
+                            return !same_selection(e, current);
                         }
                         e.account_id != current.account_id
                             && provider_of(e) != provider_of(current)
@@ -1276,6 +1373,13 @@ fn decide_scoped(
             .into_iter()
             .next()
     };
+    let auth = current.state == UsageState::AuthExpired;
+    let with_reason = |mut decision: Value| {
+        if auth {
+            decision["authExpired"] = json!(true);
+        }
+        decision
+    };
     let switch = |next: &UsageEntry| {
         book.record_assignment(&next.account_id, now);
         let mut result =
@@ -1288,7 +1392,7 @@ fn decide_scoped(
             result["modelId"] = json!(row.id);
             result["subProvider"] = json!(destination_provider(dest, row));
         }
-        result
+        with_reason(result)
     };
     let current_exhausted = is_exhausted(current, model, &cooldowns, now);
     let current_excluded = req.excludes(current, model);
@@ -1327,15 +1431,17 @@ fn decide_scoped(
         });
         if let Some((choice, target)) = alternative {
             book.record_assignment(&target.account_id, now);
-            return json!({"action":"switch","accountId":target.account_id,"label":target.account_label,
-                "modelId":choice.model_id,"subProvider":choice.sub_provider});
+            return with_reason(
+                json!({"action":"switch","accountId":target.account_id,"label":target.account_label,
+                "modelId":choice.model_id,"subProvider":choice.sub_provider}),
+            );
         }
         let reset = entries
             .iter()
             .filter(|e| scope_matches(current, e, accounts, model))
             .filter_map(|e| available_at_for(e, model, &cooldowns, now))
             .min();
-        return json!({"action":"stop","resetAtMs":reset});
+        return with_reason(json!({"action":"stop","resetAtMs":reset}));
     }
 
     match phase {

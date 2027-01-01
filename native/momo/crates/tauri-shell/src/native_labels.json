@@ -395,6 +395,14 @@
 		"en": "Later",
 		"ko": "나중에"
 	},
+	"accounts.authSwitched": {
+		"en": "Sign-in expired. Switched to {label}.",
+		"ko": "로그인이 만료되어 {label} 계정으로 전환했어요."
+	},
+	"accounts.authStopped": {
+		"en": "No eligible account is available. Please sign in again in Settings > Accounts.",
+		"ko": "사용 가능한 계정이 없어요. 설정 > 계정에서 다시 로그인해 주세요."
+	},
 	"accounts.quotaSwitched": {
 		"en": "Usage limit reached. Switched to {label}.",
 		"ko": "사용 한도에 도달해 {label} 계정으로 전환했어요."

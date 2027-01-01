@@ -812,6 +812,8 @@ pub struct OpenParams {
     pub fresh: bool,
     #[serde(default)]
     spawn_rotation: SpawnRotation,
+    #[serde(skip)]
+    pub(super) spawn_pool: Option<crate::usage::rotation::WorkerPool>,
     #[serde(default)]
     pub event_filter: Vec<String>,
     /// Main's lanes send every event through the hub (`pool/page.rs`); a test's may not.
@@ -1259,6 +1261,7 @@ pub struct Lane {
     /// `start()` calls so far; a superseded resolution must not spawn.
     start_seq: u64,
     spawn_rotation: SpawnRotation,
+    spawn_pool: Option<crate::usage::rotation::WorkerPool>,
     spawn_counter: u64,
     /// The stall watchdog's timer of an agent backend's turns runs (`agent_lane/stall.rs`); it ends with the inbox.
     stall_ticker: bool,
@@ -1581,6 +1584,7 @@ impl Lane {
             generation: 0,
             start_seq: 0,
             spawn_rotation: params.spawn_rotation,
+            spawn_pool: params.spawn_pool,
             spawn_counter: 0,
             stall_ticker: false,
             runtime_known: false,
@@ -3617,6 +3621,13 @@ impl Lane {
                     self.emit("sidecar.agentBackend",json!({"accountId":self.agent.account_id,"backend":self.agent.backend,
                         "model":self.agent.model,"subProvider":self.agent.sub_provider,"quotaSwitchLabel":d["label"]}));
                 }
+                Ok(d) if d["action"] == "stop" && d["authExpired"] == true => {
+                    self.set_status(
+                        "error",
+                        Detail::message(crate::usage::rotation::SIGN_IN_AGAIN),
+                    );
+                    return;
+                }
                 Ok(d) if d["action"] == "stop" => {
                     let mut message = "No eligible account has available quota.".to_owned();
                     if let Some(at) = d["resetAtMs"].as_u64() {
@@ -3743,6 +3754,78 @@ impl Lane {
         );
     }
 
+    /// An adapter can refuse the sign-in before it opens a session. There is no
+    /// turn to continue yet. Only a fresh host-routed worker can be rebound here.
+    fn retry_worker_start(&mut self, fault: &mut Fault) -> bool {
+        use crate::usage::rotation::{self, Request, RotationPhase};
+        let Some(worker) = self.spawn_pool.as_ref() else {
+            return false;
+        };
+        if !self.is_new
+            || self.spawn_counter != 0
+            || self.session_path.is_some()
+            || self.agent.resume_handle.is_some()
+            || !self.agent.handoff_history.is_empty()
+            || !self.agent.judge.queue.is_empty()
+            || self.agent.judge.admitted.is_some()
+            || !rotation::auth_required(&fault.code, &fault.message)
+        {
+            return false;
+        }
+        let Some(account_id) = self.agent.account_id.clone() else {
+            return false;
+        };
+        let registry = self.agent.accounts();
+        let mut request = Request {
+            account_id,
+            provider: self.agent.sub_provider.clone(),
+            model: self.agent.model.clone(),
+            phase: Some(RotationPhase::Error),
+            error: Some(json!({"code":"authentication_error"})),
+            ..Default::default()
+        };
+        *fault = Fault::new("needs_account", rotation::SIGN_IN_AGAIN);
+        if rotation::record_rejection(&registry, &request).is_err() {
+            return false;
+        }
+        request.error = None;
+        let Ok(next) = rotation::registered_for_worker(&registry, &request, Some(worker)) else {
+            return false;
+        };
+        let Some(account) = next["accountId"].as_str() else {
+            return false;
+        };
+        let Some((model, provider)) = request.selected_model(&next) else {
+            return false;
+        };
+        let Ok(binding) = registry.resolve_session(account) else {
+            return false;
+        };
+        if let Err(error) = self.agent.apply_selection(
+            binding.account_id,
+            binding.backend,
+            model.into(),
+            provider.map(str::to_owned),
+            binding.isolated_env,
+            binding.custom_base_url,
+        ) {
+            *fault = error;
+            return false;
+        }
+        // Stock starts a child process and never calls on_agent_started to
+        // publish the replacement binding to the desktop pool.
+        if self.agent.is_omp() {
+            self.spawn_pool = None;
+            self.emit(
+                "sidecar.agentBackend",
+                json!({"accountId":self.agent.account_id,"backend":self.agent.backend,
+                    "model":self.agent.model,"subProvider":self.agent.sub_provider}),
+            );
+        }
+        self.start();
+        true
+    }
+
     fn on_agent_started(
         &mut self,
         generation: u64,
@@ -3785,6 +3868,7 @@ impl Lane {
         let judge_boot = std::mem::take(&mut self.agent.judge.booting);
         match result {
             Ok(started) => {
+                self.spawn_pool = None;
                 // R8/R9 P1-2, P1-8 & P1-11: Commit replacement account metadata ONLY on successful
                 // start AND re-verify the target account is still enabled before attaching; on
                 // rejection, reply `Err("account_disabled")` directly to `set_model`!
@@ -3995,7 +4079,14 @@ impl Lane {
                     );
                 }
             }
-            Err(fault) => {
+            Err(mut fault) => {
+                if switch_reply.is_none()
+                    && self.agent.active.is_none()
+                    && !judge_boot
+                    && self.retry_worker_start(&mut fault)
+                {
+                    return;
+                }
                 // R8/R9 P1-2 & P1-8: Only transition to error if there is NO live session (initial boot).
                 // Always deliver the failure to any deferred `set_model` caller!
                 if self.agent.active.is_none() {
@@ -8052,6 +8143,7 @@ mod codex_r10_lane_tests {
             generation: 1,
             start_seq: 1,
             spawn_rotation: SpawnRotation::InLane,
+            spawn_pool: None,
             spawn_counter: 0,
             stall_ticker: false,
             runtime_known: false,
@@ -10070,6 +10162,53 @@ mod codex_r10_lane_tests {
         ) -> BoxFuture<'a, Result<(), AgentError>> {
             Box::pin(async { Ok(()) })
         }
+    }
+
+    #[tokio::test]
+    async fn a_fresh_worker_retries_an_auth_rejection_during_adapter_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = crate::accounts::registry_for_dir(dir.path());
+        let backend = SeededDirectAdapter.id();
+        let [first, second] = ["first", "second"].map(|label| {
+            registry
+                .add_api(crate::accounts::AddApiRequest {
+                    backend,
+                    label: label.into(),
+                    api_key: format!("test-{label}"),
+                    custom_base_url: None,
+                })
+                .account
+                .unwrap()
+        });
+        let mut adapters = crate::agent::AdapterRegistry::new();
+        adapters.register(Arc::new(SeededDirectAdapter));
+        let mut agent =
+            AgentBackend::new(backend, Some(first.cached_models[0].id.clone()), None, None);
+        agent.accounts_override = Some(registry);
+        agent.registry = Some(Arc::new(adapters));
+        agent.account_id = Some(first.id);
+        let (inbox, mut rx) = mpsc::unbounded_channel();
+        let (events, _tx, _frames) = Events::capture();
+        let mut lane = bare_lane("worker-login", inbox, events, agent);
+        lane.cwd = dir.path().to_string_lossy().into_owned();
+        lane.is_new = true;
+        lane.spawn_rotation = SpawnRotation::AlreadySelected;
+        lane.spawn_pool = Some(crate::usage::rotation::WorkerPool {
+            role: "worker".into(),
+            ..Default::default()
+        });
+        lane.on_agent_started(
+            1,
+            lane.agent.current_start_epoch(),
+            Err(Fault::new("invalid_grant", "Sign-in expired")),
+            None,
+        );
+        assert_eq!(lane.agent.account_id.as_ref(), Some(&second.id));
+        assert_eq!(lane.status, "starting");
+        lane.handle(rx.recv().await.unwrap());
+        assert_eq!(lane.status, "ready");
+        assert!(lane.spawn_pool.is_none());
+        lane.stop_agent();
     }
 
     #[tokio::test]
