@@ -1,4 +1,10 @@
-import { escapeNoteBody, formatFileNote, noteLabel, quoteExcerpt } from "../../src/renderer/lib/review-notes";
+import {
+	escapeNoteBody,
+	formatFileNote,
+	noteLabel,
+	previewPageLines,
+	quoteExcerpt,
+} from "../../src/renderer/lib/review-notes";
 import type { Compare } from "./verify";
 
 export function verifyNotes(compare: Compare) {
@@ -33,4 +39,29 @@ export function verifyNotes(compare: Compare) {
 			for (const pick of ["element", "region"] as const)
 				anchors.push({ kind: "preview", page: url, url, title, n, pick, elements: [] });
 	compare("note_label", anchors, anchor => noteLabel(translate, anchor));
+	const pages = Array.from({ length: 192 }, (_, seed) => {
+		const notes = Array.from({ length: seed % 5 }, (_, i) => {
+			const n = [4, 1, 3, 2][i];
+			const pick: "region" | "element" = seed & (1 << i) ? "region" : "element";
+			const elements = Array.from({ length: (seed + i) % 3 }, (_, j) => ({
+				tag: "button",
+				selector: "#demo" + j,
+				text: j ? "second" : seed % 2 ? "열기" : "",
+			}));
+			return {
+				anchor: { n, pick, elements, image: (seed + i) % 4 ? "mock" + n : undefined },
+				body: tokens[(seed + i) % tokens.length],
+			};
+		});
+		return { page: { title: seed % 2 ? "" : "예시", url }, notes, prior: seed % 3 };
+	});
+	compare("note_preview", pages, ({ page, notes, prior }) => {
+		const images: Parameters<typeof previewPageLines>[3] = Array.from({ length: prior }, () => ({
+			type: "image",
+			mimeType: "image/png",
+			data: "prior",
+		}));
+		const lines = previewPageLines(translate, page, notes, images);
+		return { lines, images: images.map(image => image.data) };
+	});
 }

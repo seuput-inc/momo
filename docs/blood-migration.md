@@ -1446,3 +1446,17 @@ against [review-notes.ts](../src/renderer/lib/review-notes.ts).
 | note_quote | quoteExcerpt | 648 | 36.36 | keep nine lines intact |
 | note_file | formatFileNote | 1,296 | 37.21 | assign file scope to unnumbered text |
 | note_label | noteLabel | 204 | 49.11 | invert title fallback |
+| note_preview | previewPageLines | 192 | 47.19 | reverse pin order |
+
+Cases include mixed line endings, the eight-line excerpt boundary, file
+scope versus unnumbered passages, and unique pins supplied out of order.
+The translator emits keys and argument values. Preview fixtures use opaque
+image markers, comparing attachment order and numbering after prior images.
+They do not read files, capture pages or check localized output.
+
+Two jobs were waiting for heavy admission at startup with 11.2 GB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 4,068 | 252 | 263,424 |
