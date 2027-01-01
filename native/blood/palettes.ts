@@ -25,4 +25,30 @@ export function verifyPalettes(compare: Compare) {
 			return { line: t["--sc-line"], strong: t["--sc-line-strong"], selected: t["--sc-selected"] };
 		},
 	);
+
+	const overrides = [undefined, "transparent", "#aBc", "rgba(12, 34, 56, 0.25)"];
+	const backgrounds = palettes.flatMap(({ scheme, success, error, accent }) =>
+		overrides.flatMap(diffAddedBg =>
+			overrides.flatMap(diffRemovedBg =>
+				overrides.map(selection => ({
+					scheme,
+					success,
+					error,
+					accent,
+					diffAddedBg,
+					diffRemovedBg,
+					selection,
+				})),
+			),
+		),
+	);
+	compare("palette_washes", backgrounds, p => {
+		const { tokens: t } = buildTheme({ ...presets.momoLight, ...p });
+		return {
+			added: t["--sc-diff-added-bg"],
+			removed: t["--sc-diff-removed-bg"],
+			toolError: t["--sc-tool-error-bg"],
+			selection: t["--sc-selection"],
+		};
+	});
 }
