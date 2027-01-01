@@ -1,0 +1,20 @@
+namespace pilots.overview_reset
+
+@derive(Copy, std.Json)
+struct Input { now: f64, at: Option<f64> }
+
+fn countdown(q: Input) -> Option<str> {
+    let .Some(at) = q.at else { return .None }
+    if at == 0.0 || at <= q.now { return .None }
+    .Some(pilots.compact_span.compact(at - q.now))
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Option<str>>(countdown)?
+}
+
+test "zero timestamp is absent" { assert countdown(Input { now: -1.0, at: .Some(0.0) }) is .None }
+test "positive subsecond countdown stays visible" {
+    assert countdown(Input { now: 9.0, at: .Some(10.0) }) == .Some("0s")
+    assert countdown(Input { now: 10.0, at: .Some(10.0) }) is .None
+}

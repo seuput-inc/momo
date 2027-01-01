@@ -5,7 +5,7 @@ fn pair(major: u64, unit: str, minor: u64, suffix: str) -> str {
     "$major$unit $minor$suffix"
 }
 
-fn compact(ms: f64) -> str {
+pub fn compact(ms: f64) -> str {
     let seconds = pilots.time_span.seconds(ms)
     if seconds < 60 { return "${seconds}s" }
     let minutes = seconds / 60

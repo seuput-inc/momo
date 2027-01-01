@@ -1363,3 +1363,4 @@ with [usage-display.ts](../src/renderer/components/usage/usage-display.ts).
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | overview_percent | percentText | 607 | 28.55 | change percentage factor |
+| overview_reset | resetCompact | 121 | 31.09 | retain expired countdown |
