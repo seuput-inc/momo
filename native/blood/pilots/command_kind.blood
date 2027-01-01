@@ -1,6 +1,6 @@
 namespace pilots.command_kind
 
-fn word(c: u32) -> bool {
+pub fn word(c: u32) -> bool {
     (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
 }
 

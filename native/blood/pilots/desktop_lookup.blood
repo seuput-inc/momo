@@ -1,0 +1,38 @@
+namespace pilots.desktop_lookup
+
+fn observation(command: str) -> bool {
+    for prefix in ["desktop_list_", "desktop_skills_"] {
+        if !command.starts_with(prefix) { continue }
+        if command.len() == prefix.len() { return false }
+        for i in prefix.len()..command.len() {
+            if !pilots.command_kind.word(command.byte(i).to_u32()) { return false }
+        }
+        return true
+    }
+    match command {
+        "desktop_snapshot" | "desktop_find" | "desktop_get" | "desktop_is" | "desktop_wait" |
+        "desktop_screenshot" | "desktop_status" | "desktop_permissions" | "desktop_version" |
+        "desktop_clipboard_get" | "desktop_session_list" | "desktop_trace_show" => true,
+        _ => false,
+    }
+}
+
+fn miss(q: pilots.desktop_empty.Failure) -> bool {
+    let .Some(code) = q.code else { return false }
+    if !observation(q.command) { return false }
+    match code {
+        "PERM_DENIED" | "PLATFORM_NOT_SUPPORTED" | "POLICY_DENIED" | "INTERNAL" => false,
+        _ => !code.is_empty(),
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.desktop_empty.Failure, bool>(miss)?
+}
+
+test "requires an ASCII word suffix" {
+    assert observation("desktop_list_A_2") && !observation("desktop_list_한")
+}
+test "permission failure still counts" {
+    assert !miss(pilots.desktop_empty.Failure { command: "desktop_get", code: .Some("PERM_DENIED") })
+}

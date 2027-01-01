@@ -1,6 +1,7 @@
 import { AGENT_DESKTOP_TOOL_PREFIX } from "../../resources/gui-bridge/modes/computer-use-contracts";
 import {
 	agentDesktopCommand,
+	isAgentDesktopLookupMiss,
 	isAgentDesktopNoMatch,
 	isAgentDesktopTool,
 } from "../../src/renderer/lib/agent-desktop-name";
@@ -65,4 +66,10 @@ export function verifyDesktopNames(compare: Compare) {
 	];
 	const failures = commands.flatMap(command => codes.map(code => ({ command, code })));
 	compare("desktop_empty", failures, ({ command, code }) => isAgentDesktopNoMatch({ command, args: {} }, code));
+	compare("desktop_lookup", failures, ({ command, code }) =>
+		isAgentDesktopLookupMiss(
+			{ command, args: {} },
+			code === null ? "transport failure" : JSON.stringify({ error: { code } }),
+		),
+	);
 }
