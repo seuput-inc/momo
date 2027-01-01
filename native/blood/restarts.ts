@@ -1,4 +1,4 @@
-import { endedWithoutMessage, restartEvidence } from "../../src/shared/restart-cuts";
+import { endedWithoutMessage, type RestartCut, restartCuts, restartEvidence } from "../../src/shared/restart-cuts";
 import type { AgentMessage } from "../../src/shared/rpc-types";
 import type { Compare } from "./verify";
 
@@ -67,6 +67,62 @@ export function verifyRestarts(compare: Compare) {
 			task,
 			emptyFailure,
 		}));
+	});
+	const announce = (ids: string[], doing: string) => ({
+		note: { customType: "momo-restart-turn", subagents: ids.map(id => ({ id, intent: " check " + id, doing })) },
+	});
+	const base: Job = { agentId: "A", jobId: "J", kind: "task", status: "failed", text: warning };
+	const second = { ...base, agentId: "B", jobId: "K" };
+	const notices = [
+		announce(["A"], "first"),
+		announce(["J", "A", "B"], "next"),
+		announce(["B"], ""),
+		announce(["A", "A"], "last"),
+	];
+	const deliveries = [
+		[base],
+		[second],
+		[base, second],
+		[second, base],
+		...[
+			{ text: "failure" },
+			{ status: "completed" },
+			{ kind: "bash" },
+			{ agentId: null },
+			{ agentId: "B" },
+			{ jobId: null },
+			{ jobId: "B" },
+			{ jobId: "A", agentId: "B" },
+		].map(change => [{ ...base, ...change }]),
+	].map(jobs => ({ jobs }));
+	const streams = [
+		[],
+		...notices.map(n => [n]),
+		...deliveries.map(d => [d]),
+		...notices.flatMap(n => deliveries.flatMap(d => [...notices, ...deliveries].map(last => [n, d, last]))),
+		...notices.flatMap(n => notices.flatMap(m => deliveries.map(d => [n, m, d, d]))),
+	];
+	compare("cut_index", streams, frames => {
+		const messages = frames.map(frame => ("note" in frame ? noteMessage(frame.note) : delivery(frame.jobs)));
+		const result = restartCuts(messages);
+		const hit = (id: string, cut: RestartCut, at: number) => ({
+			id,
+			at,
+			intent: cut.intent ?? null,
+			doing: cut.doing ?? null,
+		});
+		return {
+			deliveries: [...result.deliveries].flatMap(([message, rows]) =>
+				[...rows].map(([id, cut]) => hit(id, cut, messages.indexOf(message))),
+			),
+			agents: [...result.agents].map(([id, cut]) =>
+				hit(
+					id,
+					cut,
+					messages.findIndex(message => message === result.deliveredBy.get(id)),
+				),
+			),
+		};
 	});
 }
 

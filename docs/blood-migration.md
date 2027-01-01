@@ -2082,3 +2082,4 @@ binary and the original with TypeScript.
 | cut_empty | endedWithoutMessage | 2,803 | 39.06 | change the no-output placeholder | 153 |
 | cut_named | restartEvidence for restart notes | 584 | 76.46 | substitute intent for current activity | 219 |
 | cut_jobs | restartEvidence for decoded job results | 1,181 | 46.57 | classify completed tasks as failed | 215 |
+| cut_index | restartCuts | 977 | 91.65 | mark nonempty outcomes instead | 836 |
