@@ -1,0 +1,47 @@
+namespace pilots.news_section
+
+@derive(std.Json)
+struct Query { markdown: str, version: str, lang: str = "ko", fallback: bool = true }
+
+pub struct Release { heading: str, body: str = "" }
+
+pub fn releases(markdown: str) -> Vec<Release> {
+    let rows = Vec.new<Release>()
+    let active = false
+    for line in markdown.split("\n") {
+        if line.starts_with("## ") {
+            active = line.starts_with("## [")
+            if active { rows.push(Release { heading: line.clone() }) }
+        } else if active {
+            let last = rows.len() - 1
+            rows[last].body.push(line)
+            rows[last].body.push("\n")
+        }
+    }
+    rows
+}
+
+fn section(q: Query) -> Option<str> {
+    let prefix = "## [${q.version}]"
+    for row in releases(q.markdown) {
+        if !row.heading.starts_with(prefix) { continue }
+        let text = pilots.news_body.pick(pilots.news_body.Body {
+            body: row.body.clone(), lang: q.lang.clone(), fallback: q.fallback,
+        })
+        if text.is_empty() { return .None }
+        return .Some(move text)
+    }
+    .None
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, Option<str>>(section)?
+}
+
+test "stop at any level two heading" {
+    assert section(Query { markdown: "## [10]\nTen\n## [1]\nOne\n## Draft\nTwo", version: "1" }) == .Some("One")
+}
+
+test "empty first match hides later duplicates" {
+    assert section(Query { markdown: "## [1]\n## [1]\nOne", version: "1" }) == .None
+}

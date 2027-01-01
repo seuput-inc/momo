@@ -41,4 +41,25 @@ export function verifyNews(compare: Compare) {
 		bodies.flatMap(body => options.map(o => ({ body, ...o }))),
 		({ body, lang, fallback }) => changelogSection("## [v]\n" + body, "v", lang, fallback) ?? "",
 	);
+
+	const documents = [
+		"",
+		"## [1]",
+		"# Changelog\n\n## Unreleased\nnext",
+		...["\n", "\r\n"].flatMap(eol =>
+			["", "## [10]\nTen", "# Log\n\n## Unreleased\nDraft"].flatMap(intro =>
+				["", "첫줄\n### Details\n둘째", "수정\n<!-- en -->\nFixed", "<!-- en -->\nOnly"].flatMap(body =>
+					["", "## [2]\nTwo", "## Unreleased\nDraft", "## [1]\nRepeat", " ## [2]\nIndented", "## [3]"].map(last =>
+						[intro, "## [1] - date", body, last].join("\n").trim().replaceAll("\n", eol),
+					),
+				),
+			),
+		),
+	];
+	const sections = documents.flatMap(markdown =>
+		["1", "2", "10", "3", "missing"].flatMap(version => options.map(o => ({ markdown, version, ...o }))),
+	);
+	compare("news_section", sections, ({ markdown, version, lang, fallback }) =>
+		changelogSection(markdown, version, lang, fallback),
+	);
 }
