@@ -1,11 +1,10 @@
 import type { BotWorker } from "../../../../shared/bots";
 import type { ListedItem } from "../../../../shared/items-v2";
-import { useT } from "../../../lib/i18n";
-import { useBotsStore } from "../../../stores/bots";
+import type { useT } from "../../../lib/i18n";
 import { Badge, StatusDot } from "../../common";
 import { type ItemWorkers, listedItemWork, NO_ITEM_WORKERS, workerMark, workTarget } from "../bot-view";
 import { ItemStatusIcon, type Mark } from "./ItemStatusGlyph";
-import { boardWork, displayStatus, isSnoozed, itemReason, statusName, workerStopped } from "./item-status";
+import { boardWork, displayStatus, isSnoozed, itemReason, statusName } from "./item-status";
 
 export { ItemStatusIcon, statusName };
 
@@ -37,15 +36,7 @@ export function itemIndicator(
 	t: ReturnType<typeof useT>,
 	now = Date.now(),
 	paused = false,
-): {
-	status: Mark;
-	live: boolean;
-	label: string;
-	badge?: string;
-	worker?: BotWorker;
-	reason?: string;
-	stopped: boolean;
-} {
+): { status: Mark; live: boolean; label: string; badge?: string; worker?: BotWorker; reason?: string } {
 	const found = workers ?? NO_ITEM_WORKERS;
 	const session = listedItemWork(item, found);
 	const work = boardWork(item, session);
@@ -59,25 +50,8 @@ export function itemIndicator(
 		worker: session && workTarget(session, found),
 		live: group !== "working" || work === "running" || work === "starting",
 		badge: group === "review" || group === "merge" || work === "starting" || work === "queued" ? label : undefined,
-		stopped: workerStopped(item, group, work),
 		reason: itemReason(item, work, paused, t),
 	};
-}
-
-export function WorkerStoppedBadge({ device }: { device?: string }) {
-	const t = useT();
-	const online = useBotsStore(s => s.hostLive(device));
-	if (!online)
-		return (
-			<span className="text-sc-xs text-(--sc-text-muted)">
-				{t(device ? "remote.state.offline" : "bots.items.worker.unknown")}
-			</span>
-		);
-	return (
-		<Badge data-worker-stopped="" size="xs" variant="warning">
-			{t("bots.items.worker.stopped")}
-		</Badge>
-	);
 }
 
 export function ItemWorkBadge({ label, status }: { label: string; status: Mark }) {

@@ -37,15 +37,9 @@ import {
 import { canOpenWorker, openBotWorker, stopBotWorker, workerDisplayTitle } from "./bot-workers";
 import { ItemParticles } from "./ItemParticles";
 import { ItemProjectMark } from "./items/ItemProjectMark";
-import {
-	ItemStatusIcon,
-	ItemWorkBadge,
-	WorkerStatusIcon,
-	WorkerStoppedBadge,
-	workerStateName,
-} from "./items/ItemStatusIcon";
+import { ItemStatusIcon, ItemWorkBadge, WorkerStatusIcon, workerStateName } from "./items/ItemStatusIcon";
 import { formatSnooze, isClosed, isSnoozed, itemGroupOf } from "./items/item-model";
-import { type BoardWork, boardWork, displayStatus, itemReason, statusName, workerStopped } from "./items/item-status";
+import { type BoardWork, boardWork, displayStatus, itemReason, statusName } from "./items/item-status";
 import { WorkerModel } from "./WorkerModel";
 
 /** Done rows the Items section shows before the fold. */
@@ -453,9 +447,7 @@ function WorkingItemRow({
 	const rate = roundedBotRate(sample);
 	const since = pending ? undefined : live.since;
 	const status = pending || reviewing ? work : "working";
-	const displayed = displayStatus(item.status, work, false, bot.paused);
-	const stopped = workerStopped(item, displayed, work);
-	const label = statusName(displayed, t);
+	const label = statusName(displayStatus(item.status, work, false, bot.paused), t);
 	const reason = itemReason(item, work, bot.paused, t);
 	const activity = pending
 		? label
@@ -480,9 +472,7 @@ function WorkingItemRow({
 			data-inspector-open-item={item.id}
 		>
 			{/* The field and elapsed clock belong only to work in progress. */}
-			{!pending && !stopped && !reason && !idle && (
-				<ItemParticles seed={item.id} tokens={total} tokensPerSecond={sample} />
-			)}
+			{!pending && !reason && !idle && <ItemParticles seed={item.id} tokens={total} tokensPerSecond={sample} />}
 			<span className="flex items-center gap-1.5">
 				<ItemStatusIcon live={pending || atWork || line !== undefined || itemLive(item)} status={status} />
 				{group && <BotAvatar bot={bot} size={16} />}
@@ -494,13 +484,7 @@ function WorkingItemRow({
 					className="min-w-min flex-1 text-sc-sm font-medium text-(--sc-text)! no-underline! after:absolute after:inset-0 after:rounded-(--sc-radius-sm)"
 					data-row-hit=""
 					onClick={onOpen}
-					title={
-						stopped && online
-							? `${name} · ${t("bots.items.worker.stopped")}`
-							: reason
-								? `${name} · ${reason}`
-								: name
-					}
+					title={reason ? `${name} · ${reason}` : name}
 					tone="inherit"
 				>
 					<ItemName item={item} />
@@ -554,15 +538,9 @@ function WorkingItemRow({
 				<span
 					className={pending ? "min-w-max flex-1" : "min-w-[1em] flex-1 truncate"}
 					data-inspector-item-activity
-					title={stopped ? undefined : pending ? reason : activity}
+					title={pending ? reason : activity}
 				>
-					{stopped ? (
-						<WorkerStoppedBadge device={bot.device} />
-					) : pending ? (
-						<ItemWorkBadge label={activity} status={status} />
-					) : (
-						activity
-					)}
+					{pending ? <ItemWorkBadge label={activity} status={status} /> : activity}
 					{pending && work === "merge" && reason && <span className="ml-1">{reason}</span>}
 				</span>
 				{side && (

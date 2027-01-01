@@ -20,7 +20,6 @@ import { homeItemOrder } from "../bot-home-order";
 import { botPageKey } from "../bot-page";
 import { HomeItemRow, type HomeItems, RECENT_DONE, useHomeItems, WorkerRow } from "../home-items";
 import { rowPlace } from "../items/item-place";
-import { workerStopped } from "../items/item-status";
 import { showOnly, useItemsUi } from "../items/item-store";
 import { useWorkingBots } from "../use-working-bots";
 
@@ -53,14 +52,12 @@ const closedAt = (item: ListedItem) => Date.parse(item.closedAt ?? item.updatedA
 const keyOf = (bot: RoomMember) => botPageKey(bot.id, bot.device);
 
 function memberWorkers(bot: RoomMember, list: HomeItems | undefined, t: ReturnType<typeof useT>) {
-	if (!list?.online) return { text: t(bot.device ? "remote.state.offline" : "bots.items.worker.unknown") };
+	if (!list?.online) return t(bot.device ? "remote.state.offline" : "bots.items.worker.unknown");
 	const { home } = list;
-	if (!home.authoritative || !home.fresh) return { text: t("bots.items.worker.unknown") };
+	if (!home.authoritative || !home.fresh) return t("bots.items.worker.unknown");
 	const count =
 		home.activeWorkers ?? home.workers.filter(worker => worker.state === "working" && !worker.startup).length;
-	if (count) return { text: t("bots.items.worker.running", { count }) };
-	const stopped = list.rest.some(item => workerStopped(item, list.groupOf(item), list.workOf(item)));
-	return { text: t(stopped ? "bots.items.worker.zero" : "bots.items.worker.none"), stopped };
+	return t("bots.items.worker.running", { count });
 }
 
 export function RoomItems({
@@ -173,14 +170,13 @@ export function RoomItems({
 					<div className="flex min-w-0 flex-1 flex-wrap gap-1 [--hit-gap-x:4px] [--hit-gap-y:4px]">
 						{visible.map(bot => {
 							const key = keyOf(bot);
-							const { text, stopped } = memberWorkers(bot, lists.get(key), t);
+							const text = memberWorkers(bot, lists.get(key), t);
 							const label = `${bot.name} · ${text}`;
 							return (
 								<Chip
 									key={key}
 									data-member-workers=""
 									tooltip={label}
-									tone={stopped ? "warning" : "default"}
 									{...(picked.length
 										? {
 												onRemove: () =>
