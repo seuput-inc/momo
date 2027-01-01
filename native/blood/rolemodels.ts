@@ -1,4 +1,10 @@
-import { type AccountModelDescriptor, findAccountModel, modelAnswersTo } from "../../src/shared/accounts";
+import {
+	type AccountModelDescriptor,
+	findAccountModel,
+	modelAnswersTo,
+	type RegisteredAccount,
+	roleModelEffort,
+} from "../../src/shared/accounts";
 import { legacyModelAlias } from "../../src/shared/model-restore";
 import type { Compare } from "./verify";
 
@@ -99,4 +105,30 @@ export function verifyRoleModels(compare: Compare) {
 		lookups,
 		({ models, modelId, subProvider }) => findAccountModel(models, modelId, subProvider) ?? null,
 	);
+	const accounts: Pick<RegisteredAccount, "id" | "kind" | "cachedModels">[] = [
+		{ id: "native", kind: "provider_cli", cachedModels: [rows[0], rows[1], rows[5]] },
+		{ id: "stock", kind: "omp", cachedModels: [rows[3], rows[0], rows[2]] },
+	];
+	const registered: RegisteredAccount[] = accounts.map(a => ({
+		...a,
+		label: a.id,
+		enabled: true,
+		status: { state: "ready" },
+		createdAtMs: 0,
+		updatedAtMs: 0,
+		backend: a.kind === "omp" ? { kind: "omp" } : { kind: "provider_cli", provider: "antigravity" },
+		storage:
+			a.kind === "omp" ? { kind: "omp_profile", isolated: true } : { kind: "managed_cli_home", isolated: true },
+	}));
+	const refs = ["native", "stock", "absent"].flatMap(accountId =>
+		ids.flatMap(modelId => [null, "one", "two", "missing"].map(subProvider => ({ accountId, modelId, subProvider }))),
+	);
+	const saved = refs.flatMap(ref => [undefined, "auto", ""].map(effort => ({ accounts, ref: { ...ref, effort } })));
+	for (const ref of refs) {
+		if (ref.modelId.endsWith("-high")) saved.push({ accounts, ref: { ...ref, effort: "low" } });
+	}
+	compare("role_effort", saved, ({ ref }) => {
+		const { model, effort } = roleModelEffort(registered, ref);
+		return { model: model ?? null, effort: effort ?? null };
+	});
 }

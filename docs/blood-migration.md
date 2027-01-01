@@ -1904,3 +1904,4 @@ one line in a disposable copy, then the original is checked again.
 | role_legacy | legacyModelAlias | 769 | 41.59 | accept the role selector instead of the bare alias | 196 |
 | role_answers | modelAnswersTo | 216 | 38.89 | invert alias membership | 104 |
 | role_lookup | findAccountModel | 1,620 | 50.80 | invert the sub-provider filter | 483 |
+| role_effort | roleModelEffort | 1,008 | 64.71 | replace explicit effort with inferred effort | 39 |
