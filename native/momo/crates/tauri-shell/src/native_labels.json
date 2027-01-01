@@ -5,7 +5,7 @@
 	},
 	"preview.vault.details": {
 		"en": "Site  {url}\nAccount  {account}\nPassword field  {field}\n\nMomo opens a private Preview window for you. Only approve a site you trust with this password. The agent cannot see or control this window. You submit the form yourself.",
-		"ko": "사이트  {url}\n계정  {account}\n비밀번호 입력란  {field}\n\nMomo가 별도 비공개 미리보기 창을 엽니다. 이 비밀번호를 맡길 수 있는 사이트만 허용하세요. 에이전트는 이 창을 보거나 제어할 수 없습니다. 제출은 직접 해 주세요."
+		"ko": "사이트  {url}\n계정  {account}\n비밀번호 입력란  {field}\n\nMomo가 별도 비공개 미리보기 창을 열어요. 이 비밀번호를 맡길 수 있는 사이트만 허용하세요. 에이전트는 이 창을 보거나 제어할 수 없어요. 제출은 직접 해 주세요."
 	},
 	"preview.vault.deny": {
 		"en": "Deny",
