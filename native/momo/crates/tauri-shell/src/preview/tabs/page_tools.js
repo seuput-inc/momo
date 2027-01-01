@@ -37,6 +37,8 @@ if (!globalThis.__momo) {
 	style.textContent =
 		".box{position:fixed;border:2px solid #4f6bed;background:rgba(79,107,237,.12);border-radius:2px;pointer-events:none}" +
 		".pin{position:fixed;min-width:18px;height:18px;padding:0 4px;border-radius:9px;background:#4f6bed;color:#fff;font:600 11px/18px system-ui,sans-serif;text-align:center;transform:translate(-50%,-50%);pointer-events:none}" +
+		".box.agent{box-sizing:border-box;border-radius:6px;outline:2px solid white}" +
+		".annotation{position:fixed;box-sizing:border-box;width:max-content;max-width:min(320px,100vw - 16px);max-height:calc(100vh - 16px);overflow:hidden;overflow-wrap:anywhere;white-space:pre-line;padding:7px 10px;border-radius:7px;background:#334bb9;color:white;box-shadow:0 2px 8px #0003;font:500 13px/18px system-ui,sans-serif;text-align:start;pointer-events:none}" +
 		".layer{position:fixed;inset:0;cursor:crosshair;pointer-events:auto}" +
 		".cursor{position:fixed;left:0;top:0;width:22px;height:22px;pointer-events:none;transition:transform .18s ease-out;filter:drop-shadow(0 0 6px rgba(79,107,237,.8))}";
 	shadow.append(style);
@@ -82,6 +84,75 @@ if (!globalThis.__momo) {
 	};
 	addEventListener("scroll", drawPins, true);
 	addEventListener("resize", drawPins);
+	// Agent notes share the picker's closed overlay, never the person's numbered pins.
+	// Keep the actual element: a new node matching an old selector isn't the same target.
+	const annotations = new Map();
+	const visibleRect = element => {
+		if (!element || element === host || !element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return null;
+		const rect = element.getBoundingClientRect();
+		return rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0 &&
+			rect.left < innerWidth && rect.top < innerHeight ? rect : null;
+	};
+	const target = selector => {
+		if (typeof selector !== "string" || !selector.trim() || [...selector].length > 1024) return null;
+		try {
+			return document.querySelector(selector);
+		} catch {
+			return null;
+		}
+	};
+	const forget = element => {
+		const entry = annotations.get(element);
+		if (!entry) return;
+		entry.outline.remove();
+		entry.label.remove();
+		annotations.delete(element);
+		if (!annotations.size) changes.disconnect();
+	};
+	const clearAnnotations = () => {
+		for (const element of annotations.keys()) forget(element);
+		return true;
+	};
+	const drawAnnotations = () => {
+		for (const [element, { outline, label }] of annotations) {
+			if (!element.isConnected) {
+				forget(element);
+				continue;
+			}
+			const rect = visibleRect(element);
+			outline.hidden = label.hidden = !rect;
+			if (!rect) continue;
+			place(outline, rect);
+			const { width, height } = label.getBoundingClientRect();
+			const left = Math.min(rect.left, innerWidth - width - 8);
+			const top = rect.bottom + height + 16 <= innerHeight ? rect.bottom + 8 : rect.top - height - 8;
+			label.style.left = Math.max(8, left) + "px";
+			label.style.top = Math.max(8, Math.min(top, innerHeight - height - 8)) + "px";
+		}
+	};
+	// Coalesce page mutations into one layout read per animation frame. The observer
+	// cannot see our shadow tree and is disconnected as soon as the last note goes.
+	let queued = false;
+	const changes = new MutationObserver(() => {
+		if (queued) return;
+		queued = true;
+		requestAnimationFrame(() => {
+			queued = false;
+			drawAnnotations();
+		});
+	});
+	addEventListener("scroll", drawAnnotations, true);
+	addEventListener("resize", drawAnnotations);
+	addEventListener("pagehide", clearAnnotations);
+	const agentInfo = element => {
+		const info = describe(element);
+		if ([...info.selector].length > 1024 || info.tag.length > 120) return null;
+		// Name input controls by their labels, never their values.
+		if (info.tag === "input" || info.tag === "textarea") info.text = "";
+		const label = element.getAttribute("aria-label") || element.labels?.[0]?.innerText;
+		if (typeof label === "string" && label.trim()) info.text = label.trim().slice(0, 120);
+		return info;
+	};
 	const tweaked = new Set();
 	// The one pending choose() wait; a new wait or cancel() ends it with null.
 	let endChoice = null;
@@ -217,6 +288,50 @@ if (!globalThis.__momo) {
 			drawPins();
 			return null;
 		},
+		inspectElement(selector) {
+			if (selector != null) {
+				const element = target(selector);
+				return visibleRect(element) ? agentInfo(element) : null;
+			}
+			const elements = [];
+			for (const element of document.querySelectorAll("a[href],button,input,textarea,select,summary,[role=button],[role=link],[contenteditable=true]")) {
+				if (!visibleRect(element)) continue;
+				const info = agentInfo(element);
+				if (info) elements.push(info);
+				if (elements.length >= 30) break;
+			}
+			return { text: (document.body?.innerText || "").slice(0, 4000), elements };
+		},
+		locate(selector) {
+			const element = target(selector);
+			const rect = visibleRect(element);
+			if (!rect || element.matches(":disabled")) return null;
+			const x = (Math.max(0, rect.left) + Math.min(innerWidth, rect.right)) / 2;
+			const y = (Math.max(0, rect.top) + Math.min(innerHeight, rect.bottom)) / 2;
+			const hit = document.elementFromPoint(x, y);
+			return hit && element.contains(hit) ? { x, y } : null;
+		},
+		annotate(selector, text) {
+			const element = target(selector);
+			if (!visibleRect(element) || typeof text !== "string" || !text.trim() || [...text].length > 500) return null;
+			const info = agentInfo(element);
+			if (!info) return null;
+			forget(element);
+			if (annotations.size >= 8) forget(annotations.keys().next().value);
+			mount();
+			const outline = box();
+			outline.classList.add("agent");
+			const label = document.createElement("div");
+			label.className = "annotation";
+			label.dir = "auto";
+			label.textContent = text.trim();
+			shadow.append(label);
+			annotations.set(element, { outline, label });
+			changes.observe(document.documentElement, { subtree: true, childList: true, attributes: true });
+			drawAnnotations();
+			return info;
+		},
+		clearAnnotations,
 		// The agent's pointer where its last mouse event landed (CSS pixels of the viewport); null hides it at once.
 		cursor(point) {
 			let node = shadow.querySelector(".cursor");
