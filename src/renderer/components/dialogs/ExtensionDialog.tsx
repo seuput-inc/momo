@@ -498,7 +498,7 @@ function DialogContent({ request, remaining, arrivedAt }: ActiveDialogProps) {
 		case "form": {
 			const a2uiCall = a2uiMarkerToolCallId(request.html);
 			return a2uiCall !== undefined ? (
-				<A2uiWaitingRow callId={a2uiCall} onSkip={cancel} remaining={remaining} />
+				<A2uiWaitingRow callId={a2uiCall} request={request} remaining={remaining} />
 			) : (
 				<NativeFormDialog
 					key={request.id}

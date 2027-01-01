@@ -1012,6 +1012,8 @@ export const en: Record<string, string> = {
 	"a2ui.dialog": "Details",
 	"a2ui.tabs": "Sections",
 	"a2ui.skip": "Skip",
+	"a2ui.sending": "Sending your answer…",
+	"a2ui.skipping": "Skipping…",
 	"a2ui.sent": "You sent: {action}",
 	"a2ui.dismissed": "Skipped",
 	"a2ui.tooLarge": "This answer is too large to send.",

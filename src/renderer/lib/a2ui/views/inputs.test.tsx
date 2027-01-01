@@ -9,6 +9,45 @@ const options = [
 const bound = { "@path": "/value" };
 
 describe("input checks", () => {
+	it.each(["shortText", "longText"])(
+		"reports a required %s field left empty on blur, then clears on edit",
+		async variant => {
+			const session = sessionOf(
+				[
+					{
+						id: "root",
+						component: "TextField",
+						variant,
+						label: "Name",
+						value: bound,
+						"@checks": [{ condition: { "@call": "required", args: { value: bound } }, message: "Enter a name" }],
+					},
+				],
+				{ value: "" },
+			);
+			await mounted(session, false, async document => {
+				const field = labelled(document, "Name");
+				expect(document.querySelector('[role="alert"]')).toBeNull();
+				await act(async () => {
+					Object.assign(field ?? {}, { attachEvent() {}, detachEvent() {} });
+					field?.dispatchEvent(new window.Event("focusin", { bubbles: true }));
+				});
+				const hint = field?.getAttribute("aria-describedby");
+				expect(document.getElementById(hint ?? "")?.textContent).toBe("Enter a name");
+				expect(document.querySelector('[role="alert"]')).toBeNull();
+				await act(async () => {
+					field?.dispatchEvent(new window.Event("focusout", { bubbles: true }));
+				});
+				const alert = document.querySelector('[role="alert"]');
+				expect(alert?.textContent).toBe("Enter a name");
+				expect(alert?.id).toBe(hint);
+				expect(field?.getAttribute("aria-describedby")).toBe(alert?.id);
+				await type(field, "Ann");
+				expect(document.querySelector('[role="alert"]')).toBeNull();
+			});
+		},
+	);
+
 	it.each([
 		{ component: "CheckBox", props: {}, initial: false, selector: '[type="checkbox"]' },
 		{ component: "Slider", props: { max: 10 }, initial: 1, selector: '[type="range"]' },

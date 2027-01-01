@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import type { ToolCallContent } from "../../../shared/rpc-types";
+import type { ExtensionUIRequest, ToolCallContent } from "../../../shared/rpc-types";
 import { lazyChunk } from "../../lib/chunk-load";
 import { Skeleton } from "../common";
 
@@ -28,7 +28,13 @@ export function A2uiChatCard({ block, toolCallId, live }: Partial<A2uiCardProps>
 }
 
 /** The dock's row while a `momo_ui` call waits for the person (ExtensionDialog); its chunk is the card's. */
-export function A2uiWaitingRow(props: { callId: string; onSkip: () => void; remaining: number | null }) {
+export interface A2uiWaitingProps {
+	callId: string;
+	request: Extract<ExtensionUIRequest, { method: "form" }>;
+	remaining: number | null;
+}
+
+export function A2uiWaitingRow(props: A2uiWaitingProps) {
 	return (
 		<Suspense fallback={null}>
 			<LazyA2uiWaiting {...props} />

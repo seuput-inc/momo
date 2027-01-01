@@ -21,6 +21,7 @@ import { useExtensionUiStore } from "../../../stores/extension-ui";
 import { useMessagesStore } from "../../../stores/messages";
 import { activeTabCommand, type SessionRuntime, SessionRuntimeContext } from "../../../stores/session-runtime-context";
 import { useToolsStore } from "../../../stores/tools";
+import { ExtensionDialog } from "../../dialogs/ExtensionDialog";
 import { A2uiCard } from "./A2uiRenderer";
 
 const { document, window } = parseHTML("<html><body></body></html>");
@@ -101,7 +102,12 @@ afterEach(async () => {
 
 async function show(
 	transcript: AgentMessage[],
-	{ live, pending, runtime = null }: { live: boolean; pending: boolean; runtime?: SessionRuntime | null },
+	{
+		live,
+		pending,
+		runtime = null,
+		dock,
+	}: { live: boolean; pending: boolean; runtime?: SessionRuntime | null; dock?: boolean },
 	toolCallId = "call_1",
 ) {
 	respond = vi.fn(async () => {});
@@ -131,6 +137,7 @@ async function show(
 			<I18nProvider>
 				<SessionRuntimeContext.Provider value={runtime}>
 					<A2uiCard live={live} toolCallId={toolCallId} />
+					{dock && <ExtensionDialog />}
 				</SessionRuntimeContext.Provider>
 			</I18nProvider>,
 		),
@@ -328,6 +335,42 @@ describe("rich A2UI cards", () => {
 });
 
 describe("A2uiCard answers", () => {
+	it.each(["send", "dock skip"])(
+		"shows %s in progress across the card and dock and lets a failed answer be retried",
+		async action => {
+			const messages = [...MESSAGES, v({ updateDataModel: { surfaceId: "contact", value: { name: "Ann" } } })];
+			const form: AgentMessage = {
+				role: "assistant",
+				content: [{ type: "toolCall", id: "contact_1", name: "momo_ui", arguments: { messages } }],
+			};
+			const row = await show([form], { live: true, pending: true, dock: true }, "contact_1");
+			const input = row.querySelector("input");
+			const dockSkip = () => row.querySelector<HTMLButtonElement>("[data-a2ui-dock-skip]");
+			expect(dockSkip()).not.toBeNull();
+			const delivery = Promise.withResolvers<void>();
+			respond.mockReturnValueOnce(delivery.promise);
+			await click(action === "send" ? send(row) : dockSkip());
+			expect(off(send(row))).toBe(true);
+			expect(input?.disabled).toBe(true);
+			expect(row.querySelector<HTMLButtonElement>("[data-a2ui-skip]")?.disabled).toBe(true);
+			expect(dockSkip()?.disabled).toBe(true);
+			expect(row.querySelector('[data-a2ui-card] [role="status"]')?.textContent).toBeTruthy();
+			await click(action === "send" ? dockSkip() : send(row));
+			expect(respond).toHaveBeenCalledTimes(1);
+			await act(async () => delivery.reject(new Error("offline")));
+			expect(row.querySelector('[data-a2ui-card] [role="alert"]')?.textContent).toContain(
+				translate("extDialog.answerFailed"),
+			);
+			expect(input?.value).toBe("Ann");
+			expect(input?.disabled).toBe(false);
+			expect(dockSkip()?.disabled).toBe(false);
+			await click(send(row));
+			expect(respond).toHaveBeenCalledTimes(2);
+			expect(row.querySelector('[data-a2ui-card] [role="alert"]')).toBeNull();
+			expect(useExtensionUiStore.getState().pendingRequests).toEqual([]);
+		},
+	);
+
 	it("folds each transcript once across the chat card and its work step, including while streaming", async () => {
 		const sync = vi.spyOn(A2uiSession.prototype, "sync");
 		try {
