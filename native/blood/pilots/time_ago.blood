@@ -1,0 +1,27 @@
+namespace pilots.time_ago
+
+@derive(Copy, std.Json)
+struct Moment { then: Option<f64>, now: f64 }
+
+// Empty label for no timestamp, null to request a localized calendar date.
+fn ago(m: Moment) -> Option<str> {
+    let .Some(then) = m.then else { return .Some("") }
+    let age = pilots.time_span.seconds(m.now - then)
+    if age < 60 { return .Some("time.justNow") }
+    if age < 3600 { return .Some("time.minutesAgo count=${age / 60}") }
+    if age < 86400 { return .Some("time.hoursAgo count=${age / 3600}") }
+    if age < 604800 { return .Some("time.daysAgo count=${age / 86400}") }
+    .None
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Moment, Option<str>>(ago)?
+}
+
+test "future times read as just now" {
+    assert ago(Moment { then: .Some(1.0), now: 0.0 }) == .Some("time.justNow")
+}
+
+test "an exact week switches to a calendar date" {
+    assert ago(Moment { then: .Some(0.0), now: 604800000.0 }) is .None
+}

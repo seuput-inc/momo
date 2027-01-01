@@ -1150,3 +1150,18 @@ localization. The compact and localized span pilots share whole seconds.
 | time_elapsed | formatElapsed | 279 | 30.98 | extend minutes through one hour |
 | time_duration | formatDuration | 2,056 | 32.65 | shift second rounding boundary |
 | time_between | durationBetween | 1,128 | 31.31 | reverse interval endpoints |
+| time_ago | formatAgo | 1,132 | 32.66 | keep an exact week relative |
+
+Inputs use finite millisecond values and explicit endpoints. TypeScript
+retains ISO parsing, clock access and localized calendar rendering. The
+relative-time pilot signals the calendar fallback with null and preserves
+the empty label for a missing timestamp. The duration cases probe every
+half-tenth boundary from 1.05 to 59.95 seconds and both adjacent sides.
+
+Seven jobs were waiting for the heavy slot at startup with 14 GiB free.
+Rust checks remain pending.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 4,874 | 197 | 162,393 |

@@ -12,7 +12,7 @@ export async function verifyFormats(compare: Compare) {
 	// Compare translation requests before locale-specific rendering.
 	const translate = (key: string, args: Record<string, number | string> = {}) =>
 		[key, ...Object.entries(args).map(([name, value]) => `${name}=${value}`)].join(" ");
-	mock.module("../../src/renderer/lib/i18n", () => ({ getCurrentLanguage: unused, translate }));
+	mock.module("../../src/renderer/lib/i18n", () => ({ getCurrentLanguage: () => "en", translate }));
 	mock.module("../../src/renderer/lib/prompt-images", () => ({ BLOB_REF_PREFIX: "", imageBytes: unused }));
 	mock.module("../../src/renderer/lib/messages", () => ({ messageText: unused }));
 	try {
@@ -21,6 +21,7 @@ export async function verifyFormats(compare: Compare) {
 			formatElapsed,
 			formatDuration,
 			durationBetween,
+			formatAgo,
 			formatSpanCompact,
 			headLines,
 			basename,
@@ -75,6 +76,18 @@ export async function verifyFormats(compare: Compare) {
 			[null, ...durations, 1150, 119500].map(delta => ({ start: delta === null ? null : end - delta, end })),
 		);
 		compare("time_between", pairs, ({ start, end }) => durationBetween(start, end));
+
+		const moments = timestamps.flatMap(now =>
+			[null, ...durations, 604799999, 604800000, 604800001].map(age => ({
+				now,
+				then: age === null ? null : now - age,
+			})),
+		);
+		compare("time_ago", moments, ({ then, now }) => {
+			const result = formatAgo(then, now);
+			// A localized calendar date is the caller's responsibility.
+			return result === "" || result.startsWith("time.") ? result : null;
+		});
 
 		compare("play_time", [...durations, 359999499, 359999500, Number.MAX_SAFE_INTEGER], formatPlayTime);
 
