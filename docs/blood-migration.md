@@ -1736,3 +1736,4 @@ in [session-title.ts](../src/renderer/lib/session-title.ts).
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | title_shown | shownSessionName | 384 | 38.16 | leave the colon |
+| title_parts | sessionTitleParts | 4,992 | 44.33 | invert normalized equality |

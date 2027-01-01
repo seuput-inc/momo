@@ -1,4 +1,4 @@
-import { shownSessionName } from "../../src/renderer/lib/session-title";
+import { sessionTitleParts, shownSessionName } from "../../src/renderer/lib/session-title";
 import type { Compare } from "./verify";
 
 export function verifyTitles(compare: Compare) {
@@ -16,4 +16,14 @@ export function verifyTitles(compare: Compare) {
 		),
 	];
 	compare("title_shown", names, shownSessionName);
+	const pairs = names.flatMap(title =>
+		[undefined, null, ...words, title, "TITLE: " + title, shownSessionName(title)].map(autoTitle => ({
+			title,
+			autoTitle,
+		})),
+	);
+	compare("title_parts", pairs, ({ title, autoTitle }) => {
+		const parts = sessionTitleParts(title, autoTitle);
+		return { title: parts.title, auto: parts.auto ?? null };
+	});
 }
