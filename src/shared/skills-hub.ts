@@ -101,6 +101,7 @@ export type SkillReviewReceipt = SkillSource & {
 	action: "create" | "patch";
 	name: string;
 	added: string;
+	reason?: string;
 	cwd: string;
 	digest: string;
 	pinned: boolean;
@@ -126,7 +127,7 @@ export type SkillHubParams = { cwd?: string } & (
 export type SkillHubAnswer<P extends SkillHubParams> = P extends { action: "list" }
 	? SkillInventory
 	: P extends { action: "reviewReceipt" }
-		? SkillReviewReceipt | null
+		? SkillReviewReceipt | { pending: true } | null
 		: P extends { action: "scan" }
 			? SkillReview
 			: P extends { action: "preview" }
