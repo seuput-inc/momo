@@ -135,6 +135,8 @@ async fn setup_and_queued_branches_are_live_until_they_finish_on_both_boards() {
             assert_eq!(worker["startup"], startup);
         }
         assert_eq!(feed["open"][0]["startup"], startup);
+        assert_eq!(local["activeWorkers"], 0);
+        assert!(feed["open"][0].get("activeWorkers").is_none());
         assert_eq!(feed["open"][0]["live"], true);
         assert!(feed["open"][0].get("workerDone").is_none());
         let item = &host.items_answer_from(&detail).await.unwrap()["item"];
@@ -3542,6 +3544,86 @@ async fn a_row_names_the_project_its_work_runs_in_and_no_other_row_has_a_label()
     for same in [&detail["item"], &page["closed"][0]] {
         assert_eq!(same["project"], "shop");
         assert_eq!(same["projectFolder"], "/code/shop");
+    }
+}
+
+#[tokio::test]
+async fn active_workers_follow_the_host_and_count_each_running_session_once() {
+    let root = Scratch::new();
+    let mut world = bot_world("demo");
+    world["tabs"][3]["busy"] = json!(true);
+    world["tabs"][2]["busy"] = json!(true);
+    let (host, _) = rig_files(
+        world.clone(),
+        Caps::default(),
+        &bot_files(&root),
+        bots_main(Mails::default(), |_, _| None),
+    );
+    own_rows(&host, &root, "Live count");
+    host.bots().change("b", |bot| {
+        // A still-running worker outside Home's visible tail, plus a visible worker
+        // already counted by its item.
+        for session in std::iter::once("/s/sender.jsonl".to_owned())
+            .chain((0..crate::agentctl::journal::bots::WORKERS_KEPT).map(|i| format!("old-{i}")))
+            .chain(std::iter::once("/s/work.jsonl".to_owned()))
+        {
+            bot.workers.push(crate::agentctl::journal::bots::BotWorker {
+                session,
+                ..Default::default()
+            });
+        }
+    });
+    host.items()
+        .change("collision", |item| {
+            item.links.push(ItemLink {
+                kind: "session".into(),
+                target: "work1".into(),
+                ..Default::default()
+            });
+        })
+        .unwrap();
+    let running = peer_feed(&host, None);
+    assert_eq!(running["open"][0]["activeWorkers"], 1);
+    let home = json!({"protocol":2,"action":"botHome","bot":"b"});
+    assert_eq!(
+        host.items_answer_from(&home).await.unwrap()["activeWorkers"],
+        2
+    );
+    world["tabs"][3]["busy"] = json!(false);
+    crate::ports::apply_state(host.host.port(), 1, &world.to_string()).unwrap();
+    let idle = peer_feed(&host, Some(&running["version"]));
+    assert_eq!(idle["open"][0]["activeWorkers"], 0);
+    assert_eq!(
+        host.items_answer_from(&home).await.unwrap()["activeWorkers"],
+        1
+    );
+    world["tabs"].as_array_mut().unwrap().pop();
+    crate::ports::apply_state(host.host.port(), 2, &world.to_string()).unwrap();
+    let detail = json!({"protocol":2,"action":"itemDetail","bot":"b","id":"collision"});
+    assert_eq!(
+        host.items_answer_from(&detail).await.unwrap()["item"]["activeWorkers"],
+        0
+    );
+    assert_eq!(host.bots_state()["items"][0]["activeWorkers"], 0);
+    for status in ["review", "merge", "waiting", "planned", "done"] {
+        host.items()
+            .change("collision", |item| {
+                use crate::agentctl::journal::items::ItemStage;
+                item.stage = match status {
+                    "review" => Some(ItemStage::Review),
+                    "merge" => Some(ItemStage::Merge),
+                    _ => None,
+                };
+                item.status = if item.stage.is_some() {
+                    "working"
+                } else {
+                    status
+                }
+                .into();
+            })
+            .unwrap();
+        let reply = host.items_answer_from(&detail).await.unwrap();
+        assert!(reply["item"].get("activeWorkers").is_none(), "{status}");
     }
 }
 

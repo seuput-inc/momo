@@ -127,7 +127,7 @@ async fn group_board_checks_the_live_owner_and_separates_offline_members() {
     let id = desk.task(&uma, "Uma", "Ship").await;
     desk.board_call(
         &uma,
-        json!({"action":"set","item":id,"status":"review"}),
+        json!({"action":"set","item":id,"status":"working"}),
         false,
     )
     .await;
@@ -159,6 +159,16 @@ async fn group_board_checks_the_live_owner_and_separates_offline_members() {
     assert_eq!(board["count"], 3);
     assert!(board.to_string().contains("verify Test"));
     assert!(!board.to_string().contains("Private"));
+    let working = mini
+        .board(&rex, json!({"action":"show","room":"Team","item":id}))
+        .await;
+    assert_eq!(working["items"][0]["active_workers"], 0);
+    desk.board_call(
+        &uma,
+        json!({"action":"set","item":id,"status":"review"}),
+        false,
+    )
+    .await;
     let filtered = mini
         .board(
             &rex,
@@ -167,6 +177,7 @@ async fn group_board_checks_the_live_owner_and_separates_offline_members() {
         .await;
     assert_eq!(filtered["count"], 1);
     assert_eq!(filtered["items"][0]["id"], id);
+    assert!(filtered["items"][0].get("active_workers").is_none());
     let shown = mini
         .board(&rex, json!({"action":"show","room":"Team","item":id}))
         .await;

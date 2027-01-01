@@ -1160,6 +1160,78 @@ fn can_check_worker(state: &HostState, item: &ItemRecord) -> bool {
     })
 }
 
+pub(super) fn running_worker(state: &HostState, tab: &ControlTab) -> bool {
+    super::bots::worker_state(Some(tab)) == ("working", None)
+        && tab.status.is_up()
+        && !unconfirmed_tab(state, tab)
+}
+
+fn unconfirmed_tab(state: &HostState, tab: &ControlTab) -> bool {
+    tab.reconnecting
+        || tab.session_held
+        || tab.session_moved
+        || tab.viewing
+        || tab.device.as_deref().is_some_and(|id| {
+            state
+                .device(id)
+                .is_none_or(|d| d.state != DeviceState::Online)
+        })
+}
+
+/// Count the current assignment and its live reviews, or distinct linked
+/// sessions on older cards. An unconfirmed zero must never signal a stop.
+pub(super) fn active_workers(
+    state: &HostState,
+    item: &ItemRecord,
+    reviews: &[(&ItemLink, &str)],
+    pending: Option<&str>,
+) -> Option<usize> {
+    if item.bot_status() != "working" || !can_check_worker(state, item) {
+        return None;
+    }
+    let mut count = 0;
+    let mut unknown = pending.is_some();
+    let mut observe = |tab: &ControlTab| {
+        if running_worker(state, tab) {
+            count += 1;
+        } else if unconfirmed_tab(state, tab)
+            || tab.recovering()
+            || tab.worker_startup().is_some()
+            || !tab.asks.is_empty()
+            || (tab.device.is_some()
+                && tab.status != TabStatus::Ready
+                && tab.host_work() != Some(StoredWork::Idle))
+        {
+            unknown = true;
+        }
+    };
+    if let Some(work) = &item.work {
+        if let Some(tab) = work_tab(state, work) {
+            observe(tab);
+        } else if !work.released && work.device.is_some() {
+            return None;
+        }
+        for (link, _) in reviews {
+            if let Some(tab) = item_link_tab(state, item, link) {
+                observe(tab);
+            }
+        }
+    } else {
+        let sessions = item_sessions(state, item);
+        if item.links.iter().any(|link| {
+            link.kind == "session"
+                && item.link_device(link).is_some()
+                && item_link_tab(state, item, link).is_none()
+        }) {
+            return None;
+        }
+        for (tab, _) in sessions {
+            observe(tab);
+        }
+    }
+    (count > 0 || !unknown).then_some(count)
+}
+
 /// Only a running host can confirm that its own worker has no tab. For a paired
 /// session the local tab may just be a sleeping view of work on the host.
 pub(super) fn worker_presence(state: &HostState, item: &ItemRecord) -> Option<&'static str> {
@@ -1180,16 +1252,7 @@ pub(super) fn worker_presence(state: &HostState, item: &ItemRecord) -> Option<&'
             .any(|l| l.kind == "session" && item.link_device(l).is_some());
     let mut presence = None;
     for (tab, _) in sessions {
-        if tab.reconnecting
-            || tab.session_held
-            || tab.session_moved
-            || tab.viewing
-            || tab.device.as_deref().is_some_and(|id| {
-                state
-                    .device(id)
-                    .is_none_or(|d| d.state != DeviceState::Online)
-            })
-        {
+        if unconfirmed_tab(state, tab) {
             return None;
         }
         match tab.status {
