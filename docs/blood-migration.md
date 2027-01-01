@@ -1577,3 +1577,4 @@ against [bot-view.ts](../src/renderer/components/bots/bot-view.ts).
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | bot_drag | reorderKeys | 1,188 | 34.69 | skip every other row |
+| bot_keep | keepUnshownOrder | 1,120 | 55.74 | require both key forms |

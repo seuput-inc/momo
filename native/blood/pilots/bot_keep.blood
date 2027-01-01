@@ -1,0 +1,31 @@
+namespace pilots.bot_keep
+
+@derive(std.Json)
+struct Edit { saved: Vec<str>, ids: Vec<str>, next: Vec<str> }
+
+fn keep(q: Edit) -> Vec<str> {
+    let out = Vec.new<str>()
+    let cursor: u64 = 0
+    for key in q.saved {
+        // Both device keys and legacy bare IDs reserve a visible slot.
+        if q.next.contains(key) || q.ids.contains(key) {
+            if cursor < q.next.len() {
+                out.push(q.next[cursor].clone())
+                cursor += 1
+            }
+        } else if !out.contains(key) { out.push(key.clone()) }
+    }
+    for i in cursor..q.next.len() { out.push(q.next[i].clone()) }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Edit, Vec<str>>(keep)?
+}
+
+test "legacy slot" {
+    assert keep(Edit { saved: ["a", "x"], ids: ["a"], next: ["d\0a"] }) == ["d\0a", "x"]
+}
+test "deduplicate hidden and append new" {
+    assert keep(Edit { saved: ["x", "x"], ids: ["a"], next: ["a"] }) == ["x", "a"]
+}
