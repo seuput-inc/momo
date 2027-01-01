@@ -20,6 +20,7 @@ use crate::agentctl::resources::{HostWorkerBudget, WorkerKind};
 use crate::agentctl::rules::mail::{Mail, MailKind};
 use crate::agentctl::service::js::one_line;
 use crate::agentctl::service::ptc::{self, VerifiedCaller};
+use crate::agentctl::service::resolve::local_device;
 use crate::agentctl::service::types::{ControlTab, OpenOne, TabStatus, Tool};
 use crate::agentctl::service::{AgentControl, ITEM_OPEN_REQUEST, Inner};
 
@@ -541,7 +542,7 @@ fn what(open: &OpenOne, control: &AgentControl) -> String {
 fn slots_text(budget: &HostWorkerBudget) -> String {
     format!(
         "{}/{} worker slots in use on this computer (all bots), {} free",
-        budget.active.min(budget.code),
+        budget.active,
         budget.code,
         budget.free()
     )
@@ -617,7 +618,11 @@ impl AgentControl {
             let open = &opens[at];
             let label = &labels[at];
             let priority = priority[at];
-            if open.device.is_some() {
+            if open
+                .device
+                .as_deref()
+                .is_some_and(|name| !local_device(name))
+            {
                 return Admission::Now { slot: None };
             }
             if let Some(item) = open.item.as_deref()
@@ -1451,7 +1456,8 @@ mod tests {
         })))
         .unwrap();
         let batch = request(json!({"sessions": [{
-            "item": "443", "folder": folder.path(), "throwaway": true, "memory_relief": true
+            "item": "443", "folder": folder.path(), "throwaway": true, "memory_relief": true,
+            "device": "local"
         }]}));
         let inspection: OpenOne = serde_json::from_value(batch["sessions"][0].clone()).unwrap();
         let mut queue = HostQueue::default();
@@ -1466,7 +1472,7 @@ mod tests {
                 jobs: 1,
                 critical: true,
                 warning: true,
-                available_bytes: 12 << 30,
+                available_bytes: 11 << 30,
                 total_bytes: 63 << 30,
             },
             8,
@@ -1558,6 +1564,25 @@ mod tests {
         assert_eq!(
             order,
             ["review1", "a1", "review3", "b1", "review2", "review4"]
+        );
+    }
+
+    #[test]
+    fn slot_counts_include_light_workers_above_the_code_budget() {
+        let snap = momo_checks::heavy::BudgetSnapshot {
+            jobs: 1,
+            available_bytes: 2 << 30,
+            total_bytes: 8 << 30,
+            warning: true,
+            critical: false,
+        };
+        let first = HostWorkerBudget::compute(snap, 1, 1);
+        assert!(first.admits_worker(WorkerKind::Light));
+        let full = HostWorkerBudget::compute(snap, 1, 2);
+        assert!(render_host_line(&full, 1, 0, 1).contains("2/1"));
+        assert_eq!(
+            slots_text(&full),
+            "2/1 worker slots in use on this computer (all bots), 0 free"
         );
     }
 

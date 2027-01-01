@@ -139,13 +139,17 @@ fn ms(ms: u64) -> Duration {
     Duration::from_millis(ms)
 }
 
+pub(super) fn local_device(name: &str) -> bool {
+    name.eq_ignore_ascii_case("local") || name.eq_ignore_ascii_case("this computer")
+}
+
 impl AgentControl {
     /// `#device`: `"local"` is this computer (None); a paired host by id or name, else a readable failure.
     pub fn device(&self, wanted: &str) -> R<Option<ControlDevice>> {
-        let lowered = wanted.to_lowercase();
-        if lowered == "local" || lowered == "this computer" {
+        if local_device(wanted) {
             return Ok(None);
         }
+        let lowered = wanted.to_lowercase();
         let state = self.host.state();
         let devices = &state.devices;
         let partial: Vec<&ControlDevice> = devices

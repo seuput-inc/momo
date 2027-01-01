@@ -323,6 +323,165 @@ async fn an_item_worker_s_done_that_failed_to_arrive_is_sent_again_and_frees_its
 
 // The queue, its reservations and the service registry are process-wide.
 #[tokio::test(start_paused = true)]
+async fn explicit_local_opens_share_the_default_reservation() {
+    use super::{isolated, rig};
+    use crate::agentctl::service::sessions::queue::{
+        Admission, clear_for, host_budget, inflight, set_test_budget,
+    };
+    use crate::agentctl::service::types::OpenOne;
+
+    if !isolated("MOMO_TEST_LOCAL_RESERVATION") {
+        return;
+    }
+    let (control, _) = rig(
+        silent_family(json!({})),
+        Caps::default(),
+        main_of(|_, _| None),
+    );
+    let state = control.host.state();
+    let caller = &state.tabs[0];
+    let requests = [None, Some("local"), Some("This Computer"), Some("Desk")].map(|name| OpenOne {
+        device: name.map(str::to_owned),
+        ..OpenOne::default()
+    });
+    let admitted = control.admit_opens(caller, &requests);
+    for entry in &admitted[..3] {
+        assert!(matches!(entry, Admission::Now { slot: Some(_) }));
+    }
+    assert!(matches!(admitted[3], Admission::Now { slot: None }));
+    assert_eq!(inflight(), 3);
+    drop(admitted);
+    assert_eq!(inflight(), 0);
+    let mut full = host_budget();
+    full.active = full.code;
+    set_test_budget(Some(full));
+    let (text, error) = run(
+        &control,
+        "momo_session_open",
+        json!({"device":"local","folder":"/a"}),
+    )
+    .await;
+    assert!(!error && text.contains("Queued"), "{text}");
+    clear_for(&control);
+    control.host.port().close();
+}
+
+#[tokio::test(start_paused = true)]
+async fn pressure_holds_six_opens_through_resumes_then_starts_each_once() {
+    use super::{isolated, rig, tab};
+    use crate::agentctl::resources::HostWorkerBudget;
+    use crate::agentctl::service::sessions::queue::{kick, set_test_budget};
+    use crate::agentctl::service::{host_worker_load, test_register, test_unregister};
+    use momo_checks::heavy::BudgetSnapshot;
+    use tokio::time::{Duration, sleep};
+
+    if !isolated("MOMO_TEST_PRESSURE_QUEUE") {
+        return;
+    }
+    let mut state = silent_family(json!({
+        "openedBySession":"/s/boss.jsonl", "busy":true, "hidden":true
+    }));
+    for id in ["second", "third"] {
+        state["tabs"].as_array_mut().unwrap().push(tab(
+            id,
+            json!({
+                "openedBySession":"/s/boss.jsonl", "background":true, "status":"asleep"
+            }),
+        ));
+        state["parents"][id] = json!({"callerTabId":"main0001"});
+        state["windowOf"][id] = json!("w");
+    }
+    let (control, asked) = rig(
+        state.clone(),
+        Caps::default(),
+        main_of(|method, args| match method {
+            "spawn" => Some(
+                json!({"tabId":args["request"]["folder"].as_str().unwrap().trim_start_matches('/')}),
+            ),
+            "command" => Some(json!({"success":true})),
+            "mail" => Some(json!(true)),
+            _ => None,
+        }),
+    );
+    let port = control.host.port();
+    test_register(port.id(), control.clone());
+    let spawns = || {
+        let mut names: Vec<_> = asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _)| m == "spawn")
+            .map(|(_, a)| a["request"]["folder"].as_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let pressure = |critical, warning, free: u64| {
+        let budget = HostWorkerBudget::compute(
+            BudgetSnapshot {
+                jobs: 8,
+                available_bytes: free << 30,
+                total_bytes: 63 << 30,
+                warning,
+                critical,
+            },
+            8,
+            host_worker_load(),
+        );
+        set_test_budget(Some(budget));
+        (budget.active, budget.code, budget.free())
+    };
+    assert_eq!(pressure(true, true, 11), (1, 1, 0));
+    let folders = ["/a", "/b", "/c", "/d", "/e", "/f"];
+    let mut sessions = folders.map(|folder| json!({"folder":folder}));
+    sessions[0]["device"] = json!("local");
+    let (text, error) = run(&control, "momo_session_open", json!({"sessions":sessions})).await;
+    assert!(!error && text.contains("6 opens wait"), "{text}");
+    sleep(Duration::from_secs(4)).await;
+    assert!(spawns().is_empty());
+    for active in 1..=3 {
+        state["tabs"][active]["status"] = json!("running");
+        state["tabs"][active]["busy"] = json!(true);
+        apply(&control, active as u64, &state);
+        assert_eq!(
+            pressure(false, true, if active == 1 { 14 } else { 13 }),
+            (active, active, 0)
+        );
+        sleep(Duration::from_secs(4)).await;
+        assert!(spawns().is_empty());
+    }
+    state["tabs"][1]["status"] = json!("exited");
+    for i in [2, 3] {
+        state["tabs"][i]["status"] = json!("ready");
+        state["tabs"][i]["busy"] = json!(false);
+    }
+    // Provide distinct ready tabs for the fake host's spawn replies.
+    for folder in folders {
+        let id = folder.trim_start_matches('/');
+        state["tabs"]
+            .as_array_mut()
+            .unwrap()
+            .push(tab(id, json!({"sessionPath":format!("/s/{id}.jsonl")})));
+        state["windowOf"][id] = json!("w");
+    }
+    apply(&control, 4, &state);
+    assert_eq!(host_worker_load(), 2);
+    for id in ["second", "third"] {
+        control.mailbox.opened_without_work(id);
+    }
+    assert_eq!(pressure(false, false, 24), (0, 8, 8));
+    // No kick: recovery alone must be sufficient on the next poll.
+    sleep(Duration::from_secs(4)).await;
+    assert_eq!(spawns(), folders);
+    kick();
+    sleep(Duration::from_secs(4)).await;
+    assert_eq!(spawns(), folders);
+    assert_eq!(crate::agentctl::service::sessions::queue::inflight(), 0);
+    test_unregister(port.id());
+    port.close();
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_slow_open_holds_only_its_own_slot_while_queued_siblings_start() {
     use super::{Tuning, isolated, play_main_of, port_for, system_clock, tab};
     use crate::agentctl::service::{host_worker_load, test_register, test_unregister};
