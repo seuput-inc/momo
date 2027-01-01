@@ -3,7 +3,7 @@ namespace pilots.role_lookup
 @derive(std.Json)
 struct Query { models: Vec<pilots.role_answers.Model>, modelId: str, subProvider: Option<str> }
 
-fn clean(model: pilots.role_answers.Model) -> Option<pilots.role_answers.Model> {
+pub fn clean(model: pilots.role_answers.Model) -> Option<pilots.role_answers.Model> {
     if !pilots.model_catalog.concrete(model.id) { return .None }
     let row = model.clone()
     if !row.name.is_empty() && !pilots.model_catalog.concrete(row.name) { row.name = row.id.clone() }

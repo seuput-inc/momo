@@ -1,0 +1,49 @@
+namespace pilots.registry_models
+
+@derive(std.Json)
+pub struct Account {
+    id: str, enabled: bool, backend: pilots.route_provider.Backend,
+    cachedModels: Vec<pilots.role_answers.Model>, ompProviders: Option<Vec<str>> = .None,
+    modelsSource: Option<str> = .None,
+}
+
+@derive(std.Json)
+struct Query { row: Account, gated: Vec<str> }
+
+@derive(std.Json)
+pub struct Result { models: Vec<pilots.role_answers.Model>, changed: bool }
+
+fn missing(id: str, registered: Vec<str>, gated: Vec<str>) -> bool {
+    !id.is_empty() && gated.contains(id) && !registered.contains(id)
+}
+
+pub fn serve(row: Account, gated: Vec<str>) -> Result {
+    let models = Vec.new<pilots.role_answers.Model>()
+    let renamed = false
+    for raw in row.cachedModels {
+        let .Some(model) = pilots.role_lookup.clean(raw) else { continue }
+        if row.backend.kind == "omp" && row.ompProviders is .Some(ids) {
+            if missing(model.provider, ids, gated) || missing(model.subProvider ?? "", ids, gated) { continue }
+        }
+        if model.name != raw.name { renamed = true }
+        models.push(move model)
+    }
+    let changed = renamed || models.len() != row.cachedModels.len()
+    Result { models: move models, changed: changed }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, Result>({ q => serve(q.row, q.gated) })?
+}
+
+test "only a listed gated provider needs a registration" {
+    assert missing("local", [], ["local"]) && !missing("public", [], ["local"])
+    assert !missing("local", ["local"], ["local"])
+}
+test "missing registration data differs from an explicit empty list" {
+    let m = pilots.role_answers.Model { id: "a", name: "A", provider: "omp", subProvider: .Some("local") }
+    let row = Account { id: "x", enabled: true, backend: pilots.route_provider.Backend { kind: "omp" }, cachedModels: [m] }
+    assert !serve(row, ["local"]).changed
+    row.ompProviders = .Some([])
+    assert serve(row, ["local"]).models.is_empty()
+}

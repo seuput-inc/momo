@@ -1989,3 +1989,4 @@ one line in a disposable copy before the original passes.
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
 | --- | --- | ---: | ---: | --- | ---: |
 | registry_backend | ipcBackendKey and ipcBackendsEqual | 121 | 41.24 | invert backend key equality | 100 |
+| registry_models | withServableModels | 693 | 69.39 | reverse registration membership | 138 |
