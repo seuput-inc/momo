@@ -67,7 +67,12 @@ export function itemIndicator(
 export function WorkerStoppedBadge({ device }: { device?: string }) {
 	const t = useT();
 	const online = useBotsStore(s => s.hostLive(device));
-	if (!online) return <span className="text-sc-xs text-(--sc-text-muted)">{t("remote.state.offline")}</span>;
+	if (!online)
+		return (
+			<span className="text-sc-xs text-(--sc-text-muted)">
+				{t(device ? "remote.state.offline" : "bots.items.worker.unknown")}
+			</span>
+		);
 	return (
 		<Badge data-worker-stopped="" size="xs" variant="warning">
 			{t("bots.items.worker.stopped")}

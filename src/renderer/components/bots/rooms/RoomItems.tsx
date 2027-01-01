@@ -52,8 +52,8 @@ const closedAt = (item: ListedItem) => Date.parse(item.closedAt ?? item.updatedA
 
 const keyOf = (bot: RoomMember) => botPageKey(bot.id, bot.device);
 
-function memberWorkers(list: HomeItems | undefined, t: ReturnType<typeof useT>) {
-	if (!list?.online) return { text: t("remote.state.offline") };
+function memberWorkers(bot: RoomMember, list: HomeItems | undefined, t: ReturnType<typeof useT>) {
+	if (!list?.online) return { text: t(bot.device ? "remote.state.offline" : "bots.items.worker.unknown") };
 	const { home } = list;
 	if (!home.authoritative || !home.fresh) return { text: t("bots.items.worker.unknown") };
 	const count =
@@ -117,14 +117,15 @@ export function RoomItems({
 		item => listOf.get(item)?.workOf(item),
 		item => listOf.get(item)?.bot.paused ?? false,
 	);
-	const workers = shown.flatMap(list => (list.online ? list.unlinkedWorkers.map(worker => ({ list, worker })) : []));
+	const workers = shown.flatMap(list =>
+		!list.bot.device || list.online ? list.unlinkedWorkers.map(worker => ({ list, worker })) : [],
+	);
 	const background = shown.flatMap(({ bot, home, online }) =>
 		online ? home.backgroundTasks.map(task => ({ ...task, bot })) : [],
 	);
 	const { working } = useWorkingBots(active ? members : [], room ? [room] : [], { listed: true });
 	const chats = shown.filter(
-		({ bot, home, rest, needs, online }) =>
-			online &&
+		({ bot, home, rest, needs }) =>
 			working.has(bot) &&
 			!home.backgroundTasks.length &&
 			!home.workers.some(worker => worker.state === "working") &&
@@ -172,7 +173,7 @@ export function RoomItems({
 					<div className="flex min-w-0 flex-1 flex-wrap gap-1 [--hit-gap-x:4px] [--hit-gap-y:4px]">
 						{visible.map(bot => {
 							const key = keyOf(bot);
-							const { text, stopped } = memberWorkers(lists.get(key), t);
+							const { text, stopped } = memberWorkers(bot, lists.get(key), t);
 							const label = `${bot.name} · ${text}`;
 							return (
 								<Chip
