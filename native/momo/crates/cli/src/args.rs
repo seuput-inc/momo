@@ -1962,6 +1962,41 @@ mod tests {
     }
 
     #[test]
+    fn group_board_options_only_reach_item_reads() {
+        let list = ["item", "list", "--scope", "group", "--status", "waiting"];
+        assert_eq!(
+            Value::Object(run(&list).body),
+            tool(
+                "momo_item",
+                json!({"action":"list","scope":"group","status":"waiting"})
+            )
+        );
+        let show = ["bot", "item", "show", "3", "--scope=group", "--room=ops"];
+        assert_eq!(
+            Value::Object(run(&show).body),
+            tool(
+                "momo_item",
+                json!({"action":"show","item":"3","scope":"group","room":"ops"})
+            )
+        );
+        assert_eq!(
+            Value::Object(run(&["item", "show", "item-a", "--room", "Ops team"]).body),
+            tool(
+                "momo_item",
+                json!({"action":"show","item":"item-a","room":"Ops team"})
+            )
+        );
+        for args in [
+            &["item", "list", "--scope", "all"][..],
+            &["item", "show", "3", "--room", " "],
+            &["bot", "item", "set", "3", "--scope", "group"],
+            &["item", "done", "3", "--room", "Ops"],
+        ] {
+            assert!(matches!(parse(&argv(args)), Command::Usage(_)), "{args:?}");
+        }
+    }
+
+    #[test]
     fn mcp_management_uses_approved_actions() {
         let request = |args: &[&str]| Value::Object(run(args).body);
         assert_eq!(

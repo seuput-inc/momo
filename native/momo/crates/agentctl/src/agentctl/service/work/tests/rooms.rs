@@ -1,5 +1,6 @@
 //! A bot group's room over a fake main: each member answers in a chat of its own, together, and every chain ends.
 
+mod board;
 mod continuity;
 mod files;
 mod membership;
