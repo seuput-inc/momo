@@ -511,9 +511,12 @@ impl Source for Away {
     }
 }
 
-#[tokio::test]
+// Count retry delays on Tokio's clock so disk I/O on each Resume cannot exhaust QUICK.
+#[tokio::test(start_paused = true)]
 async fn a_source_that_stays_away_ends_the_call_though_the_receiver_answers() {
     let (from, to) = (folder(true), tempfile::tempdir().unwrap());
+    // A distinct offer keeps the paused timeout from racing another test's global transfer turn.
+    fs::write(from.path().join("docs/away.txt"), "away").unwrap();
     let wire = Wire::new(to.path(), &[]);
     let away = async |lost| Away {
         packed: pack(from.path()).await,
@@ -534,7 +537,9 @@ async fn a_source_that_stays_away_ends_the_call_though_the_receiver_answers() {
     let parts = back.offer().archive_bytes.div_ceil(PART_BYTES) as usize;
     let done = send(&mut back, &wire).await.unwrap();
     assert!(Path::new(&done.directory).join("docs/data.bin").is_file());
-    let sent = wire.seen().iter().filter(|op| *op == "part").count();
+    let seen = wire.seen();
+    assert_eq!(seen.iter().filter(|op| *op == "resume").count(), 7);
+    let sent = seen.iter().filter(|op| *op == "part").count();
     assert_eq!(sent, parts - 1, "nothing is sent twice");
     assert_eq!(copies(to.path()), 1);
 }

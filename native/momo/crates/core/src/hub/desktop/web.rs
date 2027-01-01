@@ -811,6 +811,8 @@ mod tests {
     #[tokio::test]
     async fn a_quit_never_tells_a_reconnecting_page_that_its_account_is_refused() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        // The service_logs tests also stop the process-wide listener and mobile service.
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
         let _registry = crate::server::registry();
         let profile = tempfile::tempdir().unwrap();
         std::fs::write(
