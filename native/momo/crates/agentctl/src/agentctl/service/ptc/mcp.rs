@@ -42,6 +42,7 @@ async fn spec(ctl: &AgentControl, caller: &ControlTab) -> SessionSpec {
                 && !t.viewing
                 && !t.session_moved
                 && t.status.is_up()
+                && ctl.turn_scope_of(t).is_none()
         });
     let mut spec = SessionSpec::new(&caller.tab_id, &caller.cwd);
     spec.hosted = current;
@@ -86,14 +87,47 @@ pub(super) fn server_names(inventory: &Capabilities) -> BTreeSet<String> {
         .collect()
 }
 
+// Exact server names and qualified tool names need no other server's
+// tools/list. A free-text query can match descriptions on any server.
+fn query_servers(names: BTreeSet<String>, query: &str) -> BTreeSet<String> {
+    let query = query.to_ascii_lowercase();
+    let qualified = query.strip_prefix("mcp__");
+    let selected: BTreeSet<_> = names
+        .iter()
+        .filter(|name| {
+            name.eq_ignore_ascii_case(&query)
+                || qualified.is_some_and(|tool| {
+                    tool.strip_prefix(&name.to_ascii_lowercase())
+                        .is_some_and(|tail| tail.starts_with("__"))
+                })
+        })
+        .cloned()
+        .collect();
+    if selected.is_empty() { names } else { selected }
+}
+
+#[cfg(test)]
+#[test]
+fn lazy_mcp_exact_queries_avoid_launching_unrelated_servers() {
+    let all = BTreeSet::from(["docs".to_string(), "calendar".to_string()]);
+    for query in ["docs", "DOCS", "mcp__docs__read"] {
+        assert_eq!(
+            query_servers(all.clone(), query),
+            BTreeSet::from(["docs".to_string()])
+        );
+    }
+    assert_eq!(query_servers(all.clone(), "search"), all);
+}
+
 pub(super) async fn capabilities(
     ctl: &AgentControl,
     caller: &ControlTab,
     query: &str,
-    names: &BTreeSet<String>,
+    names: BTreeSet<String>,
 ) -> Checked<Vec<Capability>> {
     let spec = spec(ctl, caller).await;
-    let (mut caps, tools, evidence) = UserMcp::discover_plan(&spec, names).await;
+    let names = query_servers(names, query);
+    let (mut caps, tools, evidence) = UserMcp::discover_for_find(&spec, &names).await;
     for cap in &mut caps {
         if cap.status == CapabilityStatus::Deferred {
             if tools.iter().any(|t| t.kind == cap.kind) {

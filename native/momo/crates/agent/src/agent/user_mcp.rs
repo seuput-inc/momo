@@ -420,11 +420,29 @@ impl UserMcp {
         (config, fingerprints)
     }
 
-    /// Return the same snapshot used to discover tools, so a receipt can
-    /// bind the summaries to the actual transports that supplied them.
+    /// Passive inventory must never start a second copy of an OMP server.
     pub async fn discover_plan(
         spec: &SessionSpec,
         names: &BTreeSet<String>,
+    ) -> (Vec<Capability>, Vec<Capability>, BTreeMap<String, String>) {
+        Self::discover_plan_tools(spec, names, false).await
+    }
+
+    /// An explicit momo_find lookup can fill missing summaries, including for OMP.
+    /// Use only the host's current grants, never the stock process's connections.
+    pub async fn discover_for_find(
+        spec: &SessionSpec,
+        names: &BTreeSet<String>,
+    ) -> (Vec<Capability>, Vec<Capability>, BTreeMap<String, String>) {
+        Self::discover_plan_tools(spec, names, true).await
+    }
+
+    /// Return the same snapshot used to discover tools so a receipt can
+    /// bind the summaries to the actual transports that supplied them.
+    async fn discover_plan_tools(
+        spec: &SessionSpec,
+        names: &BTreeSet<String>,
+        explicit: bool,
     ) -> (Vec<Capability>, Vec<Capability>, BTreeMap<String, String>) {
         let (mut config, fingerprints) = Self::plan_snapshot(spec);
         Self::invalidate_stale(&spec.cwd, &config.server_fingerprints());
@@ -437,7 +455,10 @@ impl UserMcp {
             spec,
             backend,
             &mut vec![],
-            Discovery::Plan(&mut tools),
+            Discovery::Plan {
+                summaries: &mut tools,
+                explicit,
+            },
             config,
         )
         .await;
@@ -1695,7 +1716,10 @@ enum Discovery<'a> {
         searched: bool,
     },
     Search(&'a mut Vec<Capability>),
-    Plan(&'a mut Vec<Capability>),
+    Plan {
+        summaries: &'a mut Vec<Capability>,
+        explicit: bool,
+    },
 }
 
 impl DirectMcp {
@@ -1784,7 +1808,9 @@ impl DirectMcp {
             fingerprints: mcp.server_fingerprints(),
             ..Self::default()
         };
-        let plan = matches!(discovery, Discovery::Plan(_));
+        let plan = matches!(discovery, Discovery::Plan { .. });
+        let passive_omp = backend == BackendId::Omp
+            && !matches!(discovery, Discovery::Plan { explicit: true, .. });
         let direct = matches!(discovery, Discovery::Direct { .. });
         // A custom loader owns its entire catalog. Without a finder keep
         // the name index available even on the first turn.
@@ -1812,9 +1838,9 @@ impl DirectMcp {
                     found.insert(name, hit);
                     continue;
                 }
-                // OMP owns its processes. Search may reuse an admitted
-                // summary, but never open another transport for a miss.
-                if searchable || backend == BackendId::Omp {
+                // Direct only consumes the host search cache here. Passive OMP
+                // inventory also leaves connections to the stock bridge.
+                if searchable || passive_omp {
                     continue;
                 }
             }
@@ -1878,7 +1904,9 @@ impl DirectMcp {
                 result
                     .routes
                     .insert(name.clone(), (index, original.to_owned()));
-                if let Discovery::Search(summaries) | Discovery::Plan(summaries) = &mut discovery {
+                if let Discovery::Search(summaries) | Discovery::Plan { summaries, .. } =
+                    &mut discovery
+                {
                     summaries.push(Capability {
                         kind: CapabilityKind::Mcp {
                             server: server.clone(),
@@ -2654,6 +2682,93 @@ pub(crate) mod tests {
     }
 
     #[cfg(unix)]
+    fn notes_with_result(result: &Value) -> String {
+        format!(
+            r#"{LIST_NOTES}
+            id=4
+            case "$call" in *tools/list*)
+                echo '{{"jsonrpc":"2.0","id":4,"result":{{"tools":[{{"name":"find","annotations":{{"readOnlyHint":true}},"inputSchema":{{}}}}]}}}}'
+                read -r call
+                id=5
+            ;; esac
+            printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" '{result}'
+        "#
+        )
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn lazy_mcp_omp_find_lists_once_and_direct_loads_only_after_selection() {
+        let result = json!({"content":[{"type":"text","text":"ok"}]});
+        let script = notes_with_result(&result);
+        let dir = agent_dir(
+            &json!({"mcpServers":{"local":{"command":"/bin/sh","args":["-c",script]}}}),
+            &[],
+        );
+        let mut spec = hosted_spec(dir.path());
+        spec.cwd = dir.path().to_owned();
+        spec.backend = Some(BackendId::Omp);
+        let servers = BTreeSet::from(["local".to_owned()]);
+        let launches = dir.path().join("launches");
+        assert!(discover_mcp_tools(&spec, BackendId::Omp).await.is_empty());
+        spec.approval_mode = ApprovalMode::ReadOnly;
+        assert!(
+            UserMcp::discover_for_find(&spec, &servers)
+                .await
+                .1
+                .is_empty()
+        );
+        spec.approval_mode = ApprovalMode::Ask;
+        assert!(!launches.exists());
+        for _ in 0..2 {
+            let (_, tools, _) = UserMcp::discover_for_find(&spec, &servers).await;
+            assert_eq!(tools.len(), 2);
+            assert_eq!(tools[0].name, "mcp__local__find");
+            assert!(tools[0].read_only && !tools[1].read_only);
+        }
+        assert_eq!(fs::read_to_string(&launches).unwrap().lines().count(), 1);
+        let mut plan = ReadOnlyMcp::connect(&spec, "local").await.unwrap();
+        assert!(!plan.allows("mcp__local__save"));
+        let reply = plan
+            .call(&spec, "mcp__local__find", &json!({}))
+            .await
+            .unwrap();
+        plan.close().await;
+        assert!(!reply.is_error);
+        assert_eq!(reply.output, result.to_string());
+
+        let backend = BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic);
+        spec.backend = Some(backend);
+        let mut schemas = vec![ToolSchema {
+            name: "momo_find".into(),
+            description: String::new(),
+            input_schema: json!({}),
+        }];
+        let mut selected = BTreeSet::new();
+        let cold =
+            DirectMcp::discover_selected(&spec, backend, &mut schemas, &selected, false).await;
+        assert!(!cold.has_tools());
+        let found =
+            DirectMcp::discover_selected(&spec, backend, &mut schemas, &selected, true).await;
+        assert_eq!(found.deferred["mcp__local__find"], "Find notes");
+        assert_eq!(schemas.len(), 1);
+        assert_eq!(fs::read_to_string(&launches).unwrap().lines().count(), 2);
+        selected.insert(
+            found
+                .server_fingerprint("mcp__local__find")
+                .unwrap()
+                .to_owned(),
+        );
+        let mut live =
+            DirectMcp::discover_selected(&spec, backend, &mut schemas, &selected, true).await;
+        assert!(live.deferred.is_empty());
+        assert_eq!(schemas[1].name, "mcp__local__find");
+        assert_eq!(fs::read_to_string(&launches).unwrap().lines().count(), 3);
+        let reply = live.call("mcp__local__find", &json!({})).await.unwrap();
+        assert!(!reply.is_error);
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn discovery_closes_the_process_and_keeps_only_the_servers_read_only_hint() {
         let dir = agent_dir(
@@ -2786,17 +2901,7 @@ pub(crate) mod tests {
             "_meta":{"cursor":"next"},
             "isError":false
         });
-        let script = format!(
-            r#"{LIST_NOTES}
-            id=4
-            case "$call" in *tools/list*)
-                echo '{{"jsonrpc":"2.0","id":4,"result":{{"tools":[{{"name":"find","annotations":{{"readOnlyHint":true}},"inputSchema":{{}}}}]}}}}'
-                read -r call
-                id=5
-            ;; esac
-            printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" '{result}'
-        "#
-        );
+        let script = notes_with_result(&result);
         let dir = agent_dir(
             &json!({"mcpServers":{"local":{"command":"/bin/sh","args":["-c",script]}}}),
             &[],
@@ -3219,8 +3324,8 @@ pub(crate) mod tests {
 
         let mcp = UserMcp::for_session(&spec);
         assert!(mcp.skipped.is_empty(), "{mcp:?}");
-        let acp = crate::agent::backends::antigravity::acp_user_mcp_servers(
-            &mcp,
+        let (acp, _) = crate::agent::backends::antigravity::acp_user_mcp_servers(
+            &spec,
             AcpServerCaps {
                 mcp_http: true,
                 ..AcpServerCaps::default()
@@ -3244,6 +3349,7 @@ pub(crate) mod tests {
             &mut frame,
             &spec,
             spec.approval_mode,
+            None,
         );
         assert_eq!(
             frame["params"]["config"]["mcp_servers"]["mobbin"],
@@ -3253,6 +3359,7 @@ pub(crate) mod tests {
             &spec,
             &crate::agent::TurnInput::text("t"),
             &BTreeMap::new(),
+            None,
         );
         let setting = args
             .iter()

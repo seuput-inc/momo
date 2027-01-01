@@ -635,6 +635,16 @@ fn codex_user_mcp(spec: &SessionSpec) -> crate::agent::user_mcp::UserMcp {
     mcp
 }
 
+// Codex 0.172+ can use a valid catalog while connecting. Execution still
+// needs the live server. Codex owns schema deferral (0.180 ignores the old
+// tool_search flags), so keep all reachable tools and their approval modes.
+// Momo's own lease-specific catalog must always come from the running host.
+fn supports_mcp_catalog(version: Option<&str>) -> bool {
+    version
+        .and_then(|v| momo_base::tailscale::compare_versions(v, "0.172.0"))
+        .is_some_and(|order| order.is_ge())
+}
+
 /// The person's servers for one `codex exec` turn: `-c mcp_servers.<name>={…}` settings that hold no secret, and the
 /// variables the turn's process gets for them. A stdio server's `env` is forwarded by name (`env_vars`), a remote
 /// server's headers (a signed-in server's `Authorization: Bearer …`) by `env_http_headers` from
@@ -645,6 +655,7 @@ pub fn codex_exec_user_mcp(
     spec: &SessionSpec,
     turn: &TurnInput,
     env: &BTreeMap<String, String>,
+    version: Option<&str>,
 ) -> (Vec<String>, BTreeMap<String, String>) {
     use crate::agent::user_mcp::UserMcpTransport;
     let mut args = Vec::new();
@@ -654,6 +665,11 @@ pub fn codex_exec_user_mcp(
     }
     let quoted =
         |items: &mut dyn Iterator<Item = String>| -> String { items.collect::<Vec<_>>().join(",") };
+    let readiness = if supports_mcp_catalog(version) {
+        r#",startup_readiness="catalog""#
+    } else {
+        ""
+    };
     for (n, server) in codex_user_mcp(spec).servers.iter().enumerate() {
         let table = match &server.transport {
             UserMcpTransport::Stdio {
@@ -720,7 +736,7 @@ pub fn codex_exec_user_mcp(
         };
         args.extend([
             "-c".to_owned(),
-            format!("mcp_servers.{}={{{table}}}", server.name),
+            format!("mcp_servers.{}={{{table}{readiness}}}", server.name),
         ]);
     }
     (args, vars)
@@ -877,11 +893,13 @@ pub(crate) fn inject_momo_mcp_thread_config(
     frame: &mut Value,
     spec: &SessionSpec,
     mode: ApprovalMode,
+    version: Option<&str>,
 ) -> String {
     use crate::agent::user_mcp::UserMcpTransport;
     let mut servers = serde_json::Map::new();
     let user_mcp = codex_user_mcp(spec);
     let fingerprint = user_mcp.fingerprint();
+    let catalog = supports_mcp_catalog(version);
     for server in user_mcp.servers {
         let mut entry = match server.transport {
             UserMcpTransport::Stdio {
@@ -899,6 +917,9 @@ pub(crate) fn inject_momo_mcp_thread_config(
             UserMcpTransport::Http { url, headers } => json!({"url": url, "http_headers": headers}),
             UserMcpTransport::Sse { .. } => continue,
         };
+        if catalog {
+            entry["startup_readiness"] = json!("catalog");
+        }
         if spec.bot_coordinator {
             entry["disabled_tools"] = json!(crate::agent::bot_guard::policy().file_tools);
         }
@@ -2322,7 +2343,8 @@ impl CodexSessionRuntime {
         if let Some(root) = self.scratch_root(codex_thread_policy(mode)) {
             frame["params"]["config"]["sandbox_workspace_write"]["writable_roots"] = json!([root]);
         }
-        let fingerprint = inject_momo_mcp_thread_config(frame, &self.spec, mode);
+        let fingerprint =
+            inject_momo_mcp_thread_config(frame, &self.spec, mode, self.cli_version.as_deref());
         if self.spec.bot_coordinator {
             let limits = super::codex_bot::mcp_limits(lease, &self.spec.cwd).await?;
             for (name, tools) in limits {
@@ -3380,8 +3402,12 @@ impl AgentAdapter for CodexCliAdapter {
                     })?;
                 // The person's omp MCP servers: settings after `exec` (beside Momo's), their values in the process's
                 // environment, never on the command line.
-                let (mut user_mcp_args, user_mcp_env) =
-                    codex_exec_user_mcp(&runtime.spec, &input, &effective_env);
+                let (mut user_mcp_args, user_mcp_env) = codex_exec_user_mcp(
+                    &runtime.spec,
+                    &input,
+                    &effective_env,
+                    runtime.cli_version.as_deref(),
+                );
                 if runtime.spec.bot_coordinator
                     && input.permission_scope.is_none()
                     && !runtime.spec.disable_tools
@@ -4099,7 +4125,7 @@ mod tests {
             spec.approval_mode = mode;
             let prompt = matches!(mode, ApprovalMode::Ask | ApprovalMode::ReadOnly);
             let mut frame = json!({"params":{}});
-            inject_momo_mcp_thread_config(&mut frame, &spec, mode);
+            inject_momo_mcp_thread_config(&mut frame, &spec, mode, None);
             let server = &frame["params"]["config"]["mcp_servers"]["momo"];
             assert_eq!(server["disabled_tools"] == json!(["momo_output"]), prompt);
             let mut args = Vec::new();
@@ -4123,6 +4149,37 @@ mod tests {
         .map(|built| built.args)
     }
 
+    #[test]
+    fn lazy_mcp_codex_reuses_catalogs_without_changing_the_momo_lease() {
+        use crate::agent::user_mcp::tests::{hosted_spec, mobbin_dir};
+        let dir = mobbin_dir();
+        let spec = hosted_spec(dir.path());
+        let turn = TurnInput::text("design");
+        for (version, catalog) in [
+            (None, false),
+            (Some("0.171.0"), false),
+            (Some("0.172.0"), true),
+            (Some("0.180.0"), true),
+        ] {
+            let mut frame = json!({"params":{}});
+            inject_momo_mcp_thread_config(&mut frame, &spec, spec.approval_mode, version);
+            let servers = &frame["params"]["config"]["mcp_servers"];
+            assert!(servers["momo"]["startup_readiness"].is_null());
+            let (args, _) = codex_exec_user_mcp(&spec, &turn, &BTreeMap::new(), version);
+            for name in ["files", "mobbin", "public"] {
+                assert_eq!(
+                    servers[name]["startup_readiness"].as_str(),
+                    catalog.then_some("catalog")
+                );
+                let setting = args
+                    .iter()
+                    .find(|s| s.starts_with(&format!("mcp_servers.{name}=")))
+                    .unwrap();
+                assert_eq!(setting.contains(r#"startup_readiness="catalog""#), catalog);
+            }
+        }
+    }
+
     /// A turn held to reading (a bot's memory upkeep) runs `codex exec` in the read-only sandbox with every MCP server the
     /// account's config.toml declares off, whatever the session's mode; the next turn runs in the session's own mode.
     /// #180: the person's omp servers reach Codex beside Momo's own: per thread over the app-server's stdin with their
@@ -4136,7 +4193,7 @@ mod tests {
         let spec = hosted_spec(dir.path());
 
         let mut frame = json!({"method": "thread/start", "params": {"config": {"mcp_servers": {"mine": {"command": "x"}}}}});
-        inject_momo_mcp_thread_config(&mut frame, &spec, spec.approval_mode);
+        inject_momo_mcp_thread_config(&mut frame, &spec, spec.approval_mode, None);
         let servers = frame["params"]["config"]["mcp_servers"]
             .as_object()
             .unwrap();
@@ -4160,7 +4217,7 @@ mod tests {
         );
 
         let turn = TurnInput::text("design");
-        let (args, vars) = codex_exec_user_mcp(&spec, &turn, &BTreeMap::new());
+        let (args, vars) = codex_exec_user_mcp(&spec, &turn, &BTreeMap::new(), None);
         let settings: Vec<&String> = args
             .chunks(2)
             .map(|pair| {
@@ -4189,13 +4246,13 @@ mod tests {
 
         // A variable the turn already sets to something else keeps that stdio server out.
         let taken = BTreeMap::from([("API_KEY".to_owned(), "other".to_owned())]);
-        let (args, _) = codex_exec_user_mcp(&spec, &turn, &taken);
+        let (args, _) = codex_exec_user_mcp(&spec, &turn, &taken, None);
         assert!(!args.iter().any(|a| a.starts_with("mcp_servers.files=")));
 
         let mut scoped = turn.clone();
         scoped.permission_scope = Some(crate::agent::TurnPermissionScope::MemoryUpkeep);
         assert_eq!(
-            codex_exec_user_mcp(&spec, &scoped, &BTreeMap::new()),
+            codex_exec_user_mcp(&spec, &scoped, &BTreeMap::new(), None),
             (Vec::new(), BTreeMap::new())
         );
         assert!(!codex_server_name("beta.two") && codex_server_name("mobbin-2_x"));
@@ -4209,7 +4266,7 @@ mod tests {
         spec.bot_coordinator = true;
         spec.approval_mode = ApprovalMode::FullAccess;
         let mut frame = json!({"method":"thread/start","params":{}});
-        inject_momo_mcp_thread_config(&mut frame, &spec, spec.approval_mode);
+        inject_momo_mcp_thread_config(&mut frame, &spec, spec.approval_mode, None);
         let servers = &frame["params"]["config"]["mcp_servers"];
         assert_eq!(servers["momo"]["args"], json!(["mcp"]));
         assert_eq!(servers["momo"]["default_tools_approval_mode"], "approve");
@@ -9784,7 +9841,7 @@ done"#,
         assert_ne!(second[1].0, first[0].0);
         assert_eq!(
             second[1].1["params"]["config"]["mcp_servers"]["mobbin"],
-            json!({"url": MOBBIN, "http_headers": {"Authorization": "Bearer fresh-token"}})
+            json!({"url": MOBBIN, "http_headers": {"Authorization": "Bearer fresh-token"}, "startup_readiness":"catalog"})
         );
 
         send_text(&adapter, &session, "again").await;
