@@ -98,9 +98,7 @@ Download the installer above and [verify its SHA-256](SECURITY.md#signing-and-fi
 - **macOS 14+ (Apple Silicon)** — Open `momo-mac-arm64.dmg` and drag Momo to Applications. Momo is self-signed and has no Apple notarization. If macOS blocks the first launch, dismiss the warning and choose **System Settings → Privacy & Security → Open Anyway**.
 - **Windows 10/11 x64** — Run `momo-windows-setup.exe`. The installer is unsigned. If SmartScreen warns you, choose **More info → Run anyway** for the verified download. Smart App Control can block installation and has no per-app exception.
 
-Sign in to your chosen CLI, add a Direct API key or let Momo set up `omp` on demand. Review tool permissions before opening a project. The runtime and services you connect may receive prompts, attachments and tool results.
-
-OMP sessions require [omp 19.9.0 or newer](src/shared/omp-minimum.json) and Bun 1.4.4 or newer. Momo installs the [tested version](src/shared/omp-tested.json) when needed.
+Sign in to your CLI or add a Direct API key. OMP sessions require [omp 19.9.0 or newer](src/shared/omp-minimum.json) and Bun 1.4.4 or newer. Momo installs the [tested omp version](src/shared/omp-tested.json) as needed. Review tool permissions before opening a project. Your runtime and connected services may receive prompts, attachments and tool results.
 
 ### Local data
 
