@@ -482,7 +482,9 @@ mod tests {
             cfg!(windows),
             true,
             None,
-            10,
+            // This real scan has no session metadata. Include every group so
+            // other running chats cannot push the fixture out of the top 16.
+            usize::MAX,
             0,
         );
         let group = usage.orphans.iter().find(|g| g.tag == tag).unwrap();
