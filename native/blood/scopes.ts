@@ -1,5 +1,10 @@
 import { isPathWithin } from "../../src/shared/session-path-match";
-import { inForeignProject, profileScopedProjects, tabInForeignProject } from "../../src/shared/sidebar-projects";
+import {
+	inForeignProject,
+	profileScopedProjects,
+	profileScopedSessions,
+	tabInForeignProject,
+} from "../../src/shared/sidebar-projects";
 import type { Compare } from "./verify";
 
 export function verifyScopes(compare: Compare) {
@@ -69,5 +74,10 @@ export function verifyScopes(compare: Compare) {
 		const input = { ...state, projects, removed: [] };
 		const output = profileScopedProjects(input);
 		return { reuse: input === output, indices: output.projects.map(entry => projects.indexOf(entry)) };
+	});
+	compare("scope_sessions", lists, ({ state, items }) => {
+		const sessions = items.map(cwd => ({ cwd }));
+		const output = profileScopedSessions(sessions, state);
+		return { reuse: sessions === output, indices: output.map(entry => sessions.indexOf(entry)) };
 	});
 }

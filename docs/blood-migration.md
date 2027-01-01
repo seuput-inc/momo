@@ -1098,3 +1098,17 @@ Folder containment resolves parent segments while session keys preserve them.
 | scope_foreign | [inForeignProject](../src/shared/sidebar-projects.ts) | 1,610 | 57.53 | invert empty cwd guard |
 | scope_tab | tabInForeignProject | 3,430 | 54.79 | ignore bound checkout |
 | scope_projects | profileScopedProjects | 160 | 187.93 | reverse key membership |
+| scope_sessions | profileScopedSessions | 160 | 34.08 | reverse session membership |
+
+Project rows match exact normalized keys. Sessions also match descendants
+and worktree mappings. The list pilots compare retained indices and the
+TypeScript decision to reuse the input. The host mode follows the verifier
+platform. Windows paths use ASCII case folding. These pilots do not read
+profile settings or change the app's filtering.
+
+Rust checks were deferred with ten heavy jobs queued and 4.8 GiB free at startup.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 7,516 | 187 | 154,000 |
