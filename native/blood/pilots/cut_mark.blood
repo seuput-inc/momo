@@ -1,0 +1,49 @@
+namespace pilots.cut_mark
+
+@derive(std.Json)
+struct Node { id: str, status: str, run: Option<u64> }
+
+@derive(std.Json)
+struct Cut { id: str, run: Option<u64>, intent: Option<str>, doing: Option<str> }
+
+@derive(std.Json)
+struct Query { node: Node, cut: Cut }
+
+@derive(std.Json)
+struct View { status: str, stock: Option<str>, note: Option<str>, changed: bool, stable: bool, restored: str }
+
+fn applies(node: Node, cut: Cut) -> bool {
+    node.status == "failed" && cut.id == node.id && node.run == cut.run
+}
+
+fn view(q: Query) -> View {
+    let changed = applies(q.node, q.cut)
+    let shown = q.node.clone()
+    let stock: Option<str> = .None
+    let note: Option<str> = .None
+    if changed {
+        stock = .Some(shown.status.clone())
+        shown.status = "restart-cut"
+        note = if q.cut.doing is .Some(text) { .Some(text.clone()) } else { q.cut.intent.clone() }
+    }
+    let restored = (stock ?? shown.status).clone()
+    View {
+        status: shown.status.clone(), stock: move stock, note: move note,
+        changed: changed, stable: !applies(shown, q.cut), restored: move restored,
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, View>(view)?
+}
+
+test "no run number on either side allows a mark with an empty activity" {
+    let cut = Cut { id: "A", run: .None, intent: .Some("read"), doing: .Some("") }
+    let result = view(Query { node: Node { id: "A", status: "failed", run: .None }, cut: move cut })
+    assert result.changed && result.note == .Some("") && result.stable && result.restored == "failed"
+}
+test "a later run keeps its own status" {
+    let cut = Cut { id: "A", run: .Some(1), intent: .None, doing: .None }
+    let result = view(Query { node: Node { id: "A", status: "failed", run: .Some(2) }, cut: move cut })
+    assert !result.changed && result.status == "failed"
+}

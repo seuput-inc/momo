@@ -1,4 +1,12 @@
-import { endedWithoutMessage, type RestartCut, restartCuts, restartEvidence } from "../../src/shared/restart-cuts";
+import {
+	endedWithoutMessage,
+	markCut,
+	type RestartCut,
+	restartCutNote,
+	restartCuts,
+	restartEvidence,
+	unmarkCut,
+} from "../../src/shared/restart-cuts";
 import type { AgentMessage } from "../../src/shared/rpc-types";
 import type { Compare } from "./verify";
 
@@ -124,6 +132,35 @@ export function verifyRestarts(compare: Compare) {
 			),
 		};
 	});
+	const runs = [null, 0, 1, 2];
+	const nodes = ["failed", "running", "completed", "restart-cut", "aborted"].flatMap(status =>
+		runs.map(run => ({ id: "A", status, run })),
+	);
+	const cuts = ["A", "B"].flatMap(id =>
+		runs.flatMap(run =>
+			[null, "", "review"].flatMap(intent => [null, "", "read", "  "].map(doing => ({ id, run, intent, doing }))),
+		),
+	);
+	compare(
+		"cut_mark",
+		nodes.flatMap(node => cuts.map(cut => ({ node, cut }))),
+		({ node, cut }) => {
+			const original = { id: node.id, status: node.status, run: node.run ?? undefined };
+			const byId = new Map([
+				[cut.id, { run: cut.run ?? undefined, intent: cut.intent ?? undefined, doing: cut.doing ?? undefined }],
+			]);
+			const marked = markCut(original, byId);
+			const restored = unmarkCut(marked);
+			return {
+				status: marked.status,
+				stock: marked.stockStatus ?? null,
+				note: restartCutNote(marked) ?? null,
+				changed: marked !== original,
+				stable: markCut(marked, byId) === marked,
+				restored: restored.status,
+			};
+		},
+	);
 }
 
 interface Note {

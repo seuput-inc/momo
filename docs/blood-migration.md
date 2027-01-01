@@ -2083,3 +2083,20 @@ binary and the original with TypeScript.
 | cut_named | restartEvidence for restart notes | 584 | 76.46 | substitute intent for current activity | 219 |
 | cut_jobs | restartEvidence for decoded job results | 1,181 | 46.57 | classify completed tasks as failed | 215 |
 | cut_index | restartCuts | 977 | 91.65 | mark nonempty outcomes instead | 836 |
+| cut_mark | markCut, restartCutNote and unmarkCut | 1,920 | 55.65 | require a different run | 192 |
+
+The pilots take typed note rows and jobs with their individual result texts.
+TypeScript builds single-job notices and multi-job sections for the reference.
+The Blood comparison covers the classification after section extraction,
+the latest note per agent, consumption by a delivery, and the distinction
+between historical deliveries and current agent marks. Message positions
+stand in for object identity. Run checks include missing numbers, zero,
+later runs, repeated marking and restoring the original status. These tests
+do not restart an app, resume an agent or exercise the transcript cache.
+
+One of two heavy slots was in use with 11 jobs waiting and 7.0 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 7,465 | 367 | 480,610 |
