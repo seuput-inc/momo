@@ -48,6 +48,21 @@ export async function verifyFormats(compare: Compare) {
 		compare("html_escape", escapes, escapeHtml);
 		compare("regex_escape", escapes, escapeRegExp);
 
+		const numbers = [
+			0, 0.000001, 0.00005, 0.0001, 0.001, 0.005, 0.01, 0.015, 0.05, 0.075, 0.1, 0.125, 0.25, 0.5, 0.95, 0.99995, 1,
+			1.005, 1.15, 1.25, 2.675, 9.995, 99.995, 100, 999.99, 1000, 123456.789,
+		];
+		const values = [
+			...new Set(
+				numbers
+					.flatMap(n => [n, n - Number.EPSILON * Math.max(1, n), n + Number.EPSILON * Math.max(1, n)])
+					.flatMap(n => [n, -n]),
+			),
+		];
+		const precision = [0, 1, 2, 3, 4];
+		const fixed = precision.flatMap(digits => values.map(value => ({ value, digits })));
+		compare("decimal_fixed", fixed, ({ value, digits }) => value.toFixed(digits));
+
 		const sizes = new Set([0, 1, 998, 999, 1000, 1001, Number.MAX_SAFE_INTEGER]);
 		for (const unit of [1024, 1024 ** 2, 1024 ** 3]) {
 			for (const multiplier of [1, 1.05, 1.15, 1.25, 1.75, 2, 999.9, 999.95, 1000, 1024]) {

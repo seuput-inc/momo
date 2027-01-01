@@ -1165,3 +1165,14 @@ Rust checks remain pending.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 4,874 | 197 | 162,393 |
+
+## Milestone 41
+
+[Numeric fixtures](../native/blood/formats.ts) compare JavaScript fixed-point
+rounding and [format.ts](../src/renderer/lib/format.ts) with Blood. Inputs
+to the fixed-point helper are finite, at most 10^12 in absolute value, with
+zero to four decimal places. The time duration pilot now uses the same helper.
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| decimal_fixed | Number.toFixed | 795 | 32.55 | change decimal factor |
