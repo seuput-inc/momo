@@ -1,0 +1,18 @@
+namespace pilots.overview_percent
+
+fn percent(used: Option<f64>) -> str {
+    let .Some(value) = used else { return "–" }
+    let whole = pilots.js_number.rounded(value.max(0.0) * 100.0).to_u64()
+    "${whole}%"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Option<f64>, str>(percent)?
+}
+
+test "missing differs from zero" {
+    assert percent(.None) == "–" && percent(.Some(0.0)) == "0%"
+}
+test "clamp only the lower bound" {
+    assert percent(.Some(-1.0)) == "0%" && percent(.Some(1.25)) == "125%"
+}

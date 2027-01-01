@@ -1354,3 +1354,12 @@ Five heavy jobs were waiting at startup with 11.9 GB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 5,020 | 232 | 238,827 |
+
+## Milestone 48
+
+[Overview fixtures](../native/blood/overview.ts) compare usage display helpers
+with [usage-display.ts](../src/renderer/components/usage/usage-display.ts).
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| overview_percent | percentText | 607 | 28.55 | change percentage factor |
