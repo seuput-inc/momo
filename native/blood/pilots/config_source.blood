@@ -1,0 +1,26 @@
+namespace pilots.config_source
+
+@derive(std.Json)
+struct File { name: str, content: str }
+
+fn source(q: File) -> str {
+    let name = pilots.js_text.lower_ascii_token(q.name)
+    if name.ends_with(".yaml") || name.ends_with(".yml") { return "warp" }
+    if name.ends_with(".conf") { return "kitty" }
+    if name.contains("ghostty") { return "ghostty" }
+    for raw in q.content.split("\n") {
+        let line = pilots.js_text.trim(raw)
+        let end = pilots.config_kitty.key_end(line)
+        if end > 0 && pilots.js_text.trim(line[end..line.len()]).starts_with("=") {
+            return "ghostty"
+        }
+    }
+    "kitty"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<File, str>(source)?
+}
+
+test "extension takes precedence" { assert source(File { name: "ghostty.CONF", content: "x=y" }) == "kitty" }
+test "commented assignment" { assert source(File { name: "", content: " # x=y" }) == "kitty" }

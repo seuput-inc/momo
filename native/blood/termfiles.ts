@@ -1,4 +1,4 @@
-import { normalizeHex, parseGhosttyConfig, parseKittyConfig } from "../../src/renderer/lib/terminal-import";
+import { normalizeHex, parseGhosttyConfig, parseKittyConfig, sourceOf } from "../../src/renderer/lib/terminal-import";
 import type { Compare } from "./verify";
 export function verifyTermfiles(compare: Compare) {
 	const digits = "0123456789aBcDeF";
@@ -40,4 +40,27 @@ export function verifyTermfiles(compare: Compare) {
 		),
 	];
 	compare("config_kitty", kitty, text => parseKittyConfig(text).map(([key, value]) => ({ key, value })));
+	const names = [
+		"",
+		"demo",
+		"ghostty",
+		"Ghostty.CONF",
+		"ghostty.YAML",
+		"file.yml",
+		"a.Conf",
+		"x.yml.txt",
+		"myGHOSTTY.cfg",
+		"한글",
+	];
+	const probes = [
+		"",
+		"# a=b",
+		" # x = 1\nfont 12",
+		...keys.flatMap(k => ["=", "　= ", " : ", "\t"].map(sep => " # comment\r\n　" + k + sep + "x")),
+	];
+	compare(
+		"config_source",
+		names.flatMap(name => probes.map(content => ({ name, content }))),
+		({ name, content }) => sourceOf(content, name),
+	);
 }
