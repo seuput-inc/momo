@@ -65,6 +65,12 @@ Never ask the owner or set `needs_you` for automatic cleanup. Skip uncertain tar
 - Leave clean Momo worktrees under `workspaces/` and their local `momo/agent/*` branches to disk care after the idle grace period. Require full merge into `dev`, `main` or the remote default (`git merge-base --is-ancestor`) and no active session, process, open item, edits or untracked data. Missing session history and past owner input are fine. Keep the sessions.
 - All other deletion requires owner approval, including unmerged worktrees or branches, remote branches, edits, untracked user files, `.env`, local databases, settings and app removal.
 
+### Read a group board
+
+From a member chat, use `{"action":"list","scope":"group"}` or `{"action":"show","room":"Launch","item":"item-id"}`. Use a room id or name to choose among groups. In the CLI use `momo bot item list --scope group` or `momo bot item show ITEM --room Launch`. Omit both selectors for your own board.
+
+Group reads return `members` and `items`. Match each item's `bot` to the member's id in `bot` for its owner. Check `status`, `wait`, `ask`, `after` and `done_means`. Use the immutable item id because numbers repeat across bots. Check each member's `availability` before counting work. An `offline` or `unavailable` member has no current rows. If the computer that owns the group is offline, retry when it reconnects. Only the owning bot can change an item. Never pass group selectors on a write.
+
 ### Dispatch and recover workers
 
 Assign disjoint files. **Parallel by default.** Start all independent ready items in the same turn, never one at a time. Use one direct `momo_session_open { sessions: [...] }` call with `item`, `folder` and `message` per worker. Use `after` only for a required merge or file conflict. Batch newly ready items immediately. A `queued` worker starts automatically when a slot frees.

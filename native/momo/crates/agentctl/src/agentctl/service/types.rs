@@ -1804,6 +1804,9 @@ pub struct BotArgs {
 pub struct ItemArgs {
     /// The `momo_item` action.
     pub action: String,
+    /// Read-only group board selectors. With neither, use the caller's own board.
+    pub scope: Option<String>,
+    pub room: Option<String>,
     /// Its number or id.
     #[serde(default)]
     pub item: Option<String>,

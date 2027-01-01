@@ -1273,7 +1273,7 @@
     {
       "name": "momo_item",
       "label": "Bot item",
-      "description": "Manage bot work by item number or id. Workers may only claim their own assignment.\nClaim requires immutable item id and generation. Add defaults to planned, list to open. For owner-only decisions set ask with options and recommended, or asks for up to five questions. Show pictures via images, never as paths in the question. Wait for the owner's answer. Done and cancel close with optional monthly journal note. See skill://momo/references/bots.md.",
+      "description": "Manage bot work by item number or id. Workers may only claim their own assignment.\nClaim requires immutable item id and generation. Add defaults to planned, list to open. For read-only group boards use list or show with scope group or room. Returns members with availability and items with bot, status, wait and done_means. Use item ids across boards. Only change your own items. For owner-only decisions set ask with options and recommended, or asks for up to five questions. Show pictures via images, never as paths in the question. Wait for the owner's answer. Done and cancel close with optional monthly journal note. See skill://momo/references/bots.md.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1296,6 +1296,17 @@
           "item": {
             "type": "string",
             "description": "Its number (3 or #3) or id."
+          },
+          "scope": {
+            "type": "string",
+            "enum": ["group"],
+            "description": "list, show only. Read the boards of all members of your group."
+          },
+          "room": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "list, show only. Your group id or name, implies group scope."
           },
           "generation": {
             "type": "integer",
@@ -3511,6 +3522,16 @@
             "show",
             "claim"
           ]
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["group"]
+        },
+        "room": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "x-trim": true
         },
         "generation": {
           "type": "integer",

@@ -15,8 +15,8 @@ use super::{
 
 /// A bot or group shown to the owner. Keep its identity pinned across confirmation and peer requests.
 #[derive(PartialEq)]
-struct Selection {
-    id: String,
+pub(super) struct Selection {
+    pub(super) id: String,
     name: String,
     host: Option<(String, String)>,
 }
@@ -30,7 +30,7 @@ impl Selection {
         }
     }
 
-    fn device(&self) -> Option<&str> {
+    pub(super) fn device(&self) -> Option<&str> {
         self.host.as_ref().map(|(id, _)| id.as_str())
     }
 
@@ -58,7 +58,7 @@ impl Selection {
 }
 
 impl AgentControl {
-    fn room_author(&self, caller: &ControlTab, bot: &Member) -> R<()> {
+    pub(super) fn room_author(&self, caller: &ControlTab, bot: &Member) -> R<()> {
         let state = self.host.state();
         if bot.device.is_some()
             || !current(&state, caller)
@@ -77,7 +77,9 @@ impl AgentControl {
             || self.worker_revoked(caller)
             || self.native_worker(caller)
         {
-            return fail("Only a current bot chat can create a group or invite a member.");
+            return fail(
+                "Only a current bot chat can create a group, invite a member or read a group board.",
+            );
         }
         Ok(())
     }
@@ -155,7 +157,7 @@ impl AgentControl {
         self.selection_online(member)
     }
 
-    fn selection_online(&self, selection: &Selection) -> R<()> {
+    pub(super) fn selection_online(&self, selection: &Selection) -> R<()> {
         if let Some((device, host)) = &selection.host
             && !self
                 .across()
@@ -236,8 +238,14 @@ impl AgentControl {
 
     /// A peer's past questions grant no membership. Only its current shared roster can locate a
     /// group, and the host that owns it checks the caller again before appending.
-    fn invite_group(&self, key: &str, actor: &str, target: &str) -> R<(Selection, bool)> {
-        let matches = |id: &str, name: &str| id == key || name.to_lowercase() == key.to_lowercase();
+    pub(super) fn member_group(
+        &self,
+        key: Option<&str>,
+        actor: &str,
+    ) -> R<(Selection, Vec<String>)> {
+        let matches = |id: &str, name: &str| {
+            key.is_none_or(|key| id == key || name.to_lowercase() == key.to_lowercase())
+        };
         let mut groups = Vec::new();
         for room in self.rooms().all() {
             if room.members.iter().any(|id| id == actor) && matches(&room.id, &room.name) {
@@ -254,15 +262,25 @@ impl AgentControl {
                 groups.push((group, members_of(room).map(str::to_owned).collect()));
             }
         }
-        if groups.iter().any(|(group, _)| group.id == key) {
+        if let Some(key) = key
+            && groups.iter().any(|(group, _)| group.id == key)
+        {
             groups.retain(|(group, _)| group.id == key);
         }
         let Some((group, members)) = groups.pop() else {
-            return fail(format!("You are in no group \"{key}\"."));
+            return fail(key.map_or_else(
+                || "You are in no group.".to_owned(),
+                |key| format!("You are in no group \"{key}\"."),
+            ));
         };
         if !groups.is_empty() {
             return fail("Several groups match. Use a unique room id or group name.");
         }
+        Ok((group, members))
+    }
+
+    fn invite_group(&self, key: &str, actor: &str, target: &str) -> R<(Selection, bool)> {
+        let (group, members) = self.member_group(Some(key), actor)?;
         let present = members.iter().any(|id| id == target);
         if !present {
             check_size(members.len() + 1)?;

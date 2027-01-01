@@ -40,7 +40,7 @@ impl Team {
 #[tokio::test]
 async fn group_board_limits_reads_to_members_and_rejects_scoped_writes() {
     let root = Scratch::new();
-    let mut team = Team::new(&root, &["Ada", "Rex", "Sol", "Jim"]).await;
+    let team = Team::new(&root, &["Ada", "Rex", "Sol", "Jim"]).await;
     team.update(json!({"bots":["Ada","Rex"]})).await;
     let other = team.second_group(&["Sol"]);
     let ada = team.home("Ada").await;

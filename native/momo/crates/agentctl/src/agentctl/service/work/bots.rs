@@ -2871,6 +2871,8 @@ impl AgentControl {
             .to_owned();
         match action.as_str() {
             "roomTransferPeer" => return self.receive_transfer(request, device).await,
+            "roomBoard" => return self.room_board_from(&request, device).await,
+            "itemBoardRows" => return self.item_board_rows(&request, device),
             "roomCanJoin" => return self.room_can_join(&request, device, device_name),
             "roomInvite" => return self.room_invite_from(&request, device, device_name).await,
             "roomMemberPost" => {
