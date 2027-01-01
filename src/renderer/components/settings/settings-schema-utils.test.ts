@@ -24,15 +24,14 @@ const gated = (condition: string): SettingEntry => ({
 	default: false,
 	condition,
 });
-/** Gates evaluated without setting values; source gates also use each entry's provenance. */
-const HOST_GATES = [
-	"macOS",
-	"hasImageProtocol",
-	"nativeRendering",
+const HOST_GATES = ["macOS", "hasImageProtocol", "nativeRendering"];
+/** These global editors depend on the source of the value, not the value itself. */
+const SOURCE_GATES = [
 	"contextFilesExtraNotProject",
 	"restrictedFoldersNotProject",
 	"perCallModelAllowNotProject",
 	"unpausedProvidersNotProject",
+	"textToolCallsNotProject",
 	"lspProjectConfigNotProject",
 	"lspLocalBinariesNotProject",
 	"lspWorkspaceDiagnosticsNotProject",
@@ -128,13 +127,10 @@ describe.skipIf(!stockAvailable)("settings condition gates against installed sto
 		stock = await stockConditions();
 	}, 60_000);
 
-	it("covers every stock condition as a settings-backed gate or a host gate", () => {
+	it("accounts for every stock condition", () => {
 		expect(stock.names).toContain("advisorEnabled");
-		expect(
-			stock.names.filter(
-				name => !HOST_GATES.includes(name) && !UNLISTED_GATES.includes(name) && !Object.hasOwn(CASES, name),
-			),
-		).toEqual([]);
+		const known = new Set([...HOST_GATES, ...SOURCE_GATES, ...UNLISTED_GATES, ...Object.keys(CASES)]);
+		expect(stock.names.filter(name => !known.has(name))).toEqual([]);
 	});
 
 	it.each(Object.keys(CASES))("evaluates %s like stock", name => {
@@ -166,20 +162,13 @@ describe("stock settings in Momo", () => {
 });
 
 describe("project-supplied global editors", () => {
-	it.each([
-		"contextFilesExtraNotProject",
-		"restrictedFoldersNotProject",
-		"perCallModelAllowNotProject",
-		"unpausedProvidersNotProject",
-		"lspProjectConfigNotProject",
-		"lspLocalBinariesNotProject",
-		"lspWorkspaceDiagnosticsNotProject",
-	])("does not promote a project list through %s", condition => {
+	it.each(SOURCE_GATES)("does not promote a project value through %s", condition => {
 		const entry: SettingEntry = {
 			...gated(condition),
 			provenance: { layers: ["project"] },
 		};
 		expect(isSettingVisible(entry, {})).toBe(false);
+		expect(isSettingVisible(gated(condition), {})).toBe(true);
 		expect(isSettingVisible({ ...entry, provenance: { layers: ["global"] } }, {})).toBe(true);
 		expect(isSettingVisible({ ...entry, provenance: { layers: [] } }, {})).toBe(true);
 	});
