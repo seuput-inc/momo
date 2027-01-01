@@ -1,4 +1,10 @@
-import { lastTidy, rowLineChanges, superseded, undoMemoryLine } from "../../src/renderer/components/bots/memory-lines";
+import {
+	lastTidy,
+	rowLineChanges,
+	superseded,
+	undoMemoryLine,
+	undoMemoryRow,
+} from "../../src/renderer/components/bots/memory-lines";
 import type { BotMemoryRow } from "../../src/shared/bots";
 import type { Compare } from "./verify";
 
@@ -66,4 +72,11 @@ export function verifyMemlines(compare: Compare) {
 		),
 	);
 	compare("memory_line", single, ({ current, change, row, later }) => undoMemoryLine(current, change, row, later));
+	const batches = rows.flatMap((row, i) =>
+		texts.map((current, j) => ({ current, row, later: laterRows[(i + j) % laterRows.length] })),
+	);
+	const chained = { ...follow(["new"], ["a", "b", "a"]), anchors: ["x", "a", "y"] };
+	for (const later of laterRows)
+		for (const current of ["x\ny\nnew\n", "new\nx\nnew", "x\ny\n"]) batches.push({ current, row: chained, later });
+	compare("memory_row", batches, ({ current, row, later }) => undoMemoryRow(current, row, later));
 }

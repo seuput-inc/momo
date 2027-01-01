@@ -1501,3 +1501,17 @@ edits with [memory-lines.ts](../src/renderer/components/bots/memory-lines.ts).
 | memory_changes | rowLineChanges | 320 | 34.51 | drop last anchor |
 | memory_superseded | superseded | 152 | 37.07 | check later additions |
 | memory_line | undoMemoryLine | 2,888 | 32.13 | insert before anchor |
+| memory_row | undoMemoryRow | 2,617 | 32.00 | reverse undo phases |
+
+The lookup compares row indices for all five author kinds through four rows.
+Change comparisons use null for absent anchors on additions. Undo examples
+cover missing and repeated anchors, chained restorations, subsequent edits,
+blank lines and trailing newlines. All examples operate on synthetic strings
+and rows. They never read or write bot memory or exercise persistence.
+
+Two heavy jobs were waiting at startup with 9.7 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 6,758 | 262 | 276,563 |
