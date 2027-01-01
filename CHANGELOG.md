@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.18.75] - 2027-01-01
+
+이제 홈 대화가 없는 봇도 그룹과 함께 다른 기기로 옮길 수 있습니다.
+
+- **그룹 이전** — 봇의 월별 메모리 일지를 함께 옮깁니다. 이전 대상 목록에는 오프라인 멤버를 표시하고 탈퇴한 멤버는 제외합니다. 봇을 삭제하면 진행 중인 그룹 응답을 중단하고 멤버 목록에서 제거합니다.
+- **미리보기** — 프로필에 사이트별 비밀번호를 저장할 수 있습니다. 매번 사용자가 승인한 뒤에만 Momo가 별도의 비공개 창에 비밀번호를 입력합니다. 로그인 버튼은 직접 눌러 주세요.
+- **작업 보드** — 병합대기, 미공개, 병합 확인 불가를 구분하고 자동 검사 결과를 기다리는 작업은 진행 중으로 표시합니다. 작업자가 사라지면 홈에 한 번만 알립니다.
+- **작업자와 대화** — 이 기기를 직접 지정해도 같은 메모리 기준으로 작업을 시작하고 실행 중인 작업자 수를 모두 표시합니다. 추가 지시를 보내거나 계정을 바꿔도 작업 요청의 수신 기록을 유지합니다. 대화 기록을 확인할 수 없으면 작업자 탭을 자동으로 닫지 않습니다.
+- **답변 처리** — 대화 ID가 바뀌어도 전달된 답변을 추적하고, 더 이상 유효하지 않은 답변으로 작업자를 다시 깨우지 않습니다.
+- **Windows 디스크 정리** — 병합을 마친 작업자의 Rust 빌드 폴더가 더 이상 쓰이지 않는지 확인한 뒤 자동으로 정리합니다.
+- **빌드** — 미리보기 관련 파일이 빌드 목록에서 빠져 앱 빌드가 중단되던 문제를 수정했습니다.
+
+<!-- en -->
+
+You can now move bots without a Home chat to another device along with their group.
+
+- **Group transfers** — Monthly memory journals move with each bot. The transfer list includes offline members and excludes former members. Deleting a bot stops its current group reply and removes it from the member list.
+- **Preview** — You can save site passwords in a profile. Each time you approve a request, Momo fills in the password in a separate private window. Click the sign-in button yourself.
+- **Work board** — The board distinguishes work awaiting a merge from unpublished work and cases where it cannot verify a merge. Work waiting for automated checks stays in progress. Home gets one notification when a worker goes missing.
+- **Workers and chats** — Choosing this device explicitly applies the same memory limits as opening a worker locally by default. The worker count includes all running workers. Momo keeps a record of received assignments across follow-up instructions and account switches. Worker tabs stay open if Momo cannot verify the chat history.
+- **Replies** — Momo tracks delivered replies even when a chat ID changes. Obsolete replies no longer wake a worker.
+- **Windows disk cleanup** — After a worker’s changes are merged, Momo automatically cleans up its Rust build folder once it verifies the folder is no longer in use.
+- **Builds** — Fixed a build failure caused by a missing entry for a Preview file.
+
 ## [0.18.74] - 2027-01-01
 
 대화를 시작하거나 MCP 도구를 검색할 때 서버에 도구 목록을 요청하는 횟수를 줄였습니다.
