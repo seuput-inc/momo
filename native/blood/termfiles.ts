@@ -1,4 +1,4 @@
-import { normalizeHex, parseGhosttyConfig } from "../../src/renderer/lib/terminal-import";
+import { normalizeHex, parseGhosttyConfig, parseKittyConfig } from "../../src/renderer/lib/terminal-import";
 import type { Compare } from "./verify";
 export function verifyTermfiles(compare: Compare) {
 	const digits = "0123456789aBcDeF";
@@ -31,4 +31,13 @@ export function verifyTermfiles(compare: Compare) {
 		),
 	);
 	compare("config_ghostty", configs, text => parseGhosttyConfig(text).map(([key, value]) => ({ key, value })));
+	const kitty = [
+		...configs,
+		...values.flatMap(value =>
+			["\\first\n", "#ignored\n", "color1 ", "font_size 1  \r\n", "x　\n"].map(
+				prefix => prefix + "\\ " + value + "\n　\\end",
+			),
+		),
+	];
+	compare("config_kitty", kitty, text => parseKittyConfig(text).map(([key, value]) => ({ key, value })));
 }

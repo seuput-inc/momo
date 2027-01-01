@@ -1471,3 +1471,4 @@ inputs for [terminal import](../src/renderer/lib/terminal-import.ts) and
 | --- | --- | ---: | ---: | --- |
 | config_hex | normalizeHex | 4,161 | 27.12 | invert hash detection |
 | config_ghostty | parseGhosttyConfig | 440 | 33.84 | disable single quotes |
+| config_kitty | parseKittyConfig | 490 | 27.38 | exclude underscore from keys |
