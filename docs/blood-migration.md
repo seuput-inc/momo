@@ -1659,3 +1659,17 @@ Both heavy slots were in use with 18 jobs waiting and 16 GiB free.
 | fold_session | isRememberedSession | 346 | 36.77 | exclude exactly 200 units |
 | fold_families | parseSidebarFamilies | 784 | 44.56 | drop one extra path on overflow |
 | fold_flag | withFlag | 420 | 41.13 | skip unrelated keys |
+| fold_menu | parseSidebarFolds (navHidden) | 413 | 42.21 | reverse bots-only exception |
+
+Fixtures cover 200 UTF-16 units, ephemeral tab keys, duplicate paths,
+50-entry eviction and canonical array indices. Family inputs are string
+arrays. TypeScript supplies object entries in enumeration order and maps
+non-boolean menu values to null. Only the navigation field is compared
+for fold parsing. No preferences or local storage are accessed.
+
+Both heavy slots were in use with 18 jobs waiting and 16 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 2,107 | 292 | 365,049 |

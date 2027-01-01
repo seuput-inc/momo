@@ -3,6 +3,7 @@ import {
 	FOLD_LIMIT,
 	isRememberedSession,
 	parseSidebarFamilies,
+	parseSidebarFolds,
 	withFlag,
 } from "../../src/renderer/lib/sidebar-memory";
 import { RAIL_PINS, readSidebarPrefs, sidebarPatch } from "../../src/shared/sidebar-prefs";
@@ -144,5 +145,16 @@ export function verifySidebar(compare: Compare) {
 			const { record, key, value } = updates[i];
 			return flags(withFlag(record, key, value));
 		},
+	);
+	const menus: Record<string, unknown>[] = [...records];
+	for (const key of [...flagKeys, "phone", "schedules", "한".repeat(200), "🚀".repeat(101)])
+		for (const bots of [undefined, true, false])
+			for (const value of [true, false, 0, "true", null, {}, []]) menus.push({ bots, [key]: value });
+	compare(
+		"fold_menu",
+		menus.map(menu =>
+			Object.entries(menu).map(([key, value]) => ({ key, value: typeof value === "boolean" ? value : null })),
+		),
+		(_, i) => flags(parseSidebarFolds({ navHidden: menus[i] }).navHidden),
 	);
 }

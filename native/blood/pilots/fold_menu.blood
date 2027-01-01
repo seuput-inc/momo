@@ -1,0 +1,32 @@
+namespace pilots.fold_menu
+
+@derive(std.Json)
+struct Entry { key: str, value: Option<bool> }
+
+fn menu(entries: Vec<Entry>) -> Vec<pilots.fold_flag.Flag> {
+    let flags = Vec.new<pilots.fold_flag.Flag>()
+    let customized = false
+    for entry in entries {
+        if !pilots.fold_session.valid(entry.key) { continue }
+        let .Some(value) = entry.value else { continue }
+        if entry.key != "bots" { customized = true }
+        flags.push(pilots.fold_flag.Flag { key: entry.key.clone(), value })
+    }
+    if !customized {
+        for key in ["agents", "schedules", "phone"] {
+            flags.push(pilots.fold_flag.Flag { key: key.clone(), value: true })
+        }
+    }
+    pilots.fold_flag.recent(flags)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Vec<Entry>, Vec<pilots.fold_flag.Flag>>(menu)?
+}
+
+test "bots alone keeps defaults" {
+    assert menu([Entry { key: "bots", value: .Some(false) }]).len() == 4
+}
+test "false records a choice" {
+    assert menu([Entry { key: "phone", value: .Some(false) }]).len() == 1
+}
