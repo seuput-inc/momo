@@ -1,5 +1,7 @@
 import {
+	backgroundJobVerdicts,
 	completionFailureCount,
+	deliveredJobCalls,
 	isCompletionMessage,
 	launchCompletionDaemons,
 } from "../../src/renderer/components/chat/completion-events";
@@ -147,5 +149,63 @@ export function verifyNotices(compare: Compare) {
 			names: launchCompletionDaemons(m).map(d => d.name),
 			failures: completionFailureCount(m),
 		};
+	});
+	type Frame =
+		| { kind: "open"; id: string }
+		| { kind: "restart" }
+		| { kind: "delivery"; notice: Notice }
+		| { kind: "wait"; id: string; status: string; resultText?: string; errorText?: string; exitCode?: number };
+	const open: Frame = { kind: "open", id: "a" };
+	const restart: Frame = { kind: "restart" };
+	const events: Frame[] = [
+		open,
+		{ kind: "open", id: "b" },
+		{ kind: "open", id: "" },
+		restart,
+		{ kind: "wait", id: "a", status: "failed", errorText: "error", exitCode: 2 },
+		{ kind: "wait", id: "a", status: "completed", resultText: "", errorText: "ignored", exitCode: 0 },
+		{ kind: "wait", id: "a", status: "running" },
+		{ kind: "delivery", notice: { content: "sent\nfailed", jobs: [task] } },
+		{ kind: "delivery", notice: { content: "sent\nOK", jobs: [{ ...task, status: "completed" }] } },
+		{ kind: "delivery", notice: { content: "sent", jobs: [{ ...task, status: "running" }] } },
+		{
+			kind: "delivery",
+			notice: { content: "── Job b ──\n🍑\n── Job a ──\nOK", jobs: [second, { ...task, status: "completed" }] },
+		},
+	];
+	const transcripts = [
+		[],
+		...events.map(event => [event]),
+		...events.flatMap(a => events.flatMap(b => events.map(c => [open, a, b, c]))),
+		...events.map(event => [open, restart, open, event, restart]),
+	];
+	compare("notice_ledger", transcripts, frames => {
+		const messages = frames.map((frame, timestamp): AgentMessage => {
+			if (frame.kind === "delivery") return message(frame.notice);
+			if (frame.kind === "restart")
+				return {
+					role: "assistant",
+					content: [],
+					timestamp,
+					errorMessage: "Previous OMP process exited unexpectedly",
+				};
+			const wait = frame.kind === "wait";
+			return {
+				role: "toolResult",
+				toolName: wait ? "wait" : "bash",
+				toolCallId: String(timestamp),
+				timestamp,
+				content: [],
+				details: wait ? { jobs: [frame] } : { async: { jobId: frame.id } },
+			};
+		});
+		const verdicts = backgroundJobVerdicts(messages);
+		return messages.map((m, i) => {
+			const v = verdicts.get(String(i));
+			return {
+				verdict: v ? { failed: v.failed, text: v.text, lost: !!v.lost, exitCode: v.exitCode ?? null } : null,
+				calls: Object.fromEntries(Array.from(deliveredJobCalls(messages, m), ([id, call]) => [id, Number(call)])),
+			};
+		});
 	});
 }

@@ -2115,3 +2115,17 @@ the changed and original binaries are compared with TypeScript.
 | notice_results | asyncJobResults | 1,125 | 63.04 | require two IDs for unsectioned text | 39 |
 | notice_evidence | restartEvidence | 2,475 | 207.93 | look up output by agent ID | 801 |
 | notice_failures | isCompletionMessage, launchCompletionDaemons and completionFailureCount | 1,200 | 237.37 | count only task failures in deliveries | 200 |
+| notice_ledger | backgroundJobVerdicts and deliveredJobCalls | 1,354 | 44.97 | clear the lost flag on interrupted calls | 416 |
+
+The 6,721 cases include Unicode line breaks, repeated job IDs, unsectioned
+output, silent task failures and late reports after restart. The ledger
+uses message positions as unique call IDs and one snapshot per wait.
+Fixtures use typed events and string content. They do not exercise live
+processes, message hydration or cache invalidation.
+
+Rust was deferred with 12 checks waiting and 5.3 GiB free at startup.
+
+| Language | New modules | New cases | Total modules | Total cases |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 6,721 | 372 | 487,331 |
