@@ -1,0 +1,23 @@
+namespace pilots.order_local
+
+@derive(std.Json)
+struct Replacement { stored: Vec<str>, local: Vec<str> }
+
+fn replace(q: Replacement) -> Vec<str> {
+    let result = q.local.clone()
+    for key in q.stored {
+        if key.contains("\n") { result.push(key.clone()) }
+    }
+    result
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Replacement, Vec<str>>(replace)?
+}
+
+test "preserve paired duplicates" {
+    assert replace(Replacement { stored: ["h\na", "h\na"], local: ["a"] }) == ["a", "h\na", "h\na"]
+}
+test "carriage return is local" {
+    assert replace(Replacement { stored: ["h\ra"], local: [] }).is_empty()
+}

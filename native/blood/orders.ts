@@ -1,4 +1,4 @@
-import { moveInOrder, reorderProjects } from "../../src/renderer/lib/project-order";
+import { moveInOrder, reorderProjects, withLocalProjectOrder } from "../../src/renderer/lib/project-order";
 import type { Compare } from "./verify";
 export function verifyOrders(compare: Compare) {
 	const ids = ["", "a", "한", "🚀"];
@@ -24,4 +24,7 @@ export function verifyOrders(compare: Compare) {
 		targets.flatMap(id => [-100, -5, -3, -2, -1, 0, 1, 2, 3, 5, 100].map(delta => ({ keys, id, delta }))),
 	);
 	compare("order_move", moves, ({ keys, id, delta }) => moveInOrder(keys, id, delta));
+	const projects = [...lists, ...lists.slice(1).map(keys => keys.map((key, i) => (i % 2 ? key : "host\n" + key)))];
+	const replacements = projects.flatMap(stored => lists.map(local => ({ stored, local })));
+	compare("order_local", replacements, ({ stored, local }) => withLocalProjectOrder(stored, local));
 }

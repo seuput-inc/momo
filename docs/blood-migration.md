@@ -1712,3 +1712,4 @@ One of two heavy slots was in use with 17 jobs waiting and 16 GiB free.
 | --- | --- | ---: | ---: | --- |
 | order_drag | reorderProjects | 942 | 46.57 | clear unchanged lists |
 | order_move | moveInOrder | 3,080 | 39.50 | reject first destination |
+| order_local | withLocalProjectOrder | 15,400 | 40.56 | retain only local entries |
