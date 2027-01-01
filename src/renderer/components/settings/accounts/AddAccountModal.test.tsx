@@ -367,11 +367,11 @@ describe("AddAccountModal › OMP", () => {
 			expect(commands).toEqual(
 				audit.map(row => ({ type: "login", providerId: device ? row.pairedLogin : row.localLogin })),
 			);
-			expect(host.tabs.spawn).toHaveBeenCalledWith({
+			expect(host.tabs.spawn).toHaveBeenCalledExactlyOnceWith({
 				tabId: pageTabId,
 				kind: "chat",
 				background: true,
-				...(device && { device }),
+				...(device ? { device } : { ompSignInAccountId: ompAccount.id }),
 			});
 		},
 		45_000,
