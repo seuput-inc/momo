@@ -1525,3 +1525,4 @@ Two heavy jobs were waiting at startup with 9.7 GiB free.
 | --- | --- | ---: | ---: | --- |
 | chain_selector | selectorKind | 444 | 45.71 | reject single-letter providers |
 | chain_move | moveEntry | 1,108 | 48.86 | disallow moving to first position |
+| chain_remove | removeEntry | 554 | 44.33 | keep only selected index |

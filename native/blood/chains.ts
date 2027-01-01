@@ -1,4 +1,4 @@
-import { moveEntry, selectorKind } from "../../src/renderer/components/settings/fallback-chains";
+import { moveEntry, removeEntry, selectorKind } from "../../src/renderer/components/settings/fallback-chains";
 import type { Compare } from "./verify";
 
 export function verifyChains(compare: Compare) {
@@ -36,4 +36,5 @@ export function verifyChains(compare: Compare) {
 		positions.flatMap(p => ([-1, 1] as const).map(delta => ({ ...p, delta }))),
 		({ chain, index, delta }) => moveEntry(chain, index, delta),
 	);
+	compare("chain_remove", positions, ({ chain, index }) => removeEntry(chain, index));
 }
