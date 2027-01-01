@@ -1,4 +1,5 @@
 import {
+	changelogReleases,
 	changelogSection,
 	ENGLISH_MARKER,
 	endsWithFinalConsonant,
@@ -62,4 +63,7 @@ export function verifyNews(compare: Compare) {
 	compare("news_section", sections, ({ markdown, version, lang, fallback }) =>
 		changelogSection(markdown, version, lang, fallback),
 	);
+
+	const releases = documents.flatMap(markdown => languages.map(lang => ({ markdown, lang })));
+	compare("news_releases", releases, ({ markdown, lang }) => changelogReleases(markdown, lang));
 }

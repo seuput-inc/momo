@@ -1793,3 +1793,17 @@ Each single-line mutation runs in a disposable copy before the original is teste
 | news_action | whatsNewAction | 182 | 38.34 | invert notes availability | 84 |
 | news_body | pick via changelogSection | 1,500 | 69.43 | invert empty English fallback | 48 |
 | news_section | changelogSection | 4,410 | 42.43 | invert heading match | 2,980 |
+| news_releases | changelogReleases | 441 | 43.83 | disable per-release fallback | 100 |
+
+Non-string preferences reach Blood as null. A single version heading exposes
+the private language picker through changelogSection. Section and release
+fixtures use LF and CRLF, repeated versions, nested headings, drafts and
+missing translations. The pilots do not load the bundled changelog, persist
+preferences, compare skipped versions or render the notice.
+
+Both heavy slots were in use with 17 jobs waiting and 14 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 6,858 | 317 | 437,012 |

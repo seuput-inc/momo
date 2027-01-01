@@ -1,0 +1,32 @@
+namespace pilots.news_releases
+
+@derive(std.Json)
+struct Document { markdown: str, lang: str = "ko" }
+
+fn localized(q: Document) -> str {
+    let out = ""
+    for row in pilots.news_section.releases(q.markdown) {
+        let text = pilots.news_body.pick(pilots.news_body.Body {
+            body: row.body.clone(), lang: q.lang.clone(), fallback: true,
+        })
+        out.push(row.heading)
+        out.push("\n\n")
+        out.push(text)
+        out.push("\n\n")
+    }
+    pilots.js_text.trim(out)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Document, str>(localized)?
+}
+
+test "skip drafts but keep headings in document order" {
+    let notes = "# Log\n## [2]\nNew\n## Unreleased\nDraft\n## [1]"
+    assert localized(Document { markdown: notes }) == "## [2]\n\nNew\n\n## [1]"
+}
+
+test "English fallback is per release" {
+    let notes = "## [2]\n수정\n<!-- en -->\nFixed\n## [1]\n처음"
+    assert localized(Document { markdown: notes, lang: "en" }) == "## [2]\n\nFixed\n\n## [1]\n\n처음"
+}
