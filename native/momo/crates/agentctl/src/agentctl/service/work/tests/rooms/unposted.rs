@@ -39,7 +39,7 @@ async fn an_unposted_final_is_explained_to_the_author_in_delivery_order_once() {
     assert!(team.questions("Ada")[1].contains("Priority"));
     let post = json!({"action":"post","room":team.room,"text":"Public answer."});
     team.tool(&team.thread("Ada"), post).await;
-    team.says("Ada", "private note\nNO_REPLY").await;
+    team.says("Ada", "draft-1371-only\nNO_REPLY").await;
     team.working(&["Ada"], 3).await;
     let prompt = &team.questions("Ada")[2];
     assert!(
@@ -47,11 +47,11 @@ async fn an_unposted_final_is_explained_to_the_author_in_delivery_order_once() {
         "{prompt}"
     );
     assert!(prompt.contains("momo_room post") && prompt.contains("NO_REPLY"));
-    assert!(!prompt.contains("private note"));
+    assert!(!prompt.contains("draft-1371-only"));
     assert!(
         !serde_json::to_string(&team.record())
             .unwrap()
-            .contains("private note")
+            .contains("draft-1371-only")
     );
     let state = team
         .control
@@ -59,7 +59,7 @@ async fn an_unposted_final_is_explained_to_the_author_in_delivery_order_once() {
         .await
         .unwrap();
     let public = state["rooms"][0].to_string();
-    assert!(!public.contains("omission") && !public.contains("private note"));
+    assert!(!public.contains("omission") && !public.contains("draft-1371-only"));
     team.says("Ada", "NO_REPLY").await;
     team.post("Next").await;
     team.working(&["Ada"], 4).await;
@@ -229,7 +229,7 @@ async fn a_paired_room_explains_a_suppressed_final_even_after_a_successful_post(
     .await;
     host.change_chat(&chat, |chat| {
         chat.busy = false;
-        chat.last = json!({"id":1,"stopReason":"stop","reply":"private note\nNO_REPLY"});
+        chat.last = json!({"id":1,"stopReason":"stop","reply":"draft-1371-only\nNO_REPLY"});
     });
     room.until("the final receipt", |t| !t.turn_of(1).open())
         .await;
@@ -239,7 +239,7 @@ async fn a_paired_room_explains_a_suppressed_final_even_after_a_successful_post(
     assert!(
         !serde_json::to_string(&room.record())
             .unwrap()
-            .contains("private note")
+            .contains("draft-1371-only")
     );
     room.post("Next").await;
     let (_, prompt) = three.asked("Rex").await;
@@ -247,5 +247,5 @@ async fn a_paired_room_explains_a_suppressed_final_even_after_a_successful_post(
         prompt.contains("previous answer") && prompt.contains("momo_room post"),
         "{prompt}"
     );
-    assert!(!prompt.contains("private note"));
+    assert!(!prompt.contains("draft-1371-only"));
 }
