@@ -1220,3 +1220,12 @@ remain pending.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 27,764 | 207 | 193,127 |
+
+## Milestone 43
+
+[Chord fixtures](../native/blood/chords.ts) compare pure keyboard shortcut
+helpers in [keymap.ts](../src/renderer/lib/keymap.ts).
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| chord_parse | parseChord | 2,957 | 46.06 | exclude F12 |
