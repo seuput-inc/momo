@@ -89,6 +89,21 @@ impl Fixture {
         self.control.0.items().add(item).unwrap();
     }
 
+    fn transcript(&self, name: &str) -> PathBuf {
+        let file = self.profile.path().join(format!("{name}.jsonl"));
+        std::fs::write(&file, r#"{"role":"assistant","content":"Result: ok"}"#).unwrap();
+        file
+    }
+
+    async fn retire(&self, args: &serde_json::Value) -> super::R<serde_json::Value> {
+        desktop_control::LISTED
+            .scope(
+                Box::new(|| json!([])),
+                worker_worktree(&self.ctx, "removeSafeWorktree", args),
+            )
+            .await
+    }
+
     async fn hourly(&self) {
         let state = policy::read_state(&self.file(), clock::now_ms()).unwrap();
         let now = clock::now_ms() + 2 * 86_400_000;
@@ -208,8 +223,8 @@ async fn a_locked_folder_never_runs_the_archive_hook() {
     )
     .unwrap();
     let worktree = json!({"baseCwd":fixture.base,"branch":"momo/agent/locked","path":tree});
-    let args = json!({"session":"worker","worktree":worktree});
-    let remove = || worker_worktree(&fixture.ctx, "removeSafeWorktree", &args);
+    let args = json!({"session":fixture.transcript("worker"),"worktree":worktree});
+    let remove = || fixture.retire(&args);
     sh(&fixture.base, &["worktree", "lock", path]);
     assert!(remove().await.unwrap().is_null());
     assert!(there(&tree) && !fixture.base.join("archived").exists());
@@ -240,8 +255,8 @@ async fn every_deleted_folder_is_written_down() {
             "landed" => fixture.pressure().await,
             _ => {
                 let worktree = json!({"baseCwd":fixture.base,"branch":branch,"path":tree});
-                let args = json!({"session":"worker","worktree":worktree,"trigger":trigger});
-                let removed = worker_worktree(&fixture.ctx, "removeSafeWorktree", &args).await;
+                let args = json!({"session":fixture.transcript("worker"),"worktree":worktree,"trigger":trigger});
+                let removed = fixture.retire(&args).await;
                 assert_eq!(removed.unwrap()["removal"], "removed");
             }
         }
@@ -263,8 +278,8 @@ async fn every_deleted_folder_is_written_down() {
     let tree = fixture.landed("unrecorded");
     std::fs::write(fixture.file(), "{").unwrap();
     let worktree = json!({"baseCwd":fixture.base,"branch":"momo/agent/unrecorded","path":tree});
-    let args = json!({"session":"worker","worktree":worktree});
-    let removed = worker_worktree(&fixture.ctx, "removeSafeWorktree", &args).await;
+    let args = json!({"session":fixture.transcript("worker"),"worktree":worktree});
+    let removed = fixture.retire(&args).await;
     assert_eq!(removed.unwrap()["removal"], "removed");
     assert!(!there(&tree));
 }
@@ -293,8 +308,8 @@ async fn work_only_the_last_check_finds_never_reaches_the_archive_hook() {
         std::fs::write(tree.join(file), "only here").unwrap();
         let worktree =
             json!({"baseCwd":fixture.base,"branch":format!("momo/agent/{name}"),"path":tree});
-        let args = json!({"session":"worker","worktree":worktree});
-        let kept = worker_worktree(&fixture.ctx, "removeSafeWorktree", &args).await;
+        let args = json!({"session":fixture.transcript("worker"),"worktree":worktree});
+        let kept = fixture.retire(&args).await;
         assert!(kept.unwrap().is_null(), "{name}");
         let text = std::fs::read_to_string(tree.join(file)).unwrap();
         assert_eq!(text, "only here", "{name}");
@@ -310,7 +325,7 @@ async fn a_closing_worker_leaves_a_folder_a_planned_item_links() {
     let fixture = Fixture::new();
     for (name, kind) in [("by-session", "session"), ("by-file", "file")] {
         let tree = fixture.landed(name);
-        let session = format!("{name}.jsonl");
+        let session = fixture.transcript(name).to_string_lossy().into_owned();
         let target = match kind {
             "session" => session.clone(),
             _ => tree.join("README.md").to_string_lossy().into_owned(),
@@ -319,12 +334,7 @@ async fn a_closing_worker_leaves_a_folder_a_planned_item_links() {
         let worktree =
             json!({"baseCwd":fixture.base,"branch":format!("momo/agent/{name}"),"path":tree});
         let args = json!({"session":session,"worktree":worktree});
-        let remove = || {
-            desktop_control::LISTED.scope(
-                Box::new(|| json!([])),
-                worker_worktree(&fixture.ctx, "removeSafeWorktree", &args),
-            )
-        };
+        let remove = || fixture.retire(&args);
         assert!(remove().await.unwrap().is_null() && there(&tree), "{name}");
         let close = |item: &mut ItemRecord| item.status = "done".into();
         fixture.control.0.items().change(name, close).unwrap();
@@ -369,9 +379,8 @@ async fn an_unproven_remote_copy_lets_no_folder_go_on_any_path() {
                 "pressure" => fixture.pressure().await,
                 _ => {
                     let worktree = json!({"baseCwd":base,"branch":branch,"path":tree});
-                    let args = json!({"session":"worker","worktree":worktree});
-                    let close = worker_worktree(&fixture.ctx, "removeSafeWorktree", &args);
-                    close.await.unwrap();
+                    let args = json!({"session":fixture.transcript("worker"),"worktree":worktree});
+                    fixture.retire(&args).await.unwrap();
                 }
             };
             clean().await;
@@ -420,9 +429,8 @@ async fn a_worker_only_a_local_master_holds_stays_on_every_path() {
             "pressure" => fixture.pressure().await,
             _ => {
                 let worktree = json!({"baseCwd":base,"branch":branch,"path":tree});
-                let args = json!({"session":"worker","worktree":worktree});
-                let close = worker_worktree(&fixture.ctx, "removeSafeWorktree", &args);
-                close.await.unwrap();
+                let args = json!({"session":fixture.transcript("worker"),"worktree":worktree});
+                fixture.retire(&args).await.unwrap();
             }
         };
         clean().await;

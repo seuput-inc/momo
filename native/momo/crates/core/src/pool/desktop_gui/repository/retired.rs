@@ -865,7 +865,8 @@ mod tests {
 
     /// One landed worker's worktree nobody uses as the pass begins. `before` runs before the pass claims it, `meanwhile`
     /// once it has.
-    async fn swept_after(
+    async fn swept_on(
+        ctx: &Ctx,
         before: impl AsyncFnOnce(&Path),
         rows: impl Fn(&Path) -> serde_json::Value + 'static,
         meanwhile: impl AsyncFnOnce(&Ctx, &Path),
@@ -882,16 +883,15 @@ mod tests {
             &base,
             &["worktree", "add", "-qb", "momo/agent/worker", &path],
         );
-        let (_profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
         let (git, saved, dir) = (git(), BTreeSet::new(), home.join("disk-care"));
         let mut pass = Pass {
-            ctx: &ctx,
+            ctx,
             cutoff: momo_base::clock::now_ms() + 60_000,
             trigger: "hourly",
             git: &git,
             repo: base.to_str().unwrap(),
             home: &home,
-            users: &mut board(&ctx).await,
+            users: &mut board(ctx).await,
             scope: &Scope::detached(),
             saved: &saved,
             dir: &dir,
@@ -904,7 +904,7 @@ mod tests {
         let (run, ()) = tokio::join!(paused_at(&path, run), async {
             at.await.expect("the pass never judged the worktree");
             go.send(()).unwrap();
-            meanwhile(&ctx, &tree).await;
+            meanwhile(ctx, &tree).await;
         });
         let count = run.unwrap().count;
         pass.users.control.host.port().close();
@@ -914,6 +914,15 @@ mod tests {
             !sh(&base, &["branch", "--list", "momo/agent/worker"]).is_empty()
         );
         !tree.exists()
+    }
+
+    async fn swept_after(
+        before: impl AsyncFnOnce(&Path),
+        rows: impl Fn(&Path) -> serde_json::Value + 'static,
+        meanwhile: impl AsyncFnOnce(&Ctx, &Path),
+    ) -> bool {
+        let (_profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
+        swept_on(&ctx, before, rows, meanwhile).await
     }
 
     async fn swept(
@@ -950,39 +959,39 @@ mod tests {
 
     #[tokio::test]
     async fn owner_input_or_unreadable_history_protects_the_checkout() {
-        let dir = tempfile::tempdir().unwrap();
+        let (dir, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
         let session = dir.path().join("worker.jsonl");
         let input = r#"{"role":"user","content":"owner's old request"}"#;
         fs::write(&session, input).unwrap();
         let id = session.clone();
         let old = move |tree: &Path| json!([{"path":id,"cwd":tree,"modified":"2020-01-01T00:00:00Z","prompted":true}]);
-        assert!(!swept(old, async |_, _| {}).await);
+        assert!(!swept_on(&ctx, async |_| {}, old, async |_, _| {}).await);
         let unknown =
             |tree: &Path| json!([{"path":"missing","cwd":tree,"modified":"2020-01-01T00:00:00Z"}]);
-        assert!(!swept(unknown, async |_, _| {}).await);
+        assert!(!swept_on(&ctx, async |_| {}, unknown, async |_, _| {}).await);
         assert_eq!(fs::read_to_string(&session).unwrap(), input);
         fs::write(&session, r#"{"role":"assistant","content":"Result: ok"}"#).unwrap();
         let automated = move |tree: &Path| json!([{"path":session,"cwd":tree,"modified":"2020-01-01T00:00:00Z"}]);
-        assert!(swept(automated, async |_, _| {}).await);
+        assert!(swept_on(&ctx, async |_| {}, automated, async |_, _| {}).await);
     }
 
     #[tokio::test]
     async fn an_unknown_review_status_neither_pins_an_idle_tree_nor_waives_history() {
-        let dir = tempfile::tempdir().unwrap();
+        let (dir, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
         let session = dir.path().join("review.jsonl");
         let review = || {
             let id = session.clone();
             move |tree: &Path| json!([{"path":id,"cwd":tree,"modified":"2020-01-01T00:00:00Z","status":"unknown","autoClosedChild":true}])
         };
-        assert!(!swept(review(), async |_, _| {}).await);
+        assert!(!swept_on(&ctx, async |_| {}, review(), async |_, _| {}).await);
         fs::write(
             &session,
             r#"{"role":"user","content":"Please check this."}"#,
         )
         .unwrap();
-        assert!(!swept(review(), async |_, _| {}).await);
+        assert!(!swept_on(&ctx, async |_| {}, review(), async |_, _| {}).await);
         fs::write(&session, r#"{"role":"assistant","content":"APPROVE"}"#).unwrap();
-        assert!(swept(review(), async |_, _| {}).await);
+        assert!(swept_on(&ctx, async |_| {}, review(), async |_, _| {}).await);
     }
 
     #[tokio::test]

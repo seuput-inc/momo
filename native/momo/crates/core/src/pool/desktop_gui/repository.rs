@@ -2606,13 +2606,17 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn a_reclaim_without_a_whole_list_of_open_files_keeps_the_builds() {
-        use open_files::Files::{self, Failed, Partial, Unused};
-        // What the first and the second look get, how many lists that takes, and how often it comes to `judged`.
-        const UNSURE: [(&[Files], usize, usize); 4] = [
+        use open_files::Files::{self, Failed, Partial, Reader, Unused};
+        // Inspect before moving, after moving, and again after the Git and session rechecks.
+        // Even a reader arriving only during those rechecks must get the original build back.
+        const UNSURE: [(&[Files], usize, usize); 7] = [
             (&[Partial], 3, 0),
             (&[Failed], 1, 0),
             (&[Unused, Partial], 4, 2),
             (&[Unused, Failed], 2, 2),
+            (&[Unused, Unused, Reader], 3, 2),
+            (&[Unused, Unused, Partial], 5, 2),
+            (&[Unused, Unused, Failed], 3, 2),
         ];
         if !isolated("a_reclaim_without_a_whole_list_of_open_files_keeps_the_builds") {
             return;
@@ -2636,7 +2640,9 @@ mod tests {
                         break;
                     }
                     came += 1;
-                    assert!(tag.exists(), "case {case}");
+                    // A third inventory is only possible if the move survived the second.
+                    let still_aside = came == 2 && files.len() == 3;
+                    assert_eq!(tag.exists(), !still_aside, "case {case}");
                     go.send(()).unwrap();
                 }
                 came
@@ -2651,7 +2657,7 @@ mod tests {
         // Only the list kept it.
         let listed = open_files::show(tree, &[Unused]);
         assert_eq!(aged_reclaim(ctx, args).await.unwrap()["count"], 1);
-        assert_eq!(listed.reads(), 2);
+        assert_eq!(listed.reads(), 3);
         assert!(!tag.exists());
     }
 

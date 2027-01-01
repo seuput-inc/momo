@@ -151,7 +151,8 @@ pub(in crate::hub::desktop) async fn worktrees(
     sh(&folder, &["commit", "-qm", "work"]);
 
     // A retirement names the session that worked there: on Windows only its exit tells that the folder is free.
-    let session = "/test/far.jsonl";
+    let far = saved_worker(home, "far", &folder);
+    let session = far.as_str();
     // Unlanded work stays, whoever asks.
     let kept = wire
         .request(
@@ -225,6 +226,19 @@ pub(in crate::hub::desktop) async fn worktrees(
         .items()
         .change("local", |item| item.status = "done".into())
         .unwrap();
+    // A tombstone releases the item receipt but cannot prove an unattended transcript.
+    let kept = wire
+        .request(
+            "host.git.retire",
+            json!({"worktree":tree,"session":session,"finishedItemTab":tab}),
+        )
+        .await;
+    assert!(
+        kept["ok"] == true && kept["result"].is_null() && folder.exists(),
+        "{kept}"
+    );
+    crate::sessions::deleted::clear(session);
+    assert!(!control.stored_worker_input(session).await.protected());
     let gone = wire
         .request(
             "host.git.retire",
@@ -234,7 +248,6 @@ pub(in crate::hub::desktop) async fn worktrees(
     assert_eq!(gone["result"]["removal"], "removed", "{gone}");
     assert!(!folder.exists());
     assert!(sh(&repo, &["branch", "--list", "momo/agent/far"]).is_empty());
-    crate::sessions::deleted::clear(session);
 
     // Auto-close retires a completed item's checkout before deleting its session.
     let mut finished = input.clone();
@@ -242,7 +255,8 @@ pub(in crate::hub::desktop) async fn worktrees(
     let made = wire.request("host.git.create", finished).await;
     let tree = made["result"].clone();
     let folder = Path::new(tree["path"].as_str().unwrap());
-    let session = "/test/finished.jsonl";
+    let finished = saved_worker(home, "finished", folder);
+    let session = finished.as_str();
     let tab = confirmed_worker(wire, 'b', &tree, session).await;
     let retire = json!({"worktree":tree,"session":session,"finishedItemTab":tab});
     let mut other = retire.clone();
@@ -320,6 +334,29 @@ pub(in crate::hub::desktop) async fn worktrees(
             assert!(own.join(".git").exists(), "{method} took {folder}");
         }
     }
+}
+
+fn saved_worker(home: &Path, id: &str, folder: &Path) -> String {
+    use crate::agent::{
+        BackendId, ConversationMessage, DirectApiProvider, JournalEntry, JournalHeader,
+        JournalStore,
+    };
+    let backend = BackendId::DirectApi(DirectApiProvider::Anthropic);
+    let journals = JournalStore::new(home.join("profile/agent-journals"));
+    let mut header = JournalHeader::new(id, backend);
+    header.cwd = Some(folder.to_owned());
+    journals.create_new(&header).unwrap();
+    journals
+        .append_entry(
+            id,
+            &JournalEntry::Message {
+                seq: 1,
+                timestamp_ms: 1,
+                message: ConversationMessage::assistant("Result: ok"),
+            },
+        )
+        .unwrap();
+    crate::sessions::journal_ref(backend, id)
 }
 
 async fn confirmed_worker(wire: &Loopback, key: char, tree: &Value, session: &str) -> String {
