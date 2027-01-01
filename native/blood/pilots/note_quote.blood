@@ -1,0 +1,21 @@
+namespace pilots.note_quote
+
+pub fn quote(text: str) -> str {
+    let lines = pilots.js_text.trim(text).replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    let out = Vec.new<str>()
+    for i in 0..lines.len() {
+        if lines.len() > 8 && i >= 4 && i + 4 < lines.len() {
+            if i == 4 { out.push("> ...") }
+            continue
+        }
+        out.push("> ${lines[i]}")
+    }
+    std.text.join(out, "\n")
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, str>(quote)?
+}
+
+test "blank passage" { assert quote("  ") == "> " }
+test "preserve interior empty line" { assert quote("a\r\n\rb") == "> a\n> \n> b" }

@@ -1443,3 +1443,4 @@ against [review-notes.ts](../src/renderer/lib/review-notes.ts).
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | note_escape | escapeNoteBody | 1,728 | 35.37 | change carriage return replacement |
+| note_quote | quoteExcerpt | 648 | 36.36 | keep nine lines intact |
