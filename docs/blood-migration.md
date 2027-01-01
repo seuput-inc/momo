@@ -1036,3 +1036,12 @@ candidate still needs macOS and Windows checks before handoff for dev.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 6,298 | 172 | 133,989 |
+
+## Milestone 36
+
+[Summary fixtures](../native/blood/summaries.ts) exercise
+[session-summary.ts](../src/shared/session-summary.ts) with synthetic rows only.
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| summary_key | unsavedSessionKey and isUnsavedSession | 70 | 25.58 | change prefix |
