@@ -6,6 +6,7 @@ import {
 	luminance,
 	mix,
 	rgbToHex,
+	toLab,
 	withAlpha,
 } from "../../src/renderer/lib/theme-color";
 import type { Compare } from "./verify";
@@ -98,4 +99,5 @@ export function verifyColors(compare: Compare) {
 		[a, "#000", "#fff", palette[i % palette.length], invalid[i % invalid.length]].map(b => ({ a, b })),
 	);
 	compare("color_contrast", pairs, ({ a, b }) => outcome(() => scaled(contrastRatio(a, b))));
+	compare("color_lab", swatches, hex => outcome(() => toLab(hex).map(scaled)));
 }
