@@ -1790,3 +1790,4 @@ Each single-line mutation runs in a disposable copy before the original is teste
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
 | --- | --- | ---: | ---: | --- | ---: |
 | news_final | endsWithFinalConsonant | 325 | 38.00 | replace terminal 6 with 7 | 10 |
+| news_action | whatsNewAction | 182 | 38.34 | invert notes availability | 84 |

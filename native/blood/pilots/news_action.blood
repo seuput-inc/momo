@@ -1,0 +1,23 @@
+namespace pilots.news_action
+
+@derive(std.Json)
+struct Notice { seen: Option<str> = .None, current: str, hasNotes: bool }
+
+fn action(q: Notice) -> str {
+    let .Some(previous) = q.seen else { return "record" }
+    if previous == q.current { return "none" }
+    if q.hasNotes { "show" } else { "record" }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Notice, str>(action)?
+}
+
+test "first launch records even with notes" {
+    assert action(Notice { current: "1", hasNotes: true }) == "record"
+}
+
+test "same version takes precedence over absent notes" {
+    assert action(Notice { seen: .Some("1"), current: "1", hasNotes: false }) == "none"
+    assert action(Notice { seen: .Some("2"), current: "1", hasNotes: true }) == "show"
+}
