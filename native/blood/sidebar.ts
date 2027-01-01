@@ -1,4 +1,9 @@
-import { deviceGroupKey, isRememberedSession } from "../../src/renderer/lib/sidebar-memory";
+import {
+	deviceGroupKey,
+	FOLD_LIMIT,
+	isRememberedSession,
+	parseSidebarFamilies,
+} from "../../src/renderer/lib/sidebar-memory";
 import { RAIL_PINS, readSidebarPrefs, sidebarPatch } from "../../src/shared/sidebar-prefs";
 import type { Compare } from "./verify";
 
@@ -87,4 +92,19 @@ export function verifySidebar(compare: Compare) {
 		]),
 	];
 	compare("fold_session", sessionKeys, isRememberedSession);
+	const sizes = [0, 1, 2, FOLD_LIMIT - 1, FOLD_LIMIT, FOLD_LIMIT + 1, FOLD_LIMIT * 2];
+	const paths = sizes.flatMap(n => {
+		const rows = Array.from({ length: n }, (_, i) => "s" + i);
+		return [
+			rows,
+			[...rows, "s0", "tab:x", "", "s1"],
+			["s1", ...rows, "🚀".repeat(101), "s0", "한"],
+			[...rows, ...rows.toReversed()],
+		];
+	});
+	compare(
+		"fold_families",
+		paths.flatMap(expanded => paths.map(hidden => ({ expanded, hidden }))),
+		parseSidebarFamilies,
+	);
 }
