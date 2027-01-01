@@ -49,6 +49,62 @@ use crate::server::{Call, Events, Fault, Registry, Reply};
 use link::{Ask, Link, Push};
 use listen::Listening;
 
+/// The complete UTF-8 socket path must leave one byte for NUL in macOS sun_path.
+/// Keep scratch leases and TMPDIR untouched. Use a private fallback inside the sticky system temp.
+pub(crate) fn socket_temp_path(relative: &str) -> std::io::Result<String> {
+    use std::{io, path::Path};
+    let name = Path::new(relative);
+    if !name
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(io::Error::other("Invalid Momo socket name"));
+    }
+    let path = std::env::temp_dir().join(name);
+    if path.is_absolute()
+        && let Some(text) = path.to_str()
+        && text.len() < 104
+    {
+        return Ok(text.to_owned());
+    }
+    #[cfg(unix)]
+    {
+        use std::{
+            fs,
+            os::unix::fs::{DirBuilderExt, MetadataExt},
+        };
+        #[cfg(target_os = "macos")]
+        let (temp, uid) = (Path::new("/private/tmp"), crate::sys::own_uid());
+        #[cfg(not(target_os = "macos"))]
+        let (temp, uid) = (Path::new("/tmp"), fs::metadata("/proc/self")?.uid());
+        let shared = fs::symlink_metadata(temp)?;
+        if !shared.is_dir() || shared.uid() != 0 || shared.mode() & 0o1000 == 0 {
+            return Err(io::Error::other(
+                "Unsafe system temporary directory for Momo sockets",
+            ));
+        }
+        let dir = temp.join(format!("momo-sockets-{uid}"));
+        if let Err(error) = fs::DirBuilder::new().mode(0o700).create(&dir)
+            && error.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(error);
+        }
+        let meta = fs::symlink_metadata(&dir)?;
+        if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+            return Err(io::Error::other(
+                "Unsafe private directory for Momo sockets",
+            ));
+        }
+        let short = dir.join(name).to_string_lossy().into_owned();
+        if short.len() < 104 {
+            return Ok(short);
+        }
+    }
+    Err(io::Error::other(
+        "Momo socket path exceeds the 103-byte limit",
+    ))
+}
+
 /// A session as the waits see it. `blocked`: it waits on the person; `working`: a turn runs; `idle`: neither;
 /// `starting`: its omp is on its way; `stopped`: its omp exited or failed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]

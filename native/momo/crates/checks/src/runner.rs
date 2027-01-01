@@ -35,7 +35,7 @@ pub struct Reporters {
 /// Writes the reporters into the store, once per version of them.
 pub fn install_reporters(store: &Path) -> io::Result<Reporters> {
     let dir = store.join("reporters").join(&reporters_digest()[..12]);
-    fs::create_dir_all(&dir)?;
+    crate::development::ensure_directory(&dir)?;
     let put = |name: &str, text: &str| -> io::Result<PathBuf> {
         let path = dir.join(name);
         if fs::read_to_string(&path).ok().as_deref() != Some(text) {

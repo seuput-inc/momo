@@ -5053,7 +5053,17 @@ impl Lane {
         {
             self.revoke_bot();
         }
-        let bridge_address = self.bridge_enabled.then(new_address);
+        let bridge_address = match self.bridge_enabled.then(new_address).transpose() {
+            Ok(address) => address,
+            Err(error) => {
+                self.release_slot = None;
+                self.set_status(
+                    "error",
+                    Detail::message(format!("Momo bridge socket: {error}")),
+                );
+                return;
+            }
+        };
         let model = self
             .no_model_boot
             .clone()

@@ -226,7 +226,7 @@ it("refuses a link in the built-in skills, which would embed a file from elsewhe
 it.each(["default", "external"])("checks the %s Cargo output for sources outside the fingerprint", location => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "native-dep-info-"));
 	const workspace = path.join(root, "native/momo");
-	const external = location === "external" ? path.join(root, "external target") : undefined;
+	const external = location === "external" ? path.join(root, "external target", "cargo") : undefined;
 	vi.stubEnv("CARGO_TARGET_DIR", external);
 	const target = path.join(external ?? path.join(workspace, "target"), "release");
 	try {
@@ -245,6 +245,14 @@ it.each(["default", "external"])("checks the %s Cargo output for sources outside
 		// The core's browsing relay imports this module from the separate shell workspace.
 		fs.writeFileSync(path.join(target, "momo-core.d"), `${deps.trimEnd()} crates/shell/src/preview_id.rs\n`);
 		expect(() => checkCompilerInputs(root)).not.toThrow();
+		if (external) {
+			const link = path.join(root, "redirect");
+			fs.symlinkSync(path.dirname(external), link, "junction");
+			vi.stubEnv("CARGO_TARGET_DIR", path.join(link, path.basename(external)));
+			expect(() => checkCompilerInputs(root)).toThrow(/CARGO_TARGET_DIR.*symbolic link/);
+			fs.unlinkSync(link);
+			vi.stubEnv("CARGO_TARGET_DIR", external);
+		}
 		for (const bin of ["momo", "momo-core"]) {
 			const file = path.join(target, `${bin}.d`);
 			fs.writeFileSync(file, "target/release/bin: crates/cli/tests/admission.rs\n");

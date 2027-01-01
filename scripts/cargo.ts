@@ -8,6 +8,44 @@ import { workerBudget } from "./worker-budget";
 
 const win = process.platform === "win32";
 
+/** Resolve the build and staging path together, before Cargo can create a missing external mount on the system disk. */
+export function cargoTargetDir(
+	workspace: string,
+	volumes = process.platform === "darwin" ? "/Volumes" : undefined,
+): string {
+	const configured = process.env.CARGO_TARGET_DIR || "target";
+	const target = path.resolve(workspace, configured);
+	let parent = path.parse(target).root;
+	const components = target.slice(parent.length).split(path.sep);
+	if (target === parent || target.toLowerCase() === volumes?.toLowerCase())
+		throw new Error(`CARGO_TARGET_DIR must name a build directory under a volume: ${target}`);
+	if (path.isAbsolute(configured) && configured.split(win ? /[\\/]/ : "/").includes(".."))
+		throw new Error(`CARGO_TARGET_DIR absolute path must not contain '..': ${configured}`);
+	if (volumes && target.toLowerCase().startsWith(`${volumes.toLowerCase()}${path.sep}`)) {
+		const mount = target.slice(0, volumes.length + 1) + target.slice(volumes.length + 1).split(path.sep)[0];
+		const disk = fs.lstatSync(mount, { throwIfNoEntry: false });
+		if (!disk?.isDirectory() || disk.dev === fs.statSync(volumes).dev)
+			throw new Error(`CARGO_TARGET_DIR volume is not mounted at ${mount}`);
+	}
+	// Reject links (including Windows junctions) before reading dependencies or writing release binaries.
+	for (const part of [...components, "release"]) {
+		parent = path.join(parent, part);
+		const info = fs.lstatSync(parent, { throwIfNoEntry: false });
+		if (!info) break;
+		if (info.isSymbolicLink()) {
+			if (
+				process.platform === "darwin" &&
+				["/tmp", "/var"].includes(parent) &&
+				fs.realpathSync(parent) === `/private${parent}`
+			)
+				continue;
+			throw new Error(`CARGO_TARGET_DIR contains a symbolic link at ${parent}`);
+		}
+		if (!info.isDirectory()) throw new Error(`CARGO_TARGET_DIR expected a directory at ${parent}`);
+	}
+	return target;
+}
+
 function findExe(name: string, extra: string[] = []): string | null {
 	const exe = win ? `${name}.exe` : name;
 	const candidates = [

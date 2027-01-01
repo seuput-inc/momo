@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import compatibility from "../src/shared/app-compatibility.json";
-import { cargoEnv, cargoPath, rustcPath } from "./cargo";
+import { cargoEnv, cargoPath, cargoTargetDir, rustcPath } from "./cargo";
 import { releaseLinkEnv, releaseStripEnv, stripMachO } from "./mac-strip";
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -169,9 +169,10 @@ export function checkTauri(target = stagedDir(), testAutomation = false): TauriB
 
 export async function buildTauri(testAutomation = false): Promise<string> {
 	if (!["darwin", "win32"].includes(process.platform)) throw new Error("Momo ships on macOS and Windows only");
+	// This entry point has always resolved explicit relative targets from the invoking shell.
+	const targetDir = cargoTargetDir(process.env.CARGO_TARGET_DIR ? process.cwd() : TAURI_DIR);
 	const cargo = cargoPath(TAURI_DIR);
 	if (!cargo) throw new Error("Rust is required to build the Tauri host");
-	const targetDir = path.resolve(process.env.CARGO_TARGET_DIR ?? path.join(TAURI_DIR, "target"));
 	const bins = ["momo-tauri-shell", ...(process.platform === "darwin" ? ["momo-launcher"] : [])];
 	const sourcesBefore = sourceFiles();
 	const sourceBefore = sourceSha256(sourcesBefore);

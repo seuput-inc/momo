@@ -66,7 +66,7 @@ impl Book {
     pub fn save(&self, store: &Path, key: &str) -> std::io::Result<()> {
         let p = path(store, key);
         if let Some(dir) = p.parent() {
-            fs::create_dir_all(dir)?;
+            crate::development::ensure_directory(dir)?;
         }
         let tmp = p.with_extension("json.tmp");
         fs::write(&tmp, serde_json::to_vec_pretty(self).unwrap_or_default())?;

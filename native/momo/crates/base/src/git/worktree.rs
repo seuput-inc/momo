@@ -400,7 +400,7 @@ fn directory(path: &Path) -> bool {
 
 /// The actual workspaces folder, never a link to another root.
 pub fn workspace_root(home: &Path) -> Option<PathBuf> {
-    real_workspace_root(crate::paths::workspaces_root(home))
+    real_workspace_root(crate::paths::checked_workspaces_root(home).ok()?)
 }
 
 pub(super) fn real_workspace_root(root: PathBuf) -> Option<PathBuf> {
@@ -552,6 +552,8 @@ fn held(folder: &Path, primary: &str) -> Held {
 /// folder, then the mark), so `<repo>-<hash7>` is used only when another repository holds `<repo>`. None when neither
 /// is, or may become, its folder (both held by others, or links).
 fn repo_workspace(root: &Path, primary: &str, claim: bool) -> std::io::Result<Option<PathBuf>> {
+    // The volume or a parent can change during checkout admission.
+    momo_checks::development::validate_directory(root)?;
     let folders = crate::paths::repo_workspace_names(primary).map(|name| root.join(name));
     let states = folders.each_ref().map(|folder| held(folder, primary));
     if let Some(at) = states.iter().position(|state| *state == Held::Ours) {
@@ -564,7 +566,7 @@ fn repo_workspace(root: &Path, primary: &str, claim: bool) -> std::io::Result<Op
         return Ok(None);
     }
     let folder = &folders[at];
-    std::fs::create_dir_all(root)?;
+    momo_checks::development::ensure_directory(root)?;
     match std::fs::create_dir(folder) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -621,8 +623,15 @@ fn free_folder(scope: Scope, path: PathBuf) -> Result<Option<String>, Fault> {
     if parent_text.contains('\0') {
         return Err(NodeError::nul_in_path("path", &parent_text).fault(Codes::None));
     }
-    std::fs::create_dir_all(parent)
-        .map_err(|error| NodeError::new(&error, "mkdir", Some(&parent_text)).fault(Codes::None))?;
+    // repo_workspace already claimed this directory. Do not recreate a lost
+    // project, its ownership marker or the external mount during a retry.
+    momo_checks::development::validate_directory(parent).map_err(Fault::io)?;
+    if !directory(parent) {
+        return Err(refuse(
+            "worktree_create_failed",
+            "Worktree directory is unavailable",
+        ));
+    }
     live(&scope)?;
     Ok(Some(path))
 }
@@ -1018,7 +1027,11 @@ async fn removable_path(roots: &[String], path: &str) -> Option<String> {
         .into_string()
         .ok()?;
     for root in roots {
-        if let Some(root) = disk::real(root).await
+        let spelling = PathBuf::from(root);
+        if blocking(move || momo_checks::development::validate_directory(&spelling).is_ok())
+            .await
+            .ok()?
+            && let Some(root) = disk::real(root).await
             && root
                 .to_str()
                 .is_some_and(|root| super::orphans::inside(root, &path))

@@ -68,6 +68,17 @@ pub fn checks_dir() -> PathBuf {
     store::store_dir(&env)
 }
 
+/// Validate without creating an absent store, including for read-only disk care.
+pub fn checked_checks_dir() -> Result<PathBuf, String> {
+    let dir = checks_dir();
+    if std::env::var_os(store::DIR_ENV).is_some_and(|path| path.to_str().is_none()) {
+        return Err(format!("{} is not valid UTF-8", store::DIR_ENV));
+    }
+    crate::development::validate_directory(&dir)
+        .map_err(|e| format!("{} ({}): {e}", store::DIR_ENV, dir.display()))?;
+    Ok(dir)
+}
+
 /// Allocated bytes of idle input payloads unlinked by disk care. A missing store stays missing.
 pub fn prune_idle_inputs(dir: &Path, now: u64, cancelled: impl Fn() -> bool) -> u64 {
     Store {
@@ -89,7 +100,7 @@ pub fn prune_idle_runs(dir: &Path, now: u64, cancelled: impl Fn() -> bool) -> (u
 }
 
 pub(crate) fn open_store() -> io::Result<Store> {
-    Store::open(checks_dir())
+    Store::open(checked_checks_dir().map_err(io::Error::other)?)
 }
 
 /// A read-only check receipt. Do not forward the runner's environment, paths or output.
@@ -109,7 +120,9 @@ pub struct Receipts(Vec<Run>);
 
 impl Receipts {
     pub fn read() -> Self {
-        Self(Store { dir: checks_dir() }.all())
+        checked_checks_dir()
+            .map(|dir| Self(Store { dir }.all()))
+            .unwrap_or_default()
     }
 
     fn current(&self, run: &Run, digest: Option<&str>) -> bool {
@@ -170,7 +183,10 @@ impl Receipts {
         let Some(run) = self.0.iter().find(|r| r.id == id) else {
             return false;
         };
-        let store = Store { dir: checks_dir() };
+        let Ok(dir) = checked_checks_dir() else {
+            return false;
+        };
+        let store = Store { dir };
         let Some(detail) = store.input_detail(id) else {
             return false;
         };
@@ -2162,6 +2178,33 @@ mod tests {
         old.changed_during.push("file".into());
         assert!(Receipts(vec![old]).for_session("mine")[0].stale);
         fs::remove_dir_all(store.dir).unwrap();
+    }
+
+    #[test]
+    fn external_development_checks_refuse_path_escape_before_creating_anything() {
+        let dir = cache_store("external");
+        let bad = dir.dir.join("runs/../escaped");
+        let result = Store::open(bad);
+        let escaped = dir.dir.join("escaped").exists();
+        fs::remove_dir_all(dir.dir).unwrap();
+        assert!(result.is_err() && !escaped);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_development_checks_refuse_redirected_roots_and_children() {
+        let dir = cache_store("linked");
+        let redirected = dir.dir.join("redirected");
+        let real = dir.dir.join("real");
+        fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &redirected).unwrap();
+        assert!(Store::open(redirected.join("checks")).is_err());
+        assert!(!real.join("checks").exists());
+        let store = dir.dir.join("store");
+        fs::create_dir(&store).unwrap();
+        std::os::unix::fs::symlink(&real, store.join("runs")).unwrap();
+        assert!(Store::open(store).is_err());
+        fs::remove_dir_all(dir.dir).unwrap();
     }
 
     const CACHE_NOW: u64 = 1_794_536_107_000;

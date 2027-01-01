@@ -81,6 +81,19 @@ pub(super) async fn handle(call: Call) -> Result<Reply, Fault> {
     Reply::json(&measure(call.params()?, &call.scope).await?)
 }
 
+/// A restarted desktop can have a different set of roots even when the last
+/// reading has not yet expired. Revalidate mounts before reusing that reading.
+pub(super) fn current_roots(checks: bool) -> Result<Vec<(&'static str, String)>, Fault> {
+    let worktrees =
+        crate::paths::checked_workspaces_root(&crate::paths::momo_home()).map_err(Fault::io)?;
+    let mut roots = vec![("worktrees", worktrees.to_string_lossy().into_owned())];
+    if checks {
+        let path = momo_checks::check::checked_checks_dir().map_err(Fault::io)?;
+        roots.push(("checks", path.to_string_lossy().into_owned()));
+    }
+    Ok(roots)
+}
+
 pub(super) async fn desktop(
     profile: &Path,
     reading: Option<u64>,
@@ -118,10 +131,18 @@ pub(super) async fn desktop(
         };
         root.map(|root| root.join("momo/scratch"))
     };
+    let worktrees = if isolated {
+        crate::paths::default_workspaces_root(&home)
+    } else {
+        let home = home.clone();
+        blocking(move || crate::paths::checked_workspaces_root(&home))
+            .await?
+            .map_err(Fault::io)?
+    };
     let mut params = Params {
         reading,
         cwd,
-        worktrees: text(crate::paths::workspaces_root(&home)),
+        worktrees: text(worktrees),
         sessions: text(agent.join("sessions")),
         omp: text(home.join(".omp")),
         app_data: text(profile.to_owned()),
@@ -200,7 +221,9 @@ async fn measure(params: Params, scope: &Scope) -> Result<Answer, Fault> {
     if params.checks {
         targets.push(Target {
             id: Part::Checks,
-            path: momo_checks::check::checks_dir()
+            path: blocking(momo_checks::check::checked_checks_dir)
+                .await?
+                .map_err(Fault::io)?
                 .to_string_lossy()
                 .into_owned(),
         });

@@ -113,10 +113,16 @@ pub(super) fn endpoint(
             path.to_string_lossy().into_owned()
         } else {
             let tag = crate::sha256_hex(user_data.as_bytes());
-            let short =
-                std::env::temp_dir().join(format!("momo-{}-{}", uid.unwrap_or(0), &tag[..12]));
-            socket_dir = Some(short.to_string_lossy().into_owned());
-            short.join("control.sock").to_string_lossy().into_owned()
+            let socket = crate::control::socket_temp_path(&format!(
+                "momo-{}-{}/control.sock",
+                uid.unwrap_or(0),
+                &tag[..12]
+            ))
+            .map_err(Fault::io)?;
+            socket_dir = Path::new(&socket)
+                .parent()
+                .map(|dir| dir.to_string_lossy().into_owned());
+            socket
         }
     };
     Ok(Endpoint {

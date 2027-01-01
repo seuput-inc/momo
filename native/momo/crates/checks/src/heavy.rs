@@ -359,6 +359,8 @@ pub struct Volumes {
 
 /// The nearest folder of `path` that exists (an output folder is often made by the command itself).
 fn existing(path: &Path) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    crate::development::mounted(path).ok()?;
     for parent in path.ancestors() {
         match fs::metadata(parent) {
             Ok(meta) if meta.is_dir() => return Some(parent.to_owned()),
@@ -1964,6 +1966,18 @@ mod tests {
         assert_eq!(min_free(55 * GIB), 55 * GIB / 10);
         assert_eq!(min_free(32 * GIB), 5 * GIB);
         assert_eq!(min_free(2000 * GIB), 6 * GIB);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn external_development_never_admits_a_missing_cargo_volume_as_internal() {
+        let target = format!("/Volumes/momo-absent-{}/target", std::process::id());
+        let work = Volumes::of_work(
+            &std::env::temp_dir(),
+            &["cargo".into(), "build".into()],
+            &|k| (k == "CARGO_TARGET_DIR").then(|| target.clone()),
+        );
+        assert!(work.measure(true).is_err());
     }
 
     #[test]
