@@ -287,6 +287,12 @@ mod tests {
 
     #[test]
     fn only_completed_old_test_records_expire_with_either_producer_name() {
+        // A sibling's fork can inherit the inspection descriptors. Only our own
+        // descriptors are exempt when checking for readers of each record.
+        isolated_fixture_test(check_completed_records);
+    }
+
+    fn check_completed_records() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path();
         let pid = exited_owner();
@@ -320,7 +326,9 @@ mod tests {
         assert_eq!(candidates.len(), 8);
         for candidate in candidates {
             assert!(candidate.held_by(&[candidate.path().display().to_string()]));
-            assert!(candidate.retire());
+            let report = candidate.retire_report(&|| true, test_digest);
+            assert_eq!(report.count, 1, "{report:?}");
+            assert_eq!(report.failed, 0, "{report:?}");
         }
         assert_eq!(fs::read_dir(path).unwrap().count(), 0);
     }
