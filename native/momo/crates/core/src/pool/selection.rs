@@ -1173,12 +1173,8 @@ impl<'a> Change<'a> {
             }
             if self.desktop {
                 let candidate = self
-                    .preparing(self.open_candidate(win, cwd, preserve, history.unwrap_or_default()))
+                    .preparing(self.open_candidate(registry, win, cwd, preserve, history.unwrap_or_default()))
                     .await?;
-                self.target.resolve(registry)?;
-                self.current(|entry| entry.page.lane == self.lane)?
-                    .then_some(())
-                    .ok_or_else(missing)?;
                 if !preserve {
                     held = self.left_mail(saved).await?;
                 }
@@ -1403,6 +1399,7 @@ impl<'a> Change<'a> {
     /// install it in the tab. A failed candidate is disposed by its guard.
     async fn open_candidate(
         &self,
+        registry: &AccountRegistry,
         win: i64,
         cwd: Option<String>,
         preserve: bool,
@@ -1450,15 +1447,24 @@ impl<'a> Change<'a> {
             return Err(failed("Replacement runtime failed to open"));
         }
         let lane = sidecar::local_lane(&id).ok_or_else(missing)?;
-        let mut events = super::page::candidate_events(&id);
+        let events = super::page::candidate_events(&id);
         lane.restart(&id, 2, file);
-        let mut candidate = Candidate {
+        let candidate = Candidate {
             id,
             lane,
             status: Value::Null,
             pending: Vec::new(),
             installed: false,
         };
+        self.wait_candidate(registry, candidate, events).await
+    }
+
+    async fn wait_candidate(
+        &self,
+        registry: &AccountRegistry,
+        mut candidate: Candidate,
+        mut events: tokio::sync::mpsc::UnboundedReceiver<LaneEvent>,
+    ) -> R<Candidate> {
         tokio::time::timeout(READY_WAIT, async {
             while let Some(event) = events.recv().await {
                 match event.name.as_str() {
@@ -1489,6 +1495,10 @@ impl<'a> Change<'a> {
         })
         .await
         .map_err(|_| failed("Timed out waiting for replacement runtime to become ready"))??;
+                self.target.resolve(registry)?;
+                self.current(|entry| entry.page.lane == self.lane)?
+                    .then_some(())
+                    .ok_or_else(missing)?;
         Ok(candidate)
     }
 }
@@ -3811,6 +3821,83 @@ pub(super) mod tests {
             })
             .account
             .unwrap()
+    }
+
+    const POLICY_ERROR: &str = "Could not read the isolated OMP account's disabledProviders setting.";
+
+    #[tokio::test(start_paused = true)]
+    async fn startup_source_waits_for_ready_and_preserves_the_policy_failure() {
+        let (_profile, ctx) = super::super::desktop_resume::test_desktop();
+        let lane = "startup-source";
+        let _commands = sidecar::register_test_command_lane_with_state(lane, None);
+        ctx.name_lane("held", Some(lane.into()));
+        let choice = Choice::new(BackendId::Omp, "next".into(), None, None);
+        let change = Change::reserve(&ctx, 6, "held", choice, None).unwrap();
+        for (seconds, status) in [(16, "ready"), (15, "error")] {
+            ctx.with(|p| p.entries[0].status = "starting".into());
+            let finish = async {
+                tokio::time::sleep(Duration::from_secs(seconds)).await;
+                ctx.with(|p| {
+                    let e = &mut p.entries[0];
+                    e.status = status.into();
+                    e.failure = Some(json!({"message":POLICY_ERROR}));
+                    e.sync_local_status(&Value::Null);
+                });
+            };
+            let (result, ()) = tokio::join!(biased; change.settle(), finish);
+            if status == "ready" {
+                result.unwrap();
+            } else {
+                assert_eq!(result.unwrap_err().message, POLICY_ERROR);
+            }
+        }
+        sidecar::unregister_test_lane(lane);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn startup_candidate_waits_for_ready_and_rejects_stale_results() {
+        let (profile, ctx) = super::super::desktop_resume::test_desktop();
+        let registry = crate::accounts::registry_for_dir(profile.path());
+        let account = test_account(&registry);
+        for case in ["ready", "error", "timeout", "removed", "closed"] {
+            let account = if case == "closed" { test_account(&registry) } else { account.clone() };
+            let choice = Choice::new(account.backend, account.id.clone(), None, None);
+            let change = Change::reserve(&ctx, 6, "held", choice, None).unwrap();
+            let id = format!("startup-candidate-{case}");
+            let _commands = sidecar::register_test_command_lane_with_state(&id, None);
+            let candidate = Candidate {
+                lane: sidecar::local_lane(&id).unwrap(), id: id.clone(),
+                status: Value::Null, pending: vec![], installed: false,
+            };
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let finish = async {
+                if case == "closed" {
+                    ctx.with(|p| p.entries.clear());
+                } else if case == "removed" {
+                    assert!(registry.remove(&account.id).ok);
+                }
+                let delay = match case { "error" => 15, "timeout" => 61, _ => 16 };
+                tokio::time::sleep(Duration::from_secs(delay)).await;
+                let payload = if case == "error" {
+                    json!({"status":"error","message":POLICY_ERROR})
+                } else {
+                    json!({"status":"ready"})
+                };
+                let sent = tx.send(LaneEvent {
+                    name: "sidecar.status".into(), data: json!({"payload":payload}), bin: None
+                });
+                if case == "timeout" { assert!(sent.is_err()); }
+            };
+            let (result, ()) = tokio::join!(biased; change.wait_candidate(&registry, candidate, rx), finish);
+            match case {
+                "ready" => assert_eq!(result.unwrap().status["status"], "ready"),
+                "error" => assert_eq!(result.err().unwrap().message, POLICY_ERROR),
+                "closed" => assert_eq!(result.err().unwrap().code, "tab_not_found"),
+                "removed" => assert_eq!(result.err().unwrap().code, "account_disabled"),
+                _ => assert!(result.err().unwrap().message.contains("Timed out")),
+            }
+            sidecar::unregister_test_lane(&id);
+        }
     }
 
     #[tokio::test]

@@ -68,6 +68,7 @@ pub(super) struct Acquire {
 /// The sanitized page request after resolving any local catalog reference.
 #[derive(Default)]
 pub(crate) struct PageTab {
+    pub omp_sign_in: Option<String>,
     /// The id the page already shows the tab under (`Pool::page_tab_id`).
     pub tab: Option<String>,
     pub agent_opened: bool,

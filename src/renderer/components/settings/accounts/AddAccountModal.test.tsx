@@ -99,10 +99,14 @@ const loginProviders = [
 
 /** An id the page made itself, in the shape the core takes as the tab's. */
 const pageTabId = expect.stringMatching(/^[0-9a-f]{16}$/);
-const signInTab = { tabId: "tab-sign-in", cwd: "/", kind: "chat", status: "ready" } as const;
+const signInTab = { accountId: ompAccount.id, tabId: "tab-sign-in", cwd: "/", kind: "chat", status: "ready" } as const;
 const ultra = { id: "google-ai-ultra", name: "Google AI Ultra", available: true };
 
 function fakeHost(installed = loginProviders, available = installed) {
+	useTabsStore.setState({
+		tabs: [{ id: "visible", cwd: "/", status: "ready", kind: "chat" } as SessionTab],
+		activeTabId: "visible",
+	});
 	const accounts = {
 		list: vi.fn(async () => ({ accounts: [ompAccount], revision: 2 })),
 		probeHost: vi.fn(async () => ({ clis: [], ompInstalled: true })),
@@ -112,7 +116,7 @@ function fakeHost(installed = loginProviders, available = installed) {
 	};
 	const tabs = {
 		spawn: vi.fn(async ({ device }: { device?: string }) => {
-			if (device) useTabsStore.getState().applyTabStatus({ ...signInTab, device });
+			useTabsStore.getState().applyTabStatus({ ...signInTab, device });
 			return { tabId: signInTab.tabId };
 		}),
 		setSelection: vi.fn(async (): Promise<{ ok: boolean; error: string | null }> => ({ ok: true, error: null })),
@@ -231,13 +235,13 @@ describe("AddAccountModal › OMP", () => {
 
 		expect(host.accounts.addOmp).toHaveBeenCalledTimes(1);
 		expect(host.accounts.addOmp).toHaveBeenCalledWith({ label: "OMP", mode: "isolated" });
-		expect(host.tabs.spawn).toHaveBeenCalledWith({ tabId: pageTabId, kind: "chat", background: true });
-		expect(host.tabs.setSelection).toHaveBeenCalledWith({
-			tabId: "tab-sign-in",
-			accountId: "acct_omp_new",
-			modelId: "claude-sonnet-5-5",
-			subProvider: "anthropic",
+		expect(host.tabs.spawn).toHaveBeenCalledExactlyOnceWith({
+			tabId: pageTabId,
+			kind: "chat",
+			background: true,
+			ompSignInAccountId: ompAccount.id,
 		});
+		expect(host.tabs.setSelection).not.toHaveBeenCalled();
 		expect(signIn.start).toHaveBeenCalledTimes(1);
 		expect(signIn.start).toHaveBeenCalledWith("openai-codex");
 		expect(useProviderConnection).toHaveBeenCalledWith(expect.any(Function), undefined, {
@@ -279,7 +283,10 @@ describe("AddAccountModal › OMP", () => {
 
 	it("says why and keeps the list when the account's session cannot start", async () => {
 		const host = fakeHost();
-		host.tabs.setSelection.mockResolvedValueOnce({ ok: false, error: "omp is not installed" });
+		host.tabs.spawn.mockImplementationOnce(async () => {
+			useTabsStore.getState().applyTabStatus({ ...signInTab, status: "error", message: "omp is not installed" });
+			return { tabId: signInTab.tabId };
+		});
 		await mount(host);
 		await click('[data-wizard-category="omp"]');
 		await click('[data-provider-connect="anthropic"]');
@@ -482,6 +489,24 @@ describe("AddAccountModal › OMP", () => {
 			await act(async () => pending.resolve());
 		},
 	);
+
+	it.each([ompAccount.id, "other"])("waits for the first local status and only signs into its own account (%s)", async accountId => {
+		const host = fakeHost();
+		host.tabs.spawn.mockResolvedValueOnce({ tabId: signInTab.tabId });
+		await mount(host);
+		await click('[data-wizard-category="omp"]');
+		await click('[data-provider-connect="openai-codex"]');
+		expect(host.commandForTab).not.toHaveBeenCalled();
+		await act(async () => useTabsStore.getState().applyTabStatus({ ...signInTab, accountId }));
+		if (accountId === ompAccount.id) {
+			expect(host.commandForTab.mock.calls.map(([, command]) => command.type)).toEqual(["get_login_providers"]);
+			expect(signIn.start).toHaveBeenCalledWith("openai-codex");
+		} else {
+			expect(host.commandForTab).not.toHaveBeenCalled();
+			expect(host.tabs.close).toHaveBeenCalledWith(signInTab.tabId);
+			expect(signIn.start).not.toHaveBeenCalled();
+		}
+	});
 
 	it("waits for a paired sign-in tab when spawn answers before its first status", async () => {
 		await restoreProviderConnection();
