@@ -1,4 +1,6 @@
 import {
+	type FamilyState,
+	familyCounts,
 	isFoldedSubagent,
 	isShownOpened,
 	openedChildStatus,
@@ -37,4 +39,20 @@ export function verifyFamilies(compare: Compare) {
 	}));
 	const opened = facts.flatMap(fact => [true, false, undefined].map(held => ({ facts: fact, held })));
 	compare("family_shown", opened, ({ facts, held }) => isShownOpened({ status: openedChildStatus(facts), held }));
+	const rosters = [[], ...statuses.flatMap(a => [[a], ...statuses.map(b => [a, b])]), statuses];
+	const states: FamilyState[] = ["running", "waiting", "done", "failed", "unmerged", "idle"];
+	const groups = [[], ...states.map(s => [s]), states, ["running", "running", "waiting"] satisfies FamilyState[]];
+	const agents = (roster: string[]) => roster.map(status => ({ status }));
+	compare(
+		"family_counts",
+		rosters.flatMap(roster =>
+			groups.flatMap(children => [false, true].map(include => ({ roster, children, include }))),
+		),
+		({ roster, children, include }) =>
+			familyCounts(
+				agents(roster),
+				children.map(state => ({ state })),
+				include,
+			),
+	);
 }

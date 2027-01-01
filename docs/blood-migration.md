@@ -1553,3 +1553,4 @@ counts with [sidebar-family.ts](../src/renderer/components/layout/sidebar/sideba
 | family_status | openedChildStatus | 32 | 28.29 | invert waiting flag |
 | family_agent | subagentFamilyState and isFoldedSubagent | 54 | 51.34 | change stale casing |
 | family_shown | isShownOpened after openedChildStatus | 96 | 109.32 | require both conditions |
+| family_counts | familyCounts | 3,816 | 51.52 | count folded instead of visible agents |
