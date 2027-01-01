@@ -1,0 +1,28 @@
+namespace pilots.time_span
+
+pub fn seconds(ms: f64) -> u64 {
+    (ms.max(0.0) / 1000.0).floor().to_u64()
+}
+
+pub fn hours_minutes(minutes: u64) -> str {
+    "time.hoursMinutesShort hours=${minutes / 60} minutes=${minutes % 60}"
+}
+
+fn span(ms: f64) -> str {
+    let total = seconds(ms)
+    if total < 60 { return "time.secondsShort count=$total" }
+    let minutes = total / 60
+    if minutes < 60 { return "time.minutesShort count=$minutes" }
+    let hours = minutes / 60
+    if hours < 24 { return hours_minutes(minutes) }
+    "time.daysHoursShort days=${hours / 24} hours=${hours % 24}"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<f64, str>(span)?
+}
+
+test "negative spans clamp to zero" { assert span(-2000.0) == "time.secondsShort count=0" }
+test "a whole day keeps the zero hour argument" {
+    assert span(86400000.0) == "time.daysHoursShort days=1 hours=0"
+}

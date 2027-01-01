@@ -1137,3 +1137,13 @@ Eight heavy jobs were waiting with 14 GiB free at startup. Rust checks remain pe
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 3,519 | 192 | 157,519 |
+
+## Milestone 40
+
+[Time fixtures](../native/blood/formats.ts) compare translation keys and
+named arguments from [format.ts](../src/renderer/lib/format.ts) before
+localization. The compact and localized span pilots share whole seconds.
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| time_span | formatSpan | 279 | 27.40 | lower day threshold |

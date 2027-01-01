@@ -9,11 +9,15 @@ function unused(): never {
 export async function verifyFormats(compare: Compare) {
 	// Keep unused renderer dependencies out of the reference calls.
 	mock.module("../../src/renderer/lib/ansi", () => ({ parseAnsi: unused }));
-	mock.module("../../src/renderer/lib/i18n", () => ({ getCurrentLanguage: unused, translate: unused }));
+	// Compare translation requests before locale-specific rendering.
+	const translate = (key: string, args: Record<string, number | string> = {}) =>
+		[key, ...Object.entries(args).map(([name, value]) => `${name}=${value}`)].join(" ");
+	mock.module("../../src/renderer/lib/i18n", () => ({ getCurrentLanguage: unused, translate }));
 	mock.module("../../src/renderer/lib/prompt-images", () => ({ BLOB_REF_PREFIX: "", imageBytes: unused }));
 	mock.module("../../src/renderer/lib/messages", () => ({ messageText: unused }));
 	try {
 		const {
+			formatSpan,
 			formatSpanCompact,
 			headLines,
 			basename,
@@ -54,6 +58,7 @@ export async function verifyFormats(compare: Compare) {
 		);
 		for (let i = 0; i < 144; i++) durations.push(i * 3723456.75);
 		compare("compact_span", durations, formatSpanCompact);
+		compare("time_span", durations, formatSpan);
 
 		compare("play_time", [...durations, 359999499, 359999500, Number.MAX_SAFE_INTEGER], formatPlayTime);
 
