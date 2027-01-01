@@ -13,19 +13,22 @@ export async function verifyFormats(compare: Compare) {
 	mock.module("../../src/renderer/lib/prompt-images", () => ({ BLOB_REF_PREFIX: "", imageBytes: unused }));
 	mock.module("../../src/renderer/lib/messages", () => ({ messageText: unused }));
 	try {
-		const { formatSpanCompact, headLines, basename, dirname, formatPlayTime, oneLine } = await import(
+		const { formatSpanCompact, headLines, basename, dirname, formatPlayTime, oneLine, escapeHtml } = await import(
 			"../../src/renderer/lib/format"
 		);
-		const whitespace = [
+		const characters = [
 			...Array.from({ length: 128 }, (_, i) => String.fromCharCode(i)),
 			..."\u0085\u00a0\u1680\u180e\u2000\u2003\u200a\u200b\u2028\u2029\u202f\u205f\u3000\ufeff",
 		];
 		compare(
 			"one_line",
-			whitespace.flatMap(c => [c, c + c, c + "한글" + c + "🍑" + c, " /" + c + "\t" + c + "a\n", "a" + c + c + "b"]),
+			characters.flatMap(c => [c, c + c, c + "한글" + c + "🍑" + c, " /" + c + "\t" + c + "a\n", "a" + c + c + "b"]),
 			oneLine,
 		);
 
+		const literals = ["", ...characters, "🍑", "한글", "e\u0301", "&amp;", '<a href="x">', "[a-z]+", "\\", "$&"];
+		const escapes = literals.flatMap(c => [c, c + c, "a" + c + "🍑" + c, "<&" + c + '>"', "^" + c + "$"]);
+		compare("html_escape", escapes, escapeHtml);
 		const durations = [-1, 0, 1, 59, 60, 61, 3599, 3600, 3660, 86399, 86400, 90000, 172800, 604800, 1209600].flatMap(
 			s => [-501, -500, -1, 0, 499.99, 500, 501, 999, 1000].map(offset => s * 1000 + offset),
 		);

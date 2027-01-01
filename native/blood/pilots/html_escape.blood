@@ -1,0 +1,13 @@
+namespace pilots.html_escape
+
+fn escape(text: str) -> str {
+    // Encode original ampersands before introducing entity prefixes.
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, str>(escape)?
+}
+
+test "existing entities are literal input" { assert escape("&lt;") == "&amp;lt;" }
+test "single quotes remain literal" { assert escape("'<>\"") == "'&lt;&gt;&quot;" }
