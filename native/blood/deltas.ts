@@ -1,5 +1,10 @@
 import type { SessionInfo } from "../../src/shared/ipc-types";
-import { compareSessionRows, indexSessionRows, olderSessionListVersion } from "../../src/shared/session-list-delta";
+import {
+	compareSessionRows,
+	diffSessionList,
+	indexSessionRows,
+	olderSessionListVersion,
+} from "../../src/shared/session-list-delta";
 import type { Compare } from "./verify";
 
 export function verifyDeltas(compare: Compare) {
@@ -45,5 +50,23 @@ export function verifyDeltas(compare: Compare) {
 		"catalog_index",
 		lists.map(list => list.map(encode)),
 		(_, i) => indexSessionRows(lists[i]) !== null,
+	);
+	const snapshots = Array.from({ length: 32 }, (_, mask) =>
+		paths
+			.slice(0, 5)
+			.flatMap((_, i) => (mask & (1 << i) ? [rows[i * 5 + ((mask + i) % 5)]] : []))
+			.sort(compareSessionRows),
+	);
+	snapshots.push([{ ...rows[1], title: "renamed" }], [rows[1]]);
+	const changes = snapshots.flatMap(before => snapshots.map(after => ({ before, after })));
+	const fields = ({ path, modified, title }: SessionInfo) => ({ path, modified, title });
+	compare(
+		"catalog_diff",
+		changes.map(({ before, after }) => ({ before: before.map(fields), after: after.map(fields) })),
+		(_, i) => {
+			const { before, after } = changes[i];
+			const delta = diffSessionList(before, after);
+			return delta && { set: delta.set.map(row => after.indexOf(row)), remove: delta.remove };
+		},
 	);
 }

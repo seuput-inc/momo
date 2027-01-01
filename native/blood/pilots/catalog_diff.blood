@@ -1,0 +1,43 @@
+namespace pilots.catalog_diff
+
+// Other session fields are constant per path in these fixtures.
+@derive(std.Json)
+struct Row { path: str, modified: str, title: Option<str> = .None }
+
+@derive(std.Json)
+struct Change { before: Vec<Row>, after: Vec<Row> }
+
+@derive(std.Json)
+struct Delta { set: Vec<u64>, remove: Vec<str> }
+
+fn diff(change: Change) -> Option<Delta> {
+    let old = Map.new<str, u64>()
+    for i in 0..change.before.len() { old.insert(change.before[i].path.clone(), i) }
+    let kept = Set.new<str>()
+    let updates = Vec.new<u64>()
+    for i in 0..change.after.len() {
+        let row = change.after[i]
+        kept.insert(row.path.clone())
+        if old.lookup(row.path) is .Some(index) {
+            let prior = change.before[index]
+            if prior.modified == row.modified && prior.title == row.title { continue }
+        }
+        updates.push(i)
+    }
+    let removed = [row.path.clone() for row in change.before if !kept.contains(row.path)]
+    if updates.len() == 0 && removed.len() == 0 { return .None }
+    .Some(Delta { set: move updates, remove: move removed })
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Change, Option<Delta>>(diff)?
+}
+
+test "empty snapshots need no update" {
+    assert diff(Change { before: [], after: [] }) is .None
+}
+
+test "a title edit alone changes the row" {
+    assert diff(Change { before: [Row { path: "p", modified: "m" }],
+        after: [Row { path: "p", modified: "m", title: .Some("t") }] }) is .Some(_)
+}
