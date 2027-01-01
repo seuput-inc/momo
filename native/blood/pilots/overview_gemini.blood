@@ -1,0 +1,45 @@
+namespace pilots.overview_gemini
+
+@derive(std.Json)
+pub struct Backend { kind: str, provider: str = "" }
+
+@derive(std.Json)
+pub struct Input { backend: Backend, windows: Vec<pilots.usage_window.Window> }
+
+pub fn select(q: Input) -> Option<Vec<pilots.usage_window.Window>> {
+    if q.backend.kind != "provider_cli" || q.backend.provider != "antigravity" { return .None }
+    let pool = Vec.new<pilots.usage_window.Window>()
+    let measured = false
+    for w in q.windows {
+        let .Some(group) = w.group else { continue }
+        if !std.text.ascii_lower_str(group).contains("gemini") { continue }
+        pool.push(w.clone())
+        if w.used is .Some(_) { measured = true }
+    }
+    if !measured { return .None }
+    .Some(move pool)
+}
+
+fn ids(q: Input) -> Option<Vec<str>> {
+    let .Some(pool) = select(q) else { return .None }
+    .Some([w.id.clone() for w in pool])
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Option<Vec<str>>>(ids)?
+}
+
+test "keep status-only windows alongside a measured sibling" {
+    let backend = Backend { kind: "provider_cli", provider: "antigravity" }
+    let pool = ids(Input { backend, windows: [
+        pilots.usage_window.Window { id: "a", group: .Some("Gemini") },
+        pilots.usage_window.Window { id: "b", group: .Some("GEMINI"), used: .Some(0.0) },
+    ] }) ?? []
+    assert pool == ["a", "b"]
+}
+test "unmeasured pool falls back" {
+    let backend = Backend { kind: "provider_cli", provider: "antigravity" }
+    assert ids(Input { backend, windows: [
+        pilots.usage_window.Window { id: "a", group: .Some("Gemini") },
+    ] }) is .None
+}

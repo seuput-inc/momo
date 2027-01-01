@@ -1,8 +1,11 @@
-import type { UsageWindowInfo } from "../../src/shared/usage-overview";
+import type { UsageEntry, UsageWindowInfo } from "../../src/shared/usage-overview";
+import { usageEntry } from "./usage";
 import type { Compare } from "./verify";
 
 export async function verifyOverview(compare: Compare) {
-	const { percentText, resetCompact, windowPools } = await import("../../src/renderer/components/usage/usage-display");
+	const { geminiPool, percentText, resetCompact, windowPools } = await import(
+		"../../src/renderer/components/usage/usage-display"
+	);
 	const shares = new Set([0, -1, 1, 1.25, 10]);
 	for (let i = 0; i <= 200; i++) {
 		const half = (i + 0.5) / 100;
@@ -36,4 +39,15 @@ export async function verifyOverview(compare: Compare) {
 	compare("overview_pools", rows, windows =>
 		windowPools(windows).map(pool => ({ group: pool.group, ids: ids(pool.windows) })),
 	);
+	const backends: UsageEntry["backend"][] = [
+		{ kind: "omp" },
+		{ kind: "provider_cli", provider: "codex" },
+		{ kind: "provider_cli", provider: "antigravity" },
+	];
+	const base = usageEntry({ state: { state: "ok" }, windows: [] });
+	const poolCases = rows.flatMap(windows => backends.map(backend => ({ backend, windows })));
+	compare("overview_gemini", poolCases, input => {
+		const pool = geminiPool({ ...base, ...input });
+		return pool ? ids(pool) : null;
+	});
 }
