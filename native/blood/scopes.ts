@@ -1,5 +1,5 @@
 import { isPathWithin } from "../../src/shared/session-path-match";
-import { inForeignProject } from "../../src/shared/sidebar-projects";
+import { inForeignProject, tabInForeignProject } from "../../src/shared/sidebar-projects";
 import type { Compare } from "./verify";
 
 export function verifyScopes(compare: Compare) {
@@ -47,4 +47,14 @@ export function verifyScopes(compare: Compare) {
 	const folders = [...paths, "/wt", "/wt/child", "/nested", "C:/P", "c:/p", "/local", "/tmp/p/../local"];
 	const locations = states.flatMap(state => folders.map(cwd => ({ state, cwd })));
 	compare("scope_foreign", locations, ({ state, cwd }) => inForeignProject(state, cwd));
+	const candidates = [undefined, "", "/tmp/p/child", "/wt", "/local", "c:/p", "/tmp/p/../q"];
+	const tabs = states.flatMap(state =>
+		candidates.flatMap(cwd => candidates.flatMap(path => candidates.map(baseCwd => ({ state, cwd, path, baseCwd })))),
+	);
+	compare("scope_tab", tabs, ({ state, cwd, path, baseCwd }) =>
+		tabInForeignProject(state, {
+			cwd,
+			worktree: path === undefined && baseCwd === undefined ? undefined : { path, baseCwd },
+		}),
+	);
 }

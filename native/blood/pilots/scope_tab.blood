@@ -1,0 +1,23 @@
+namespace pilots.scope_tab
+
+@derive(std.Json)
+struct Tab { state: pilots.scope_foreign.State, cwd: str = "", path: str = "", baseCwd: str = "" }
+
+fn hidden(tab: Tab) -> bool {
+    pilots.scope_foreign.foreign(tab.state, tab.cwd) ||
+        pilots.scope_foreign.foreign(tab.state, tab.path) ||
+        pilots.scope_foreign.foreign(tab.state, tab.baseCwd)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Tab, bool>(hidden)?
+}
+
+test "unindexed worktrees inherit the bound checkout" {
+    let state = pilots.scope_foreign.State { foreign: ["/p"], worktrees: Map.new<str, str>() }
+    assert hidden(Tab { state: move state, cwd: "/wt", baseCwd: "/p" })
+}
+
+test "missing folders provide no match" {
+    assert !hidden(Tab { state: pilots.scope_foreign.State { foreign: ["/p"], worktrees: Map.new<str, str>() } })
+}
