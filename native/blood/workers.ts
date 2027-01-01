@@ -1,5 +1,5 @@
-import { workerMark, workTarget } from "../../src/renderer/components/bots/bot-view";
-import { type BotWorker, WORKER_STARTS } from "../../src/shared/bots";
+import { itemLive, workerMark, workTarget } from "../../src/renderer/components/bots/bot-view";
+import { type BotWorker, ITEM_LINK_KINDS, ITEM_LINK_STATES, type Item, WORKER_STARTS } from "../../src/shared/bots";
 import type { Compare } from "./verify";
 
 const at = "2026-01-01T00:00:00Z";
@@ -57,4 +57,27 @@ export function verifyWorkers(compare: Compare) {
 			return !target ? null : target === pair.worker ? "worker" : "reviewer";
 		},
 	);
+	const base: Item = {
+		id: "i1",
+		bot: "a",
+		number: 1,
+		session: "demo",
+		title: "demo",
+		status: "working",
+		links: [],
+		events: [],
+		version: 1,
+		createdAt: at,
+		updatedAt: at,
+	};
+	const refs: Item["links"] = ITEM_LINK_KINDS.flatMap(kind =>
+		[undefined, ...ITEM_LINK_STATES].map(state => ({ kind, state, ref: "x" })),
+	);
+	const groups = [[], ...refs.map(link => [link]), ...refs.flatMap(a => refs.map(b => [a, b]))];
+	const flags = [undefined, true] as const;
+	const details = groups.flatMap(links => flags.map(live => ({ ...base, links, live })));
+	function activity(item: Item) {
+		return { live: !!item.live, links: item.links.map(({ kind, state }) => ({ kind, state })) };
+	}
+	compare("worker_live", details.map(activity), (_, i) => itemLive(details[i]));
 }
