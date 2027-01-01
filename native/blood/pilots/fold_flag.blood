@@ -1,0 +1,41 @@
+namespace pilots.fold_flag
+
+@derive(std.Json)
+pub struct Flag { key: str, value: bool }
+
+@derive(std.Json)
+struct Edit { rows: Vec<Flag>, key: str, value: bool }
+
+pub fn recent(rows: Vec<Flag>) -> Vec<Flag> {
+    [rows[i].clone() for i in pilots.fold_families.start(rows.len())..rows.len()]
+}
+
+fn update(q: Edit) -> Vec<Flag> {
+    let rows = Vec.new<Flag>()
+    let position = pilots.chain_put.rank(q.key)
+    let inserted = false
+    for row in q.rows {
+        if row.key == q.key { continue }
+        if !inserted && pilots.chain_put.rank(row.key) > position {
+            rows.push(Flag { key: q.key.clone(), value: q.value })
+            inserted = true
+        }
+        rows.push(row.clone())
+    }
+    if !inserted { rows.push(Flag { key: q.key.clone(), value: q.value }) }
+    recent(rows)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Edit, Vec<Flag>>(update)?
+}
+
+test "refresh moves a key" {
+    let rows: Vec<Flag> = [Flag { key: "a", value: true }, Flag { key: "b", value: true }]
+    let out = update(Edit { rows: rows, key: "a", value: false })
+    assert out.len() == 2 && out[1].key == "a" && !out[1].value
+}
+test "numeric keys lead" {
+    let rows: Vec<Flag> = [Flag { key: "01", value: true }]
+    assert update(Edit { rows: rows, key: "2", value: false })[0].key == "2"
+}

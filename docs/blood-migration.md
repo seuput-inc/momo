@@ -1658,3 +1658,4 @@ Both heavy slots were in use with 18 jobs waiting and 16 GiB free.
 | fold_group | deviceGroupKey | 144 | 29.06 | replace LF with CR |
 | fold_session | isRememberedSession | 346 | 36.77 | exclude exactly 200 units |
 | fold_families | parseSidebarFamilies | 784 | 44.56 | drop one extra path on overflow |
+| fold_flag | withFlag | 420 | 41.13 | skip unrelated keys |

@@ -4,7 +4,7 @@ namespace pilots.chain_put
 struct Edit { rows: Vec<pilots.side_alias.Entry>, key: str, value: str }
 
 // JS enumerates canonical array indices first, then other keys in insertion order.
-fn rank(key: str) -> u64 {
+pub fn rank(key: str) -> u64 {
     let other: u64 = 4294967295
     if key.is_empty() || key.len() > 10 || (key.len() > 1 && key.starts_with("0")) { return other }
     let n: u64 = 0

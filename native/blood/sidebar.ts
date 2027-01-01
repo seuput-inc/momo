@@ -3,6 +3,7 @@ import {
 	FOLD_LIMIT,
 	isRememberedSession,
 	parseSidebarFamilies,
+	withFlag,
 } from "../../src/renderer/lib/sidebar-memory";
 import { RAIL_PINS, readSidebarPrefs, sidebarPatch } from "../../src/shared/sidebar-prefs";
 import type { Compare } from "./verify";
@@ -106,5 +107,42 @@ export function verifySidebar(compare: Compare) {
 		"fold_families",
 		paths.flatMap(expanded => paths.map(hidden => ({ expanded, hidden }))),
 		parseSidebarFamilies,
+	);
+	const flagKeys = [
+		"0",
+		"1",
+		"10",
+		"01",
+		"4294967294",
+		"4294967295",
+		"__proto__",
+		"constructor",
+		"bots",
+		"agents",
+		"",
+		"🚀",
+		"row0",
+		"row49",
+		"new",
+	];
+	function flags(record: Record<string, boolean>) {
+		return Object.entries(record).map(([key, value]) => ({ key, value }));
+	}
+	const records = sizes.flatMap(n => {
+		const keys = Array.from({ length: n }, (_, i) => "row" + i);
+		return [keys, [...flagKeys.slice(0, 10), ...keys]].map(list =>
+			Object.fromEntries(list.map((k, i) => [k, i % 2 === 0])),
+		);
+	});
+	const updates = records.flatMap(record =>
+		flagKeys.flatMap(key => [false, true].map(value => ({ record, key, value }))),
+	);
+	compare(
+		"fold_flag",
+		updates.map(({ record, key, value }) => ({ rows: flags(record), key, value })),
+		(_, i) => {
+			const { record, key, value } = updates[i];
+			return flags(withFlag(record, key, value));
+		},
 	);
 }
