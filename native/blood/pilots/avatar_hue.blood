@@ -1,0 +1,19 @@
+namespace pilots.avatar_hue
+
+// First draw from bot-face.ts (MIT, LICENSES/MIT-momobot.txt).
+pub fn index(word: u64) -> u64 { word * 12 / 4294967296 }
+
+pub fn legacy(id: str) -> u64 {
+    index(pilots.avatar_stream.next(pilots.avatar_seed.seed(id)))
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, u64>(legacy)?
+}
+
+test "hue slots start at zero and end at eleven" {
+    assert index(0) == 0 && index(4294967295) == 11
+}
+test "halfway starts the seventh slot" {
+    assert index(2147483647) == 5 && index(2147483648) == 6
+}

@@ -1,4 +1,4 @@
-import { hashSeed, seededStream } from "../../src/renderer/lib/bot-face";
+import { hashSeed, legacyHueIndex, seededStream } from "../../src/renderer/lib/bot-face";
 import type { Compare } from "./verify";
 
 export function verifyAvatars(compare: Compare) {
@@ -23,4 +23,7 @@ export function verifyAvatars(compare: Compare) {
 		const sample = seededStream(id);
 		return Array.from({ length: count }, () => sample() * 2 ** 32);
 	});
+
+	const legacy = [...seeds, ...Array.from({ length: 4096 }, (_, i) => "agent-" + i)];
+	compare("avatar_hue", legacy, legacyHueIndex);
 }
