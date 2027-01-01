@@ -1714,3 +1714,16 @@ One of two heavy slots was in use with 17 jobs waiting and 16 GiB free.
 | order_move | moveInOrder | 3,080 | 39.50 | reject first destination |
 | order_local | withLocalProjectOrder | 15,400 | 40.56 | retain only local entries |
 | order_devices | orderDevices | 7,744 | 44.46 | select missing devices |
+| order_device_move | moveDevice | 3,080 | 48.90 | clear out-of-range moves |
+
+Synthetic lists include repeated and missing IDs, empty keys, Unicode,
+legacy paired paths separated by LF, and integer offsets from a set
+spanning -100 to 100. Comparisons cover returned values and ordering.
+They exclude array identity, fractional offsets and live device state.
+
+One of two heavy slots was in use with 16 jobs waiting and 15 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 30,246 | 302 | 412,386 |
