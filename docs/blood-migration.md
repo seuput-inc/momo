@@ -2008,3 +2008,14 @@ Both heavy slots were occupied with 16 jobs waiting and 9.8 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 1,851 | 352 | 466,657 |
+
+## Milestone 72
+
+[Paste fixtures](../native/blood/pastes.ts) compare draft operations with
+[Momo's paste helpers](../src/renderer/lib/paste-blobs.ts). The incremental
+time measures a check after a single edit in a disposable copy. Each edited
+binary must differ from the TypeScript reference before the original passes.
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
+| --- | --- | ---: | ---: | --- | ---: |
+| paste_size | isMarkerSized and shouldOfferPasteMenu | 266 | 61.96 | collapse exactly 1,000 UTF-16 units | 21 |
