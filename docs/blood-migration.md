@@ -1020,3 +1020,4 @@ cover decimal counters, missing fields, extra components and distinct epochs.
 | --- | --- | ---: | ---: | --- |
 | catalog_version | olderSessionListVersion | 676 | 39.22 | accept equal counters |
 | catalog_order | compareSessionRows | 1,600 | 27.25 | reverse time order |
+| catalog_index | indexSessionRows eligibility | 1,642 | 28.27 | skip first ordering check |

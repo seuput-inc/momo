@@ -1,0 +1,21 @@
+namespace pilots.catalog_index
+
+fn valid(rows: Vec<pilots.catalog_order.Row>) -> bool {
+    let seen = Set.new<str>()
+    for i in 0..rows.len() {
+        if seen.contains(rows[i].path) { return false }
+        if i > 0 && pilots.catalog_order.compare(rows[i - 1], rows[i]) > 0 { return false }
+        seen.insert(rows[i].path.clone())
+    }
+    true
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Vec<pilots.catalog_order.Row>, bool>(valid)?
+}
+
+test "empty lists can be indexed" { assert valid([]) }
+
+test "different times do not make a repeated path unique" {
+    assert !valid([pilots.catalog_order.Row { path: "a", time: 1 }, pilots.catalog_order.Row { path: "a" }])
+}

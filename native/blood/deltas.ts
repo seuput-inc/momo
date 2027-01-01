@@ -1,5 +1,5 @@
 import type { SessionInfo } from "../../src/shared/ipc-types";
-import { compareSessionRows, olderSessionListVersion } from "../../src/shared/session-list-delta";
+import { compareSessionRows, indexSessionRows, olderSessionListVersion } from "../../src/shared/session-list-delta";
 import type { Compare } from "./verify";
 
 export function verifyDeltas(compare: Compare) {
@@ -39,5 +39,11 @@ export function verifyDeltas(compare: Compare) {
 		"catalog_order",
 		pairs.map(({ a, b }) => ({ a: encode(a), b: encode(b) })),
 		(_, i) => compareSessionRows(pairs[i].a, pairs[i].b),
+	);
+	const lists = [[], ...rows.map(row => [row]), ...pairs.map(({ a, b }) => [a, b]), [rows[3], rows[8], rows[2]]];
+	compare(
+		"catalog_index",
+		lists.map(list => list.map(encode)),
+		(_, i) => indexSessionRows(lists[i]) !== null,
 	);
 }
