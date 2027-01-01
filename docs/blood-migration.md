@@ -1764,3 +1764,4 @@ Each edited copy compiled and produced mismatches before the original passed.
 | --- | --- | ---: | ---: | --- | ---: |
 | desktop_tool | isAgentDesktopTool | 648 | 29.82 | search anywhere | 216 |
 | desktop_command | agentDesktopCommand | 648 | 42.30 | retain prefix separator | 108 |
+| desktop_empty | isAgentDesktopNoMatch | 1,296 | 39.13 | treat find timeouts as empty instead of wait | 2 |

@@ -1,5 +1,9 @@
 import { AGENT_DESKTOP_TOOL_PREFIX } from "../../resources/gui-bridge/modes/computer-use-contracts";
-import { agentDesktopCommand, isAgentDesktopTool } from "../../src/renderer/lib/agent-desktop-name";
+import {
+	agentDesktopCommand,
+	isAgentDesktopNoMatch,
+	isAgentDesktopTool,
+} from "../../src/renderer/lib/agent-desktop-name";
 import type { Compare } from "./verify";
 
 export function verifyDesktopNames(compare: Compare) {
@@ -45,4 +49,20 @@ export function verifyDesktopNames(compare: Compare) {
 	];
 	compare("desktop_tool", tools, isAgentDesktopTool);
 	compare("desktop_command", tools, agentDesktopCommand);
+	const codes = [
+		null,
+		"NOTIFICATION_NOT_FOUND",
+		"ELEMENT_NOT_FOUND",
+		"TIMEOUT",
+		"timeout",
+		"INVALID_ARGS",
+		"PERM_DENIED",
+		"PLATFORM_NOT_SUPPORTED",
+		"POLICY_DENIED",
+		"INTERNAL",
+		"UNKNOWN",
+		"TIMEOUT ",
+	];
+	const failures = commands.flatMap(command => codes.map(code => ({ command, code })));
+	compare("desktop_empty", failures, ({ command, code }) => isAgentDesktopNoMatch({ command, args: {} }, code));
 }
