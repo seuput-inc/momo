@@ -1341,3 +1341,16 @@ decisions with [usage-overview.ts](../src/shared/usage-overview.ts).
 | usage_failure | refreshFailureCode | 304 | 30.36 | retain separator in detail |
 | usage_permanent | isPermanentRefreshFailure | 304 | 22.47 | change case of no_quota |
 | usage_suppress | isSuppressedTransientFailure | 2,156 | 50.16 | invert permanent failure test |
+| usage_attention | usageNeedsAttention | 2,156 | 37.82 | ignore expired sign-in |
+
+The sort cases cover records with string or missing fields. Refresh fixtures
+use synthetic messages and all five entry states across seven measurement
+patterns, including zero usage and status-only windows. They do not read
+accounts, refresh providers or exercise native notifications.
+
+Five heavy jobs were waiting at startup with 11.9 GB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 5,020 | 232 | 238,827 |

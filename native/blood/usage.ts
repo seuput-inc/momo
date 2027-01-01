@@ -6,6 +6,7 @@ import {
 	refreshFailureCode,
 	type UsageEntry,
 	type UsageEntryState,
+	usageNeedsAttention,
 } from "../../src/shared/usage-overview";
 import type { Compare } from "./verify";
 
@@ -66,4 +67,5 @@ export function verifyUsage(compare: Compare) {
 		windows.map(values => ({ state, windows: values.map((used, i) => ({ id: String(i), used })) })),
 	);
 	compare("usage_suppress", entries, row => isSuppressedTransientFailure(usageEntry(row)));
+	compare("usage_attention", entries, row => usageNeedsAttention(usageEntry(row)));
 }
