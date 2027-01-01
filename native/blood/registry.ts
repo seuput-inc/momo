@@ -136,4 +136,28 @@ export function verifyRegistry(compare: Compare) {
 			}));
 		},
 	);
+	const mixed: Row[][] = [
+		[],
+		roster,
+		...sources.slice(3).flatMap((first, i) => {
+			const rows = [
+				first,
+				roster[1],
+				{ ...roster[2], enabled: false },
+				{ ...roster[3], ompProviders: i % 2 ? ["open_ai", "google", "openai-codex"] : undefined },
+			];
+			return [rows, [...rows].reverse()];
+		}),
+	];
+	compare(
+		"registry_groups",
+		mixed.flatMap(accounts => hints.map(hint => ({ accounts, hint }))),
+		({ accounts, hint }) => {
+			const originals = accounts.map(account);
+			return [...grouped(originals, hint)].map(([company, group]) => ({
+				company,
+				members: [...group].map(([row, ids]) => ({ index: originals.indexOf(row), routes: [...ids] })),
+			}));
+		},
+	);
 }

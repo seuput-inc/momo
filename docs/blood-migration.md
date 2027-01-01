@@ -1992,3 +1992,19 @@ one line in a disposable copy before the original passes.
 | registry_models | withServableModels | 693 | 69.39 | reverse registration membership | 138 |
 | registry_enabled | enabledAccounts | 113 | 63.14 | retain disabled accounts | 112 |
 | registry_sources | groupAccountsByProvider for one account | 324 | 56.24 | use only fallback catalogs | 36 |
+| registry_groups | groupAccountsByProvider across accounts | 600 | 63.18 | shift every account position by one | 588 |
+
+The pilots reuse the provider alias and registration tables, catalog cleanup,
+and company grouping. The custom tab pilot now shares the backend key helper.
+The comparison checks filtered catalog rows, whether TypeScript returned a
+different account object, and ordered companies, original account positions
+and route sets. Fixtures distinguish absent registrations from an empty list
+and vary profile hints, usage entries and live or fallback catalogs. They do
+not access real accounts, credentials, provider services or stored settings.
+
+Both heavy slots were occupied with 16 jobs waiting and 9.8 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 1,851 | 352 | 466,657 |
