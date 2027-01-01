@@ -1256,3 +1256,4 @@ with [keymap.ts](../src/renderer/lib/keymap.ts) using explicit platform argument
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | binding_defaults | platformDefaults | 146 | 42.50 | invert mapped key membership |
+| binding_primary | actionKbd | 570 | 70.88 | invert override presence |

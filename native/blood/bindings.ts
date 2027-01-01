@@ -1,4 +1,4 @@
-import { KEYMAP_ACTIONS, type KeymapAction, platformDefaults } from "../../src/renderer/lib/keymap";
+import { actionKbd, KEYMAP_ACTIONS, type KeymapAction, platformDefaults } from "../../src/renderer/lib/keymap";
 import type { Compare } from "./verify";
 
 export function verifyBindings(compare: Compare) {
@@ -13,5 +13,13 @@ export function verifyBindings(compare: Compare) {
 		"binding_defaults",
 		actions.flatMap(action => platforms.map(platform => ({ action, platform }))),
 		({ action, platform }) => platformDefaults(action, platform),
+	);
+	const replacements = [[], [""], ["⌘X", "⌃K"], ["Ctrl++"], ["⇧A"]];
+	compare(
+		"binding_primary",
+		KEYMAP_ACTIONS.flatMap(action =>
+			platforms.flatMap(platform => replacements.map(keys => ({ action, platform, keys }))),
+		),
+		({ action, platform, keys }) => actionKbd(action.id, { [action.id]: keys }, platform),
 	);
 }
