@@ -1,4 +1,12 @@
-import { isMarkerSized, pasteMarkerText, shouldOfferPasteMenu } from "../../src/renderer/lib/paste-blobs";
+import {
+	dropPaste,
+	isMarkerSized,
+	pasteMarkerSpans,
+	pasteMarkerText,
+	releasePaste,
+	shouldOfferPasteMenu,
+	storePaste,
+} from "../../src/renderer/lib/paste-blobs";
 import type { Compare } from "./verify";
 
 export function verifyPastes(compare: Compare) {
@@ -30,4 +38,43 @@ export function verifyPastes(compare: Compare) {
 		texts.flatMap(text => [1, 9, 10, 100, 123456789].map(id => ({ text, id }))),
 		({ text, id }) => pasteMarkerText(id, text),
 	);
+	const blobs = ["🍑\n한글", "one\n".repeat(11), "", "$& $$ $1"].map(storePaste);
+	try {
+		const known = blobs.map(b => b.id);
+		releasePaste(known[1]);
+		const markers = blobs.map(({ id, content }) => pasteMarkerText(id, content));
+		const tokens = [
+			...markers,
+			"",
+			"🍑한",
+			"[Paste #0]",
+			"[Paste #99999999999999999999999999]",
+			"[Paste #１]",
+			...known.flatMap(id =>
+				[
+					"]",
+					", 0 chars]",
+					", +01 lines]",
+					", 1 lines]",
+					", +1 chars]",
+					", 1 char]",
+					", 1 chars",
+					"x]",
+					",\n2 chars]",
+				].map(tail => `[Paste #00${id}${tail}`),
+			),
+		];
+		const drafts = tokens.flatMap(token =>
+			["", "🍑\n", markers[0], "[Paste #"].flatMap(prefix =>
+				["", markers[1], token].map(suffix => prefix + token + suffix),
+			),
+		);
+		compare(
+			"paste_spans",
+			drafts.map(draft => ({ draft, known })),
+			({ draft }) => pasteMarkerSpans(draft),
+		);
+	} finally {
+		for (const blob of blobs) dropPaste(blob.id);
+	}
 }
