@@ -1949,3 +1949,13 @@ The only heavy slot was occupied with 13 jobs waiting and 11 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 2,741 | 342 | 462,907 |
+
+## Milestone 70
+
+[Pool fixtures](../native/blood/pools.ts) compare saved references and role
+assignments with [orchestration helpers](../src/shared/orchestration.ts).
+Each mutation changes one line in a disposable copy before the original passes.
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
+| --- | --- | ---: | ---: | --- | ---: |
+| pool_ref | accountModelRefKey | 360 | 37.21 | include only empty provider paths | 240 |

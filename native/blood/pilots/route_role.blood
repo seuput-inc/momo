@@ -19,10 +19,7 @@ pub fn key(accounts: Vec<Account>, saved: pilots.role_effort.Selection, aliases:
         }
         return pilots.route_model.key(account.destination, saved.subProvider ?? "omp", saved.modelId, aliases)
     }
-    if saved.subProvider is .Some(provider) && !provider.is_empty() {
-        return "${saved.accountId}:$provider/${saved.modelId}"
-    }
-    "${saved.accountId}:${saved.modelId}"
+    pilots.pool_ref.key(saved)
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {

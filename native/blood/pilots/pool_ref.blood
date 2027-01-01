@@ -1,0 +1,21 @@
+namespace pilots.pool_ref
+
+pub fn key(saved: pilots.role_effort.Selection) -> str {
+    if saved.subProvider is .Some(provider) && !provider.is_empty() {
+        return "${saved.accountId}:$provider/${saved.modelId}"
+    }
+    "${saved.accountId}:${saved.modelId}"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.role_effort.Selection, str>(key)?
+}
+
+test "empty provider does not add a separator" {
+    let r = pilots.role_effort.Selection { accountId: "a", modelId: "m", subProvider: .Some("") }
+    assert key(r) == "a:m"
+}
+test "retain a provider and nested model path" {
+    let r = pilots.role_effort.Selection { accountId: "a", modelId: "m/v2", subProvider: .Some("p") }
+    assert key(r) == "a:p/m/v2"
+}
