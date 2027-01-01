@@ -1515,3 +1515,12 @@ Two heavy jobs were waiting at startup with 9.7 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 6,758 | 262 | 276,563 |
+
+## Milestone 54
+
+[Chain editor fixtures](../native/blood/chains.ts) compare pure edits with
+[fallback-chains.ts](../src/renderer/components/settings/fallback-chains.ts).
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| chain_selector | selectorKind | 444 | 45.71 | reject single-letter providers |

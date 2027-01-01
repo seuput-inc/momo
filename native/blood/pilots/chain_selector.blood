@@ -1,0 +1,27 @@
+namespace pilots.chain_selector
+
+@derive(std.Json)
+struct Selector {
+    kind: str, provider: Option<str> = .None, id: Option<str> = .None, role: Option<str> = .None,
+}
+
+fn classify(key: str) -> Selector {
+    let .Ok(slash) = try key.find("/") else {
+        if key.is_empty() { return Selector { kind: "verbatim" } }
+        if key == "default" { return Selector { kind: "default" } }
+        return Selector { kind: "role", role: .Some(key.clone()) }
+    }
+    let rest = key[slash + 1..key.len()]
+    if slash == 0 || rest.is_empty() || key.contains(":") { return Selector { kind: "verbatim" } }
+    let provider: Option<str> = .Some(key[0..slash].clone())
+    if rest == "*" { return Selector { kind: "provider", provider: provider } }
+    if rest.contains("*") { return Selector { kind: "verbatim" } }
+    Selector { kind: "model", provider: provider, id: .Some(rest.clone()) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Selector>(classify)?
+}
+
+test "retain nested id" { assert classify("p/a/b").id == .Some("a/b") }
+test "partial wildcard is opaque" { assert classify("p/a/*").kind == "verbatim" }
