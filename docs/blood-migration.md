@@ -1817,3 +1817,4 @@ and compared in a disposable copy before restoring the original for the passing 
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
 | --- | --- | ---: | ---: | --- | ---: |
 | finder_query | splitSessionQuery | 1,944 | 50.20 | change the path operator | 890 |
+| finder_filter | matchesSessionOperators | 1,664 | 47.30 | invert term membership | 1,336 |
