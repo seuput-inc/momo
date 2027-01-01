@@ -13,6 +13,46 @@ fn run(id: &str, passed: Option<bool>, stale: bool) -> Receipt {
 }
 
 #[test]
+fn native_item_ids_cannot_turn_a_verified_report_into_personal_text() {
+    // A possible six-byte item suffix contains a domestic phone pattern.
+    let id = "item-a0100000000b";
+    let old = json!({
+        "worker":[id, 1], "web":null,
+        "proof":{"report":{"item":id,"index":0,"report":"abcd","verified":"efab"}}
+    });
+    let mut submission = Submission {
+        proposal: serde_json::from_value(json!({
+            "kind":"lesson","title":"Refresh cache","problem":"Stale inputs",
+            "resolution":"Rebuild the cache after edits.","evidence":["cargo test"]
+        }))
+        .unwrap(),
+        source: "host-test".into(),
+        proof: old.to_string(),
+    };
+    assert_eq!(submission.key(), Err(Error::SecretDetected));
+    for legacy in ["item-A0100000000B", "item-010-0000-0000"] {
+        let mut raw = old.clone();
+        raw["worker"][0] = json!(legacy);
+        raw["proof"]["report"]["item"] = json!(legacy);
+        let parsed: Attestation = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(json!(parsed), raw);
+        submission.proof = serde_json::to_string(&parsed).unwrap();
+        assert_eq!(submission.key(), Err(Error::SecretDetected));
+    }
+    let proof: Attestation = serde_json::from_value(old).unwrap();
+    submission.proof = serde_json::to_string(&proof).unwrap();
+    submission.key().unwrap();
+    let restored: Attestation = serde_json::from_str(&submission.proof).unwrap();
+    assert_eq!(restored.worker, Some((ProofItem(id.into()), 1)));
+    let item: ProofItem =
+        serde_json::from_value(json!(restored.proof)["report"]["item"].take()).unwrap();
+    assert_eq!(item.0, id);
+    assert_eq!(serde_json::to_string(&restored).unwrap(), submission.proof);
+    submission.proposal.title = id.into();
+    assert_eq!(submission.key(), Err(Error::SecretDetected));
+}
+
+#[test]
 fn official_cli_wrappers_cannot_borrow_an_unwrapped_foreground_check() {
     let mut runs = vec![run("shell-1", Some(true), false)];
     let claims = vec![r#""${MOMO_CLI_COMMAND:-momo}" check -- cargo test"#.into()];
