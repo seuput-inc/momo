@@ -1,0 +1,54 @@
+namespace pilots.owner_alias
+
+@derive(std.Json)
+pub struct Alias { old: str, current: str }
+
+@derive(std.Json)
+pub struct Query {
+    windows: bool = false, path: str, home: Option<str> = .None, chatHome: str = "",
+    sessions: Vec<str> = [], aliases: Vec<Alias> = [], native: Vec<str> = []
+}
+
+pub fn same(a: str, b: str, windows: bool) -> bool {
+    !a.is_empty() && !b.is_empty() && pilots.session_path.key(a, windows) == pilots.session_path.key(b, windows)
+}
+
+pub fn listed(q: Query, path: str) -> Option<str> {
+    if q.home == .Some(path.clone()) || q.sessions.contains(path) { return .Some(path.clone()) }
+    if q.native.contains(path) { return .None }
+    if q.home is .Some(home) && same(home, path, q.windows) { return q.home.clone() }
+    for item in q.sessions {
+        if same(item, path, q.windows) { return .Some(item.clone()) }
+    }
+    .None
+}
+
+pub fn replacement(q: Query) -> Option<str> {
+    if q.path.is_empty() || listed(q, q.path) is .Some(_) { return .None }
+    let candidate: Option<str> = .None
+    for alias in q.aliases {
+        if alias.old == q.path {
+            candidate = .Some(alias.current.clone())
+            break
+        }
+        if candidate is .None && !q.native.contains(q.path) && same(alias.old, q.path, q.windows) {
+            candidate = .Some(alias.current.clone())
+        }
+    }
+    let .Some(current) = candidate else { return .None }
+    if current.is_empty() { return .None }
+    listed(q, current)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, Option<str>>(replacement)?
+}
+
+test "a live chat supersedes its old alias" {
+    assert replacement(Query { path: "x", sessions: ["x", "y"],
+        aliases: [Alias { old: "x", current: "y" }] }) is .None
+}
+
+test "an alias cannot revive an absent target" {
+    assert replacement(Query { path: "x", aliases: [Alias { old: "x", current: "y" }] }) is .None
+}

@@ -1069,3 +1069,4 @@ with [bot-row-owners.ts](../src/shared/bot-row-owners.ts) in both host modes.
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | owner_root | inBotRoot | 1,386 | 70.27 | invert exact root match |
+| owner_alias | replacementChat | 1,568 | 131.41 | invert exact alias lookup |
