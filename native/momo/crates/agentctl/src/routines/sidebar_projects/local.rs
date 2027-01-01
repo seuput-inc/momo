@@ -316,13 +316,21 @@ impl Service {
                 layout::update(file, &self.sight()?, &request["change"], "host")
                     .map_err(Fault::marked)?
             );
-        } else if needs_catalog(&request)
+        }
+        // Keep the full catalog for layout scope (including Restore). Only project
+        // discovery ignores archived rows, and a held row still owns its folder.
+        let sync = (request["action"] == "layoutChanged"
+            || request["change"]["op"] == "set-sessions-archived")
+            && self.catalog.sessions.is_some();
+        let get = json!({"action":"get"});
+        let action = if sync { &get } else { &request };
+        if action["action"] == "get" && needs_catalog(action)
             || request["action"] == "add"
             || request["action"] == "remove"
         {
             let folders = Folders::probe(
                 &self.open.list,
-                &request,
+                action,
                 &self.catalog,
                 &self.open.roots,
                 &mut self.ordinary,
@@ -340,8 +348,14 @@ impl Service {
                 .list
                 .clone()
                 .transition(
-                    &request,
+                    action,
                     &Inputs {
+                        archived: pins["archivedSessions"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .collect(),
                         roots: &self.open.roots,
                         catalog: &self.catalog,
                         folders: &folders,
@@ -471,6 +485,7 @@ pub fn register(registry: &mut Registry) {
                             .transition(
                                 &s.request,
                                 &Inputs {
+                                    archived: Default::default(),
                                     roots: &s.roots,
                                     catalog: &s.catalog,
                                     folders: &s.folders,
@@ -493,6 +508,67 @@ pub fn register(registry: &mut Registry) {
 mod tests {
     use super::*;
     use crate::routines::ipc::ipc_sidebar_projects_command;
+
+    #[tokio::test]
+    async fn throwaway_archive_hides_only_unheld_session_projects_and_restore_brings_them_back() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root
+            .path()
+            .join("prefs.json")
+            .to_string_lossy()
+            .into_owned();
+        let (events, _output, _pushes) = Events::capture();
+        let cwd = |leaf| root.path().join(leaf).to_string_lossy().into_owned();
+        for leaf in ["tmp", "held", "registered"] {
+            std::fs::create_dir(cwd(leaf)).unwrap();
+        }
+        let mut service = Service {
+            events,
+            open: Open {
+                user_data: root.path().to_owned(),
+                file: file.clone(),
+                roots: Roots::default(),
+                list: List::default(),
+                publish: None,
+            },
+            catalog: serde_json::from_value(json!({"sessions":[
+                {"path":"/worker.jsonl","id":"worker","cwd":cwd("tmp"),"messageCount":2},
+                {"path":"/other.jsonl","id":"other","cwd":cwd("tmp"),"messageCount":2},
+                {"path":"/held.jsonl","id":"held","cwd":cwd("held"),"heldOnHost":true,"messageCount":2},
+                {"path":"/saved.jsonl","id":"saved","cwd":cwd("registered"),"messageCount":2}
+            ]})).unwrap(),
+            ordinary: Default::default(),
+            layout: None,
+            foreign: vec![],
+        };
+        let get = json!({"action":"get"});
+        service
+            .command(json!({"action":"add","path":cwd("registered")}))
+            .await
+            .unwrap();
+        service.command(get.clone()).await.unwrap();
+        assert_eq!(service.open.list.paths().len(), 3);
+        let archive = |ids: Value, archived| json!({"action":"layout","change":{"op":"set-sessions-archived","ids":ids,"archived":archived}});
+        service
+            .command(archive(json!(["worker", "held", "saved"]), true))
+            .await
+            .unwrap();
+        assert_eq!(service.open.list.paths().len(), 3);
+        service
+            .command(archive(json!(["other"]), true))
+            .await
+            .unwrap();
+        assert_eq!(service.open.list.paths(), [cwd("registered"), cwd("held")]);
+        service.command(get).await.unwrap();
+        assert_eq!(service.open.list.paths(), [cwd("registered"), cwd("held")]);
+        service
+            .command(archive(json!(["worker"]), false))
+            .await
+            .unwrap();
+        assert!(service.open.list.paths().contains(&cwd("tmp")));
+        assert!(service.open.list.removed.is_empty());
+        prefs::flush(std::time::Duration::from_secs(2));
+    }
 
     #[tokio::test]
     async fn page_and_host_share_persistence_and_profile_ownership() {

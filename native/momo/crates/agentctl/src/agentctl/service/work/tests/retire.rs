@@ -3621,3 +3621,231 @@ async fn a_closed_cross_review_only_releases_the_merged_workers_builds() {
     finished_item(&control, "other", "waiting", work(reviewer, "review-tab"));
     assert!(held(), "another item's claim stays");
 }
+
+#[tokio::test]
+async fn throwaway_archive_follows_a_safe_close_without_deleting_history() {
+    let root = Scratch::new();
+    let file = root.0.join("prefs.json");
+    let path = root.0.join("worker.jsonl");
+    std::fs::write(&path, "worker history").unwrap();
+    let mut world = silent_family(json!({
+        "webEdits":"clean", "worktree":null, "sessionPath":path, "agentWorker":true,
+        "lastRun":{"id":1,"stopReason":"stop","reply":"Finished.\nResult: ok"}
+    }));
+    world["prefsFile"] = json!(file);
+    let (port, lines) = port_for(world.clone());
+    let main = port.clone();
+    let listed = json!([{"path":path,"id":"saved-worker","cwd":root.0,"status":"complete","messageCount":2}]);
+    let asked = play_main(
+        port.clone(),
+        lines,
+        main_of(move |method, _| match method {
+            "release" => {
+                let mut next = world.clone();
+                next["tabs"].as_array_mut().unwrap().remove(1);
+                crate::ports::apply_state(&main, 10, &next.to_string()).unwrap();
+                Some(json!(true))
+            }
+            "stored" => Some(listed.clone()),
+            "storedMessages" => Some(agent_run("Finished.\nResult: ok")),
+            "mail" => Some(json!(true)),
+            _ => None,
+        }),
+    );
+    let control = AgentControl::new(
+        port,
+        Caps::default(),
+        &retire_files(&root),
+        Tuning::default(),
+        system_clock(),
+    )
+    .unwrap();
+    control.mem().throwaway.insert("kid00001".into());
+    control.mailbox.seed("kid00001", 1);
+    control.auto_close("main0001").await.unwrap();
+    control.auto_close("main0001").await.unwrap();
+    assert_eq!(control.host.state().tabs.len(), 1);
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(method, _)| method.starts_with("delete"))
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "worker history");
+    let file = file.to_str().unwrap();
+    assert_eq!(
+        crate::prefs::get(file, "sidebar.archivedSessions").unwrap(),
+        Some(json!(["saved-worker"]))
+    );
+    crate::prefs::sidebar::update(
+        file,
+        &json!({"op":"set-sessions-archived","ids":["saved-worker"],"archived":false}),
+        "window",
+    )
+    .unwrap();
+    control.retire_stored_workers().await;
+    assert_eq!(
+        crate::prefs::get(file, "sidebar.archivedSessions").unwrap(),
+        Some(json!([]))
+    );
+}
+
+#[tokio::test]
+async fn throwaway_archive_on_relaunch_needs_provenance_and_an_idle_untouched_worker() {
+    use crate::agentctl::journal::session_fates::{FatedSession, fate_by};
+    let root = Scratch::new();
+    let file = root.0.join("prefs.json");
+    let path = |id: &str| {
+        root.0
+            .join(format!("{id}.jsonl"))
+            .to_string_lossy()
+            .into_owned()
+    };
+    let mut rows = vec![];
+    let mut calls = vec![];
+    let files = Files {
+        bots: Some(root.0.join("bots.json")),
+        calls: Some(super::super::super::JournalFile {
+            file: Some(root.0.join("calls.json")),
+        }),
+        fates: Some(root.0.join("fates.json")),
+        ..retire_files(&root)
+    };
+    let mut fates = crate::agentctl::journal::session_fates::SessionFates::new(files.fates.clone());
+    for id in [
+        "eligible",
+        "typed",
+        "unknown",
+        "waiting",
+        "held",
+        "ordinary",
+        "running",
+        "item",
+        "home",
+        "problem",
+        "manual",
+        "hosted",
+        "unanswered",
+        "recovering",
+        "shared",
+        "mismatch",
+    ] {
+        let tab = format!("tab-{id}");
+        std::fs::write(path(id), "worker history").unwrap();
+        rows.push(json!({"path":path(id),"id":id,"cwd":root.0,"messageCount":2,
+            "botChatId":(id=="home").then_some("bot-ada"),"status":if id=="running" {"pending"} else {"complete"}}));
+        if id == "hosted" {
+            rows.last_mut().unwrap()["heldOnHost"] = json!(true);
+        }
+        if id == "recovering" {
+            rows.last_mut().unwrap()["status"] = json!("recovering");
+        }
+        if id == "shared" {
+            rows.push(json!({"path":path("other"),"id":id,"cwd":root.0}));
+        }
+        let note = if id == "ordinary" {
+            ""
+        } else {
+            " (throwaway: the tab closes after safe delivery. The conversation stays saved.)"
+        };
+        calls.push(json!({"key":format!("\n/s/opener.jsonl\n{id}"),"tool":"momo_session_open","callerTabId":"main0001",
+            "at":1,"opened":[tab],"result":{"isError":false,"text":format!("Opened session {tab}{note}. It is working on your message.")}}));
+        fates.closed(
+            FatedSession {
+                path: Some(path(id)),
+                ids: vec![tab],
+                opened_by_session: Some(
+                    if id == "mismatch" {
+                        "/s/other.jsonl"
+                    } else {
+                        "/s/opener.jsonl"
+                    }
+                    .into(),
+                ),
+                opened_by_device: Some(String::new()),
+                ..Default::default()
+            },
+            if id == "manual" {
+                fate_by::PERSON
+            } else {
+                fate_by::WORKER_DONE
+            },
+        );
+    }
+    // A native worker stores a provider id in the close and a journal ref in the catalog.
+    let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+    let native = "native-worker";
+    let journal = root
+        .0
+        .join("agent-journals")
+        .join(format!("{}.jsonl", cli_journal_id(backend, native)));
+    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    std::fs::write(journal, "worker history").unwrap();
+    rows.push(json!({"path":codex_ref(native),"id":"native","cwd":root.0,"status":"unknown"}));
+    fates.closed_worker(
+        FatedSession {
+            native_handle: Some(crate::agent::ResumeHandle::new(backend, native)),
+            path: Some(native.into()),
+            ids: vec!["native-tab".into()],
+            ..Default::default()
+        },
+        fate_by::WORKER_DONE,
+        true,
+    );
+    std::fs::write(root.0.join("calls.json"), json!(calls).to_string()).unwrap();
+    let state =
+        json!({"prefsFile":file,"tabs":[tab("another",json!({"sessionPath":path("held")}))]});
+    let start = || {
+        let rows = rows.clone();
+        rig_files(
+            state.clone(),
+            Caps::default(),
+            &files,
+            main_of(move |method, args| match method {
+                "stored" => Some(json!(rows)),
+                "storedMessages" => Some(match args["session"]["id"].as_str().unwrap() {
+                    "typed" => typed_run(),
+                    "unknown" => json!([]),
+                    "waiting" => {
+                        json!([{"role":"assistant","content":[{"type":"toolCall","id":"q","name":"momo_report","arguments":{"kind":"question"}}]},
+                    {"role":"assistant","content":"Waiting.","stopReason":"stop"}])
+                    }
+                    "unanswered" => {
+                        json!([{"role":"user","content":"please check","attribution":"agent"}])
+                    }
+                    "problem" => agent_run("Result: problem — stopped"),
+                    _ => agent_run("Result: ok"),
+                }),
+                _ => None,
+            }),
+        )
+    };
+    let (control, _) = start();
+    finished_item(
+        &control,
+        "active",
+        "working",
+        work(&path("item"), "tab-item"),
+    );
+    control.retire_stored_workers().await;
+    let file = file.to_str().unwrap();
+    assert_eq!(
+        crate::prefs::get(file, "sidebar.archivedSessions").unwrap(),
+        Some(json!(["native", "eligible"]))
+    );
+    crate::prefs::sidebar::update(
+        file,
+        &json!({"op":"set-sessions-archived","ids":["native","eligible"],"archived":false}),
+        "window",
+    )
+    .unwrap();
+    control.host.port().close();
+    drop(control);
+    let (again, _) = start();
+    again.retire_stored_workers().await;
+    assert_eq!(
+        crate::prefs::get(file, "sidebar.archivedSessions").unwrap(),
+        Some(json!([]))
+    );
+}

@@ -509,6 +509,7 @@ impl AgentControl {
                             .filter(|opened| !opened.is_empty()),
                         opened_by_device: legacy.opened_by_device.clone(),
                     },
+                    throwaway: false,
                     state: FateState::Closed,
                     at: legacy.closed_at,
                     by: fate_by::AUTO_CLOSE.to_owned(),
@@ -852,6 +853,7 @@ impl AgentControl {
                         ids: vec![name.clone()],
                         ..FatedSession::default()
                     },
+                    throwaway: false,
                     state: FateState::Deleted,
                     at,
                     by: fate_by::APP.to_owned(),

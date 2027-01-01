@@ -741,7 +741,16 @@ impl AgentControl {
         }
         self.retire_unparented().await;
         self.mem().retiring_unparented = false;
-        self.retire_stored_workers().await;
+        let now = self.now();
+        let due = {
+            let mut mem = self.mem();
+            let due = now >= mem.archive_after;
+            if due {
+                mem.archive_after = now + STORED_RECHECK_MS;
+            }
+            due
+        };
+        self.retire_stored_with_archive(due).await;
     }
 
     /// The workers a relaunch brought back without their opener: the pool keeps that an agent's open made the tab
@@ -1223,9 +1232,186 @@ impl AgentControl {
         None
     }
 
+    fn archive_candidates(&self, only: Option<&str>) -> Vec<SessionFate> {
+        use crate::agentctl::journal::call_journal::recorded_opener;
+
+        let closes = {
+            let fates = self.fates();
+            if fates.damaged {
+                return vec![];
+            }
+            let mut seen = HashSet::new();
+            fates
+                .local_closes()
+                .rev()
+                .filter(|f| {
+                    let session = &f.session;
+                    let path = session.path.as_deref().unwrap_or_default();
+                    only.is_none_or(|wanted| path == wanted)
+                        && seen.insert(path)
+                        && !session.hidden
+                        && f.state == FateState::Closed
+                        && matches!(f.by.as_str(), fate_by::WORKER_DONE | fate_by::AUTO_CLOSE)
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        if closes.iter().all(|f| f.throwaway) {
+            return closes;
+        }
+        let calls = self.calls();
+        let openers = calls
+            .as_ref()
+            .map(|c| c.local_tab_openers())
+            .unwrap_or_default();
+        let tabs = calls
+            .as_ref()
+            .map(|c| c.throwaway_tabs())
+            .unwrap_or_default();
+        closes
+            .into_iter()
+            .filter(|f| {
+                let session = &f.session;
+                f.throwaway
+                    || (session.opened_by_device.as_deref() == Some("")
+                        && session.opened_by_session.is_some()
+                        && recorded_opener(&openers, session.ids.iter().map(String::as_str))
+                            == session.opened_by_session.as_deref()
+                        && session.ids.iter().any(|id| tabs.contains(id.as_str())))
+            })
+            .collect()
+    }
+
+    fn archive_idle(&self, fate: &SessionFate, row: &StoredSession) -> bool {
+        let session = &fate.session;
+        let Some(path) = session.path.as_deref() else {
+            return false;
+        };
+        let state = self.host.state();
+        if !state.enabled
+            || self.fates().of(path, None).as_ref() != Some(fate)
+            || self.owed_saved(path, &row.path)
+            || [path, &row.path].into_iter().any(|name| {
+                wanted(name)
+                    || held(&state.tabs, None, name, file_key(name).as_deref())
+                    || state.deleted_at_path(name, None).is_some()
+            })
+        {
+            return false;
+        }
+        let items = self.items();
+        items.worker_item_finished(
+            None,
+            "",
+            &session.ids,
+            Some(path),
+            |saved| same_local_worker(saved, path) || lists_conversation(&row.path, saved),
+            |_| false,
+        ) != Some(false)
+            && !items
+                .worked_for(&row.path)
+                .any(|(item, finished)| item.is_open() || !finished)
+            && !session
+                .ids
+                .iter()
+                .map(String::as_str)
+                .chain([path, &row.path])
+                .any(|id| items.session_in_use(None, id))
+    }
+
+    /// A close receipt proves collection. Recheck the entire saved history and
+    /// live ownership because a person may have resumed the worker since then.
+    pub(super) async fn archive_throwaways(&self, only: Option<&str>) {
+        let Some(file) = self.host.state().prefs_file.clone() else {
+            return;
+        };
+        let candidates = self.archive_candidates(only);
+        if candidates.is_empty() {
+            return;
+        }
+        let Ok(sidebar) = crate::prefs::get(&file, "sidebar") else {
+            return;
+        };
+        let prefs = sidebar.unwrap_or_default();
+        let skip: HashSet<_> = ["archivedSessions", "restoredSessions"]
+            .iter()
+            .flat_map(|k| prefs[*k].as_array().into_iter().flatten())
+            .filter_map(|v| v.as_str())
+            .collect();
+        let Ok(listed) = self.host.listed_rows(None, None, false).await else {
+            return;
+        };
+        // An archive is keyed only by id. Ambiguous ids could hide a second conversation.
+        // A hosted lane can exist before its tab has a window or a summary.
+        let mut seen = HashSet::new();
+        let mut blocked = HashSet::new();
+        for row in &listed {
+            if !seen.insert(&row.id) || row.held_on_host {
+                blocked.insert(row.id.clone());
+            }
+        }
+        let rows = self.host.state().stored_rows(None, None, listed);
+        for fate in candidates {
+            let Some(path) = fate.session.path.as_deref() else {
+                continue;
+            };
+            let journal = super::super::sessions::native_history_ref(
+                path,
+                fate.session.native_handle.as_ref(),
+            );
+            let mut matches = rows.iter().filter(|row| {
+                journal.as_ref().map_or_else(
+                    || {
+                        same_local_worker(&row.path, path)
+                            || (!path.ends_with(".jsonl") && lists_conversation(&row.path, path))
+                    },
+                    |reference| reference == &row.path,
+                )
+            });
+            let Some(row) = matches.next() else {
+                continue;
+            };
+            if matches.next().is_some()
+                || row.id.is_empty()
+                || blocked.contains(&row.id)
+                || skip.contains(row.id.as_str())
+                || row.hidden
+                || row.bot_chat_id.is_some()
+                || row.history_only
+                || row.tab_id.is_some()
+                || row.elsewhere.is_some()
+                || !matches!(row.status.as_str(), "complete" | "idle" | "unknown")
+                || !self.archive_idle(&fate, row)
+            {
+                continue;
+            }
+            let Some(stamp) = self.stored_worker_stamp(&row.path) else {
+                continue;
+            };
+            let messages = self.host.stored_messages(row).await.unwrap_or_default();
+            let saved = self.worker_ending(Some(path), messages);
+            if saved.input().protected()
+                || !saved.ending.replied
+                || saved.ending.waiting
+                || saved.closed_by("") != fate_by::WORKER_DONE
+                || self.stored_worker_stamp(&row.path) != Some(stamp)
+                || !self.archive_idle(&fate, row)
+            {
+                continue;
+            }
+            if let Err(error) = crate::prefs::ipc::archive_worker(&file, &row.id) {
+                eprintln!("[auto-close] could not archive worker: {}", error.message);
+            }
+        }
+    }
+
     /// Reclaim eligible checkouts of saved workers that no tab holds, keeping their journals. Run on every sweep and after
     /// `momo_item done`/`cancel`. One pass at a time; a call during a pass runs it again after.
     pub async fn retire_stored_workers(&self) {
+        self.retire_stored_with_archive(true).await;
+    }
+
+    async fn retire_stored_with_archive(&self, mut archive: bool) {
         {
             let mut mem = self.mem();
             if mem.retiring_stored.0 {
@@ -1235,6 +1421,10 @@ impl AgentControl {
             mem.retiring_stored = (true, false);
         }
         loop {
+            if archive {
+                self.archive_throwaways(None).await;
+            }
+            archive = true;
             self.retire_stored_pass().await;
             let mut mem = self.mem();
             if !mem.retiring_stored.1 {

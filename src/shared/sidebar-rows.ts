@@ -596,10 +596,12 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 	// Where a session sits never depends on who holds it: selecting a row opens or wakes a tab on it, and a row that
 	// moved then (an archived one leaving the Archived section, a loose child joining its project's rows) moved under
 	// the pointer and took the selection with it (the owner's report, 9 Nov 2026).
+	const hasContent = (session: SessionInfo) =>
+		session.catalogHistory || session.ownerStatus || facts.hasContent(session);
 	const withContent = facts.sessions.filter(
 		session =>
 			!orphanBotRow(facts.botRows, session, facts.botsRoot) &&
-			(session.catalogHistory || session.ownerStatus || facts.hasContent(session)) &&
+			hasContent(session) &&
 			!facts.nested.has(session.path),
 	);
 	// Split before resolving families. A bot has one row of its own, so a worker must never
@@ -903,7 +905,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 				facts.archived.has(session.id) &&
 				!botFolder(session.cwd) &&
 				!botFolderOf(facts.botRows, session, facts.botsRoot) &&
-				facts.hasContent(session),
+				hasContent(session),
 		)
 		.toSorted(byCreated);
 	const folderMissing = new Set<string>();

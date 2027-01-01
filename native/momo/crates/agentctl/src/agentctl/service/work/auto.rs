@@ -691,12 +691,13 @@ impl AgentControl {
                 continue;
             };
             // The opener is gone: the child names its own window.
+            let throwaway = self.mem().throwaway.contains(&child);
             let closed = self.close_resting_child(&child, &tab).await;
             drop(mark);
             if matches!(closed, Ok(TabClose::Closed)) {
                 let fated =
                     self.fated(&tab, opener.as_ref().map(|(p, d)| (p.as_str(), d.as_str())));
-                self.fates().closed(fated, by);
+                self.fates().closed_worker(fated, by, throwaway);
                 // Closing the opener bypasses the ordinary retirement pass. Keep
                 // its orphan's saved session, but reclaim a finished checkout.
                 // A worker no opener names (a relaunch's) leaves its folder to the stored pass, which knows
@@ -1915,6 +1916,8 @@ impl AgentControl {
         {
             return Ok(());
         }
+        // Release discards the in-memory flag before returning.
+        let throwaway = self.mem().throwaway.contains(&tab.tab_id);
         let outcome = self.close_resting_child(&caller.tab_id, tab).await?;
         if outcome != TabClose::Closed {
             return Ok(());
@@ -1927,7 +1930,10 @@ impl AgentControl {
         if path.is_empty() {
             return Ok(());
         }
-        self.remember_closed(tab, Some(caller), by);
+        self.remember_worker_closed(tab, Some(caller), by, throwaway);
+        if throwaway && tab.device.is_none() {
+            self.archive_throwaways(Some(&path)).await;
+        }
         let mut tab_ids = vec![tab.tab_id.clone()];
         tab_ids.extend(tab.former_ids.iter().cloned());
         tab_ids.truncate(MAX_CLOSED_TAB_IDS);
