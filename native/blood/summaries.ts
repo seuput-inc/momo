@@ -1,4 +1,9 @@
-import { isUnsavedSession, unsavedSessionKey } from "../../src/shared/session-summary";
+import {
+	hostedSummaries,
+	isUnsavedSession,
+	type SessionSummary,
+	unsavedSessionKey,
+} from "../../src/shared/session-summary";
 import type { Compare } from "./verify";
 
 export function verifySummaries(compare: Compare) {
@@ -8,4 +13,29 @@ export function verifySummaries(compare: Compare) {
 		key: unsavedSessionKey(path),
 		unsaved: isUnsavedSession({ sessionPath: path }),
 	}));
+	const row = (sessionPath: string, tabId: string, openFor?: string): SessionSummary => ({
+		sessionPath,
+		tabId,
+		openFor,
+		cwd: "/",
+		kind: "agent",
+		status: "ready",
+		agents: [],
+	});
+	const groups = [
+		[],
+		...paths.flatMap((path, i) =>
+			[undefined, "", "device", "기기"].map(device => [
+				row(path, "a", device),
+				row(paths[(i + 1) % paths.length], "b", "peer"),
+				row(path, "c"),
+				row(path, "d", device),
+			]),
+		),
+	];
+	compare(
+		"summary_hosted",
+		groups.map(group => group.map(({ sessionPath, openFor }) => ({ sessionPath, openFor }))),
+		(_, i) => hostedSummaries(groups[i]).map(session => groups[i].indexOf(session)),
+	);
 }

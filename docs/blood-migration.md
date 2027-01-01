@@ -1045,3 +1045,4 @@ candidate still needs macOS and Windows checks before handoff for dev.
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | summary_key | unsavedSessionKey and isUnsavedSession | 70 | 25.58 | change prefix |
+| summary_hosted | hostedSummaries | 281 | 104.60 | invert unsaved filter |
