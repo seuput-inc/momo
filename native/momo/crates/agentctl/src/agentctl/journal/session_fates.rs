@@ -60,6 +60,7 @@ impl FateState {
 pub struct SessionFate {
     pub session: FatedSession,
     pub state: FateState,
+    pub throwaway: bool,
     /// Epoch ms; 0 when the record predates this file.
     pub at: f64,
     /// Who closed or deleted it, in words an agent reads; "" when unknown.
@@ -84,6 +85,9 @@ impl SessionFate {
             map.insert("device".into(), device.clone().into());
         }
         map.insert("title".into(), session.title.clone().into());
+        if self.throwaway {
+            map.insert("throwaway".into(), true.into());
+        }
         if session.hidden {
             map.insert("hidden".into(), true.into());
         }
@@ -138,6 +142,7 @@ pub fn parse_fate(value: &Value) -> Option<SessionFate> {
             opened_by_device: string(fields, "openedByDevice").map(str::to_owned),
         },
         state,
+        throwaway: fields.get("throwaway") == Some(&Value::Bool(true)),
         at: number(fields, "at").unwrap_or(0.0),
         by: string(fields, "by").unwrap_or("").to_owned(),
     })
@@ -287,17 +292,26 @@ impl SessionFates {
 
     /// Its tab closed and the session stays saved. A deleted session stays deleted: a late close never revives it.
     pub fn closed(&mut self, session: FatedSession, by: &str) {
-        let at = (self.now)();
-        self.put(session, FateState::Closed, by, at);
+        self.closed_worker(session, by, false);
+    }
+
+    pub(crate) fn closed_worker(&mut self, session: FatedSession, by: &str, throwaway: bool) {
+        self.put(session, FateState::Closed, by, (self.now)(), throwaway);
+    }
+
+    pub(crate) fn local_closes(&self) -> impl DoubleEndedIterator<Item = &SessionFate> {
+        self.fates
+            .iter()
+            .filter(|f| f.session.device.is_none() && f.session.path.is_some())
     }
 
     /// It was deleted; `at` when the delete is older than this call (a tombstone's time).
     pub fn deleted(&mut self, session: FatedSession, by: &str, at: Option<f64>) {
         let at = at.unwrap_or_else(|| (self.now)());
-        self.put(session, FateState::Deleted, by, at);
+        self.put(session, FateState::Deleted, by, at, false);
     }
 
-    fn put(&mut self, session: FatedSession, state: FateState, by: &str, at: f64) {
+    fn put(&mut self, session: FatedSession, state: FateState, by: &str, at: f64, throwaway: bool) {
         let (named_path, named_device, named_ids) = (
             session.path.clone(),
             session.device.clone(),
@@ -374,6 +388,7 @@ impl SessionFates {
                 ..session
             },
             state,
+            throwaway,
             at,
             by: by.to_owned(),
         };

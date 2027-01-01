@@ -243,11 +243,21 @@ impl AgentControl {
         opener: Option<&ControlTab>,
         by: &str,
     ) {
+        self.remember_worker_closed(tab, opener, by, false);
+    }
+
+    pub(in crate::agentctl::service) fn remember_worker_closed(
+        &self,
+        tab: &ControlTab,
+        opener: Option<&ControlTab>,
+        by: &str,
+        throwaway: bool,
+    ) {
         let Some(path) = tab.session_path.as_deref().filter(|path| !path.is_empty()) else {
             return;
         };
         let fated = self.fated(tab, opener.and_then(ControlTab::saved_identity));
-        self.fates().closed(fated, by);
+        self.fates().closed_worker(fated, by, throwaway);
         if let Some(opener) = opener {
             let mut mem = self.mem();
             let key = receiver_key(path, tab.device.as_deref());

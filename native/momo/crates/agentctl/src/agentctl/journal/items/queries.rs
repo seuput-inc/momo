@@ -492,7 +492,7 @@ impl Items {
         })
     }
 
-    pub(super) fn session_in_use(&self, device: Option<&str>, name: &str) -> bool {
+    pub(crate) fn session_in_use(&self, device: Option<&str>, name: &str) -> bool {
         self.session_rows(device, name).any(ItemRecord::is_open)
     }
 

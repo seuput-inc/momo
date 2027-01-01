@@ -302,8 +302,9 @@ pub fn update(file: &str, sight: &Sight, raw: &Value, from: &str) -> Result<Appl
             return None;
         }
         state.extend(moved);
+        let stored = super::persist(state, &scoped);
         applied = Some(scoped);
-        Some(Value::Object(state))
+        Some(stored)
     })?;
     if refused {
         return Err(unavailable());

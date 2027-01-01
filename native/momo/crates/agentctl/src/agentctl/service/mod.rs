@@ -206,6 +206,8 @@ pub struct Mem {
     pub sweeping: HashSet<String>,
     /// A `retire_stored_workers` pass is in flight, and whether another was asked for meanwhile.
     pub retiring_stored: (bool, bool),
+    /// Next periodic archive scan. Item completion and tab release bypass this delay.
+    pub archive_after: f64,
     /// A sweep's `retire_unparented` pass is in flight: the next sweep's skips it.
     pub retiring_unparented: bool,
     /// Finished items' worker sessions (`device`, session) a stored pass or an orphan's retirement judged, and when

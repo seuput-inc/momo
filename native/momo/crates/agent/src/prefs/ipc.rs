@@ -95,13 +95,23 @@ pub fn on_key_changed(run: fn(&str)) {
 }
 
 fn changed(ctx: &IpcContext, effect: Value) {
+    notify_change(ctx.caller.window, effect);
+}
+
+pub fn archive_worker(file: &str, id: &str) -> Result<(), Fault> {
+    if super::sidebar::archive_worker(file, id)? {
+        notify_change(
+            None,
+            json!({"key": super::sidebar::KEY, "refreshProjects": true, "log": null}),
+        );
+    }
+    Ok(())
+}
+
+fn notify_change(window: Option<i64>, effect: Value) {
     // The private mirror receives extra effects such as logging information.
     // Other pages receive only the key and read their own preference overlay.
-    momo_remote::pages::broadcast_except(
-        "prefs:changed",
-        json!({"key":effect["key"]}),
-        ctx.caller.window,
-    );
+    momo_remote::pages::broadcast_except("prefs:changed", json!({"key":effect["key"]}), window);
     if let (Some(run), Some(key)) = (KEY_CHANGED.get(), effect["key"].as_str()) {
         run(key);
     }
@@ -110,10 +120,7 @@ fn changed(ctx: &IpcContext, effect: Value) {
     {
         run();
     }
-    publish(
-        "prefs.changed",
-        json!({"window":ctx.caller.window,"effect":effect}),
-    );
+    publish("prefs.changed", json!({"window":window,"effect":effect}));
 }
 
 /// Resolve the UI language from the stored choice, then the shell's app locale (mainT).

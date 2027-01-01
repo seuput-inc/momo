@@ -1657,14 +1657,22 @@ impl Host {
         query: Option<&str>,
         for_agents: bool,
     ) -> R<Vec<StoredSession>> {
-        let rows: Vec<ListedSession> = self
-            .ask(
-                "stored",
-                json!({ "device": device, "query": query, "forAgents": for_agents }),
-            )
-            .await?;
+        let rows = self.listed_rows(device, query, for_agents).await?;
         // The answer carries main's snapshot of the same moment: the summaries the rows are read against.
         Ok(self.state().stored_rows(device, query, rows))
+    }
+
+    pub(super) async fn listed_rows(
+        &self,
+        device: Option<&str>,
+        query: Option<&str>,
+        for_agents: bool,
+    ) -> R<Vec<ListedSession>> {
+        self.ask(
+            "stored",
+            json!({ "device": device, "query": query, "forAgents": for_agents }),
+        )
+        .await
     }
 
     /// `sessionPace(session)`: how a session spent its time (`sessions/pace.rs`); None when unreadable. Always None

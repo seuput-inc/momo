@@ -128,6 +128,25 @@ function project(viewer: Viewer, overrides: Partial<SidebarFacts> = {}) {
 const VIEWERS: Viewer[] = ["local-mac", "remote-mac", "remote-windows"];
 
 describe.each(VIEWERS)("finished workers on %s", viewer => {
+	it("keeps archived workers restorable without an empty temporary folder", () => {
+		const native = info(worker.path, "/private/tmp", {
+			catalogHistory: true,
+			messageCount: 0,
+			firstMessage: "",
+			title: "",
+			status: "unknown",
+		});
+		const saved = info("/s/check.jsonl", "/private/tmp", { id: "check" });
+		const sessions = [native, saved, human];
+		const archived = new Set(sessions.map(s => s.id));
+		const rows = project(viewer, { sessions, archived });
+		expect(rows.groups.map(group => group.cwd)).toEqual([PROJECT]);
+		expect(rows.archived.map(row => row.id).sort()).toEqual([...archived].sort());
+		archived.delete(saved.id);
+		const restored = project(viewer, { sessions, archived });
+		expect(restored.groups.find(group => group.cwd === saved.cwd)?.sessions).toEqual([saved]);
+	});
+
 	it("keeps 743 conversations searchable after 13 of 99 tabs close and after reload", () => {
 		const sessions = Array.from({ length: 743 }, (_, i) =>
 			info(`/s/${i}.jsonl`, PROJECT, {

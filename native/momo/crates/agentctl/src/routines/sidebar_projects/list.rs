@@ -246,6 +246,11 @@ impl List {
             if cwd.is_empty()
                 || row["kind"] == "chat"
                 || row["botChatId"].as_str().is_some_and(|id| !id.is_empty())
+                || (row["heldOnHost"] != true
+                    && row["tabId"].is_null()
+                    && row["id"]
+                        .as_str()
+                        .is_some_and(|id| inputs.archived.contains(id)))
                 || !has_content(row)
                 || inputs.roots.chat(cwd)
                 || inputs.roots.bot(cwd)
@@ -382,6 +387,7 @@ pub(super) struct Inputs<'a> {
     pub catalog: &'a Catalog,
     pub folders: &'a Folders,
     pub now: f64,
+    pub archived: HashSet<&'a str>,
     pub pinned: &'a [String],
     pub foreign: &'a [String],
 }

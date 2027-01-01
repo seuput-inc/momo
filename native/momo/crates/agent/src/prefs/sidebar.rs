@@ -334,6 +334,12 @@ pub fn read(value: Option<&Value>) -> Map<String, Value> {
         "archivedSessions".into(),
         strings(&string_list(field("archivedSessions"))),
     );
+    if let Some(restored) = field("restoredSessions") {
+        out.insert(
+            "restoredSessions".into(),
+            strings(&string_list(Some(restored))),
+        );
+    }
     out.insert("railPins".into(), valid_rail_pins(field("railPins")));
     out.insert(
         "agentHidden".into(),
@@ -597,6 +603,24 @@ fn changed(current: Option<&Value>, change: &Change, now: f64) -> Option<Map<Str
     Some(state)
 }
 
+/// Keep the worker veto in the stored blob, outside the shared layout patch.
+/// Both local and paired writes record it under the same lock as the restore.
+fn persist(mut state: Map<String, Value>, change: &Change) -> Value {
+    if let Change::SetSessionsArchived {
+        ids,
+        archived: false,
+    } = change
+    {
+        let restored = unique(
+            list_of(&state, "restoredSessions")
+                .into_iter()
+                .chain(ids.iter().cloned()),
+        );
+        state.insert("restoredSessions".into(), strings(&restored));
+    }
+    Value::Object(state)
+}
+
 /// Applies one change (`raw`, as the page sent it) to the stored blob, writing it only when something moved. A
 /// payload that is not a change is refused and leaves the blob alone.
 pub fn update(file: &str, raw: &Value, from: &str) -> Result<Applied, Fault> {
@@ -609,7 +633,7 @@ pub fn update(file: &str, raw: &Value, from: &str) -> Result<Applied, Fault> {
     super::update(file, KEY, |current| {
         let next = changed(current, &change, now_ms())?;
         moved = true;
-        Some(Value::Object(next))
+        Some(persist(next, &change))
     })?;
     Ok(if moved {
         Applied {
@@ -622,6 +646,31 @@ pub fn update(file: &str, raw: &Value, from: &str) -> Result<Applied, Fault> {
             log: None,
         }
     })
+}
+
+/// Check the restore veto under the same store lock as the archive.
+pub(super) fn archive_worker(file: &str, id: &str) -> Result<bool, Fault> {
+    let mut moved = false;
+    super::update(file, KEY, |current| {
+        if current.is_some_and(|state| {
+            state["restoredSessions"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|v| v == id))
+        }) {
+            return None;
+        }
+        let next = changed(
+            current,
+            &Change::SetSessionsArchived {
+                ids: vec![id.to_owned()],
+                archived: true,
+            },
+            now_ms(),
+        )?;
+        moved = true;
+        Some(Value::Object(next))
+    })?;
+    Ok(moved)
 }
 
 /// The resolved spelling of a workspace a page touched, so one folder keeps one recency key: omp 19.4.1 reports

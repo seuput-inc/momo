@@ -275,6 +275,33 @@ impl CallJournal {
         openers
     }
 
+    /// Older closes had no throwaway bit. Match the note on this tab's own
+    /// successful result line, never a sibling in the same batch.
+    pub(crate) fn throwaway_tabs(&self) -> std::collections::HashSet<&str> {
+        let mut tabs = std::collections::HashSet::new();
+        for record in &self.records {
+            if record.tool != "momo_session_open" || Self::local_caller(record).is_none() {
+                continue;
+            }
+            let Some(result) = record.result.as_ref().filter(|r| !r.is_error) else {
+                continue;
+            };
+            for line in result.text.lines() {
+                let Some((id, rest)) = line
+                    .strip_prefix("Opened session ")
+                    .and_then(|s| s.split_once(' '))
+                else {
+                    continue;
+                };
+                if record.opened.iter().flatten().any(|tab| tab == id)
+                    && rest.contains("throwaway: the tab closes after safe delivery. The conversation stays saved.)") {
+                    tabs.insert(id);
+                }
+            }
+        }
+        tabs
+    }
+
     /// A local receipt ties a Home to the tab that actually opened a worker.
     /// Restoration can change the tab id, so its saved former ids count too.
     pub(crate) fn opened_from(&self, session: &str, tab: &str, former: &[String]) -> bool {
