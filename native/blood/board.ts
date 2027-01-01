@@ -6,25 +6,33 @@ import {
 	itemReason,
 	statusName,
 } from "../../src/renderer/components/bots/items/item-status";
-import { ITEM_STAGES, ITEM_STATUSES, WORKER_STARTS } from "../../src/shared/bots";
+import { ITEM_LANDINGS, ITEM_STAGES, ITEM_STATUSES, ITEM_WORKER_PRESENCE, WORKER_STARTS } from "../../src/shared/bots";
 import type { Compare } from "./verify";
 
 export function verifyBoard(compare: Compare) {
 	const workers: (HomeWork | undefined)[] = [undefined, ...WORKER_STARTS, "running", "review", "reviewing", "merge"];
 	const states = ITEM_STATUSES.flatMap(status => workers.map(work => ({ status, work })));
 	const staged = states.flatMap(state => [undefined, ...ITEM_STAGES].map(stage => ({ ...state, stage })));
-	compare("board_work", staged, row => boardWork(row, row.work) ?? null);
+	const landings = staged
+		.filter(r => r.status === "working" || r.status === "done")
+		.flatMap(r => ITEM_LANDINGS.map(landing => ({ ...r, landing })));
+	compare("board_work", [...staged, ...landings], row => boardWork(row, row.work) ?? null);
 
 	const flags = [false, true];
-	const groups = states.flatMap(state =>
+	const groups = [...states, ...ITEM_STATUSES.map(status => ({ status, work: "done" as const }))].flatMap(state =>
 		flags.flatMap(snoozed => flags.map(paused => ({ ...state, snoozed, paused }))),
 	);
 	compare("board_group", groups, r => itemGroup(r.status, r.work, r.snoozed, r.paused));
 
 	const key = (value: string) => value;
-	compare("board_caption", groups, r => {
+	const captions = groups.flatMap(row => [
+		row,
+		...ITEM_LANDINGS.map(landing => ({ ...row, landing })),
+		...(!row.work ? ITEM_WORKER_PRESENCE.map(workerPresence => ({ ...row, workerPresence })) : []),
+	]);
+	compare("board_caption", captions, r => {
 		const display = displayStatus(r.status, r.work, r.snoozed, r.paused);
-		return { display, label: statusName(display, key), reason: itemReason(r.status, r.work, r.paused, key) ?? null };
+		return { display, label: statusName(display, key), reason: itemReason(r, r.work, r.paused, key) ?? null };
 	});
 
 	const ranks = [
@@ -39,7 +47,7 @@ export function verifyBoard(compare: Compare) {
 	});
 
 	const now = 1000;
-	const lists = staged.flatMap(state =>
+	const lists = [...staged, ...landings.filter(r => r.stage === "merge" && !r.work)].flatMap(state =>
 		flags.flatMap(paused =>
 			[undefined, 999, 1000, 1001, 1002].map(until => {
 				const row = { ...state, paused, until };

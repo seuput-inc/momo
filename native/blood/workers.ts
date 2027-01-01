@@ -10,6 +10,7 @@ import {
 	ITEM_LINK_KINDS,
 	ITEM_LINK_STATES,
 	ITEM_STATUSES,
+	ITEM_WORKER_PRESENCE,
 	type Item,
 	WORKER_STARTS,
 } from "../../src/shared/bots";
@@ -130,11 +131,15 @@ export function verifyWorkers(compare: Compare) {
 	for (const pair of pairs)
 		for (const reviewPassed of flags)
 			for (const workerDone of flags) listed.push({ item: { ...base, reviewPassed, workerDone }, pair });
+	for (const pair of pairs.filter(p => workerMark(p.worker) === "review" && !p.reviewer))
+		for (const workerPresence of ITEM_WORKER_PRESENCE)
+			listed.push({ item: { ...base, workerPresence, reviewPassed: true }, pair });
 	compare(
 		"worker_listed",
 		listed.map(({ item, pair }) => ({
 			item: completion(item),
 			passed: !!item.reviewPassed,
+			presence: item.workerPresence,
 			worker: pack(pair.worker),
 			reviewer: pack(pair.reviewer),
 		})),

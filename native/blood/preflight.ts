@@ -1,12 +1,14 @@
-// Opt-in artifact replay only. Run with a trusted, locally built pilot.
+// Opt-in artifact replay only. Run with a trusted, locally built pilot or Momo CLI.
 import { execFileSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import sharp from "sharp";
 import { screenshotBitmap } from "../../e2e/screenshot-bitmap";
+import { artifactProblems } from "../../scripts/verify-no-node";
+import { packageLayout } from "./package-layout";
 
 const [mode, executable, ...files] = process.argv.slice(2);
-if (!executable || !files.length) throw new Error("Expected mode, pilot binary and one or more input files");
+if (!executable || !files.length) throw new Error("Expected mode, verifier binary and one or more input files");
 
 function run(input: Buffer | string): unknown {
 	return JSON.parse(
@@ -20,6 +22,12 @@ function run(input: Buffer | string): unknown {
 }
 
 async function replay(file: string) {
+	if (mode === "package") {
+		const root = resolve(file);
+		const layout = packageLayout(executable, root);
+		const problems = artifactProblems(root, layout);
+		return { pass: problems.length === 0, report: { ...layout, problems } };
+	}
 	if (mode === "node") {
 		const pending = [file];
 		const forbidden: string[] = [];

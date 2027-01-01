@@ -5,13 +5,17 @@ struct Caption { display: str, label: str, reason: Option<str> }
 
 fn explanation(r: pilots.board_group.Row) -> Option<str> {
     // A pause explanation ignores the independent snooze clock.
-    if r.status == "working" && r.paused {
-        let active = r.clone()
-        active.snoozed = false
-        if pilots.board_group.group(active) == "waiting" { return .Some("bots.items.paused") }
-    }
+    let active = r.clone()
+    active.snoozed = false
+    let status = pilots.board_group.group(active)
+    if r.status == "working" && r.paused && status == "waiting" { return .Some("bots.items.paused") }
     if r.work == .Some("starting") { return .Some("bots.inspector.itemStarting") }
     if r.work == .Some("queued") { return .Some("bots.items.queued") }
+    if (status == "done" || status == "merge") && r.landing == "unknown" { return .Some("bots.items.landing.unknown") }
+    if status == "done" && r.landing == "unpublished" { return .Some("bots.items.landing.unpublished") }
+    if status == "working" && r.work is .None && !r.workerPresence.is_empty() {
+        return .Some("bots.items.worker.${r.workerPresence}")
+    }
     .None
 }
 

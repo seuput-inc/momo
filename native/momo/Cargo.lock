@@ -1549,6 +1549,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "momo-checks",
+ "momo-package-probe",
  "serde",
  "serde_json",
  "tokio",
@@ -1585,6 +1586,10 @@ dependencies = [
  "yaml-edit",
  "zip",
 ]
+
+[[package]]
+name = "momo-package-probe"
+version = "0.1.0"
 
 [[package]]
 name = "momo-remote"

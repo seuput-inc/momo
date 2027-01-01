@@ -2,7 +2,7 @@ namespace pilots.worker_listed
 
 @derive(std.Json)
 struct Row {
-    item: pilots.worker_done.Item, passed: bool,
+    item: pilots.worker_done.Item, passed: bool, presence: str = "",
     worker: Option<pilots.worker_mark.Worker> = .None,
     reviewer: Option<pilots.worker_mark.Worker> = .None,
 }
@@ -25,9 +25,10 @@ fn listed(q: Row) -> Option<str> {
     if q.reviewer is .Some(r) && r.state == "working" { return .Some("reviewing") }
     if !q.item.startup.is_empty() { return .Some(q.item.startup.clone()) }
     if pilots.worker_live.active(q.item.activity) { return .Some("running") }
-    if mark == .Some("review") || pilots.worker_done.done(q.item) {
-        return if q.passed { .Some("merge") } else { .Some("review") }
-    }
+    let idle = mark == .Some("review") && q.presence != "notStarted" && q.presence != "missing"
+    if q.passed && (idle || pilots.worker_done.done(q.item)) { return .Some("merge") }
+    if q.worker is .Some(w) && w.reviewer { return .Some("review") }
+    if q.reviewer is .Some(other_worker) && other_worker.reviewer { return .Some("review") }
     .None
 }
 
@@ -44,4 +45,11 @@ test "planned startup" {
     let a = pilots.worker_live.Activity { live: false, links: [] }
     let item = pilots.worker_done.Item { status: "planned", startup: "queued", activity: a, reported: false, events: [] }
     assert listed(Row { item: item, passed: false }) == .Some("queued")
+}
+
+test "missing workers do not advance an idle branch to merge" {
+    let a = pilots.worker_live.Activity { live: false, links: [] }
+    let item = pilots.worker_done.Item { status: "working", activity: a, reported: false, events: [] }
+    let w = pilots.worker_mark.Worker { state: "idle", reviewer: false, branch: true }
+    assert listed(Row { item, passed: true, worker: .Some(w), presence: "missing" }) is .None
 }

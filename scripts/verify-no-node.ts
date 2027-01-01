@@ -200,13 +200,13 @@ const BUNDLED_BROWSER = new Set([
 	"brave.exe",
 ]);
 
-export function artifactProblems(app: string): string[] {
+export function artifactProblems(app: string, layout?: { resources: string; executable: string }): string[] {
 	if (!fs.existsSync(app)) return [`${app} does not exist`];
-	const resources = resourcesOf(app);
+	const resources = layout?.resources ?? resourcesOf(app);
 	if (!fs.statSync(resources, { throwIfNoEntry: false })?.isDirectory())
 		return [`${app} has no resources folder (${resources})`];
 	const problems: string[] = [];
-	const executables = [executableOf(app)];
+	const executables = [layout?.executable ?? executableOf(app)];
 	if (path.basename(resources) === "Resources") executables.push(path.join(app, "Contents", "MacOS", "Momo"));
 	for (const executable of executables) {
 		if (!fs.statSync(executable, { throwIfNoEntry: false })?.isFile())

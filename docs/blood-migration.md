@@ -1,15 +1,45 @@
 # Rust and Blood pilots for Momo tooling (#1409)
 
-These experiments run only on `feat/blood-migration`. Keep the TypeScript functions
-as the source of truth and compare their outputs on synthetic inputs. Nothing here
-runs in the app, packaging pipeline, app Rust workspace, default checks or CI. Exclude authentication,
-security, cryptography, TLS, and core data storage. Never use live session or lock data.
+## v0.18.76 integration candidate
+
+The Momo CLI links [momo-package-probe](../native/momo/crates/package-probe/Cargo.toml).
+Its offline `package-layout <app-folder>` command returns JSON with the resource
+directory and long-lived executable. It resolves paths even for incomplete trees.
+The local [package preflight](../native/blood/preflight.ts) uses those paths for
+the full [artifact scan](../scripts/verify-no-node.ts). It never launches the
+inspected package. Supply a trusted CLI built from this checkout.
+
+Blood remains optional source tooling. The 375 pilots, replay driver and
+[fixture verifier](../native/blood/verify.ts) stay out of the app, build and
+required release checks. The compiler is installed separately. Keep the
+[Blood 0.0.28 MIT notice](../native/blood/BLOOD-LICENSE.txt) with toolchain
+copies and retain upstream third-party and Unicode notices. See milestone 76
+for the screen, preview, renderer, usage and Node filename checks.
+
+From the repository root on the Mac mini, set `MOMO_SCRATCH_DIR` to a private
+temporary folder and `STAGED_APP` to a package directory.
+
+```sh
+export CARGO_TARGET_DIR="/Volumes/BACKUP/momo-build/${PWD##*/}/target"
+(cd native/momo && cargo build --locked -p momo-cli)
+cli="$CARGO_TARGET_DIR/debug/momo"
+bun native/blood/package-parity.ts "$cli"
+bun native/blood/preflight.ts package "$cli" "${STAGED_APP:?}"
+```
+
+On Windows use a local Cargo target directory and `debug/momo.exe`. Cargo tests
+cover both path conventions without invoking Bun or Blood. The separate parity
+check invokes the real CLI for 144 fixtures and compares both paths with the
+TypeScript reference. Together with the 492,362 Blood comparisons this gives
+492,506 cases, including 1,674 additional cases for landing and worker state.
+Platform packaging, launch checks and timing still belong to the
+release workflow.
 
 ## Parallel migration from milestone 15
 
 Choose Rust for native file access, OS behavior and cross-platform deployment contracts.
-Keep these helpers in a small, independent crate under `native/blood/rust` with its own
-retained Cargo target directory. Production authentication, security, cryptography, TLS
+The original standalone crate now shares the native workspace and its incremental
+cache. Production authentication, security, cryptography, TLS
 and durable application data stay with Rust owners and outside these pilots.
 
 Use Blood for deterministic computation, parsers, layout and internal validation. Preserve
@@ -21,12 +51,12 @@ first and defer Cargo. Never rebuild the app workspace for a pilot.
 | Rust | 0 isolated modules | Resolve resources and executables in synthetic package trees from `scripts/verify-no-node.ts` | Targeted offline check, tests, formatting, Clippy, TS parity and one-line rebuild timings |
 | Blood | 68 modules, 39,855 comparisons, 136 native tests | Search query normalization, listbox navigation, keyboard geometry and Markdown fences | Native build and tests, zero lint findings, TS parity and one-line check timing |
 
-The counts cover isolated pilots only. The app still uses its existing implementations.
+These historical counts cover the original isolated pilots.
 For a future Windows x64 run, use the native ZIP and prerequisites below on a Windows
 machine, then run the same fixture verifiers and Rust crate tests there. Record build,
-test and incremental times separately. Before any runtime connection, test a standalone
+test and incremental times separately. Before any Blood runtime connection, test a standalone
 child process with synthetic inputs, bounded output, timeouts and a TypeScript fallback
-for missing or incompatible binaries. Windows execution and runtime wiring remain pending.
+for missing or incompatible binaries. Blood runtime wiring remains pending.
 
 ## Toolchain decision
 
@@ -487,26 +517,18 @@ The Blood timings use one check after changing one line in a warmed scratch copy
 
 ### Rust package layout
 
-The [standalone crate](../native/blood/rust/Cargo.toml) has no third-party dependencies.
-Its input is a normalized package root. The integration test uses Bun on PATH and
-`MOMO_SCRATCH_DIR` to compare both paths without starting any app. Separate parents
-keep the case variants distinct on case-insensitive volumes. The cases include missing
-roots, renamed bundles, resources entries that are files, and both directory layouts.
-These are macOS arm64 measurements with 108 shell paths and 36 Windows-style executable
-paths. Native Windows testing and a recursive package inventory remain follow-ups.
-
-From the repository root, use the installed Rust 1.100.1 toolchain and keep the crate cache.
-
-```sh
-cargo check --offline --locked --manifest-path native/blood/rust/Cargo.toml -p momo-package-probe
-cargo test --offline --locked --manifest-path native/blood/rust/Cargo.toml -p momo-package-probe
-```
+The [workspace crate](../native/momo/crates/package-probe/Cargo.toml) has no third-party
+dependencies. The [parity fixtures](../native/blood/package-parity.ts) use separate
+parents for case variants on case-insensitive volumes. They cover missing roots,
+renamed bundles, resource entries that are files and both layouts. The original
+macOS arm64 run produced 108 shell paths and 36 Windows-style executable paths.
+Use the integration commands above to repeat the comparison.
 
 In a fresh scratch copy of the manifest, lockfile and source with incremental compilation
 enabled, the initial check took 238.22 ms and the first `cargo test --lib` took 449.57 ms.
 After the single-line edit, the same commands took 129.98 ms and 460.88 ms respectively.
 Each number is one wall-clock sample including Cargo startup, excluding admission wait.
-The separate full crate test includes the TypeScript comparison.
+The original standalone test included the TypeScript comparison.
 
 | Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
 | --- | ---: | ---: | ---: | ---: |
