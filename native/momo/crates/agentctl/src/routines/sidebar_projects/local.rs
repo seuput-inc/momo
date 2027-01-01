@@ -518,7 +518,8 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         let (events, _output, _pushes) = Events::capture();
-        let cwd = |leaf| root.path().join(leaf).to_string_lossy().into_owned();
+        let base: PathBuf = crate::fs::disk::spelled(&root.path().canonicalize().unwrap()).into();
+        let cwd = |leaf| base.join(leaf).to_string_lossy().into_owned();
         for leaf in ["tmp", "held", "registered"] {
             std::fs::create_dir(cwd(leaf)).unwrap();
         }
