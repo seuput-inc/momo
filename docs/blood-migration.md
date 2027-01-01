@@ -1048,3 +1048,15 @@ candidate still needs macOS and Windows checks before handoff for dev.
 | summary_hosted | hostedSummaries | 281 | 104.60 | invert unsaved filter |
 | summary_failure | failureOf and isSessionDown | 120 | 30.42 | mark ready as down |
 | summary_agent | summaryAgentSnapshot | 972 | 64.30 | shift last update |
+| summary_apply | applySummaryChange | 2,960 | 36.33 | invert base check |
+
+The apply pilot reuses catalog_version for full snapshots. It compares the
+result version and ordered path/tab ID pairs. A mismatched delta returns null.
+The agent fixtures cover absent, empty and populated optional strings.
+Eleven heavy jobs were waiting with 7.5 GiB free at startup. Rust and Windows
+validation remain pending for the first integration candidate.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 4,403 | 177 | 138,392 |

@@ -1,12 +1,15 @@
 import {
+	applySummaryChange,
 	failureOf,
 	hostedSummaries,
 	isSessionDown,
 	isUnsavedSession,
 	type SessionSummary,
 	type SummaryAgent,
+	type SummaryDelta,
 	summaryAgentSnapshot,
 	unsavedSessionKey,
+	type VersionedSummaries,
 } from "../../src/shared/session-summary";
 import type { Compare } from "./verify";
 
@@ -80,4 +83,38 @@ export function verifySummaries(compare: Compare) {
 		}
 	}
 	compare("summary_agent", agents, summaryAgentSnapshot);
+	const versions = ["a.1", "a.2", "a.10", "b.1"];
+	const updates: { held: VersionedSummaries | null; change: SummaryDelta | VersionedSummaries }[] = [];
+	const snapshots = [
+		[],
+		[row("a", "old")],
+		[row("b", "b"), row("a", "old"), row("b", "last")],
+		[row("tab:🍑", "t"), row("", "empty")],
+	];
+	for (const current of [null, ...versions]) {
+		for (const sessions of snapshots) {
+			const held = current === null ? null : { version: current, sessions };
+			for (const version of versions) {
+				updates.push({ held, change: { version, sessions: [row("new", "full")] } });
+				for (const base of versions) {
+					for (const remove of [[], ["b", "b"], ["a", "missing", ""]]) {
+						for (const set of [[], [row("a", "new")], [row("c", "first"), row("b", "new"), row("c", "last")]]) {
+							updates.push({ held, change: { base, version, remove, set } });
+						}
+					}
+				}
+			}
+		}
+	}
+	const compact = ({ sessionPath, tabId }: SessionSummary) => ({ sessionPath, tabId });
+	const project = (copy: VersionedSummaries | null) =>
+		copy && { version: copy.version, sessions: copy.sessions.map(compact) };
+	compare(
+		"summary_apply",
+		updates.map(({ held, change }) => ({
+			held: project(held),
+			change: "sessions" in change ? project(change) : { ...change, set: change.set.map(compact) },
+		})),
+		(_, i) => project(applySummaryChange(updates[i].held, updates[i].change)),
+	);
 }

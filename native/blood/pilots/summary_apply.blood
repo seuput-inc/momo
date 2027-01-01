@@ -1,0 +1,60 @@
+namespace pilots.summary_apply
+
+@derive(std.Json)
+struct Row { sessionPath: str, tabId: str }
+
+@derive(std.Json)
+struct CopyState { version: str, sessions: Vec<Row> }
+
+@derive(std.Json)
+struct Change {
+    version: str, sessions: Option<Vec<Row>> = .None,
+    base: str = "", set: Vec<Row> = [], remove: Vec<str> = []
+}
+
+@derive(std.Json)
+struct Update { held: Option<CopyState>, change: Change }
+
+fn apply(input: Update) -> Option<CopyState> {
+    let c = input.change
+    if c.sessions is .Some(rows) {
+        if input.held is .Some(current) {
+            if pilots.catalog_version.older(pilots.catalog_version.Pair {
+                a: c.version.clone(), b: current.version.clone()
+            }) { return input.held.clone() }
+        }
+        return .Some(CopyState { version: c.version.clone(), sessions: rows.clone() })
+    }
+    let .Some(held) = input.held else { return .None }
+    if held.version != c.base { return .None }
+
+    // Map overwrites keep their slot. Delete then insert appends a new slot.
+    let removed = Set.new<str>()
+    for path in c.remove { removed.insert(path.clone()) }
+    let sessions = Vec.new<Row>()
+    let positions = Map.new<str, u64>()
+    for i in 0..held.sessions.len() + c.set.len() {
+        let from_base = i < held.sessions.len()
+        let row = if from_base { held.sessions[i] } else { c.set[i - held.sessions.len()] }
+        if from_base && removed.contains(row.sessionPath) { continue }
+        if positions.lookup(row.sessionPath) is .Some(slot) {
+            sessions[slot] = row.clone()
+        } else {
+            positions.insert(row.sessionPath.clone(), sessions.len())
+            sessions.push(row.clone())
+        }
+    }
+    .Some(CopyState { version: c.version.clone(), sessions: move sessions })
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Update, Option<CopyState>>(apply)?
+}
+
+test "a missing base requires a fresh read" {
+    assert apply(Update { held: .None, change: Change { version: "e.2", base: "e.1" } }) is .None
+}
+
+test "an empty full answer is still a snapshot" {
+    assert apply(Update { held: .None, change: Change { version: "e.1", sessions: .Some([]) } }) is .Some(_)
+}

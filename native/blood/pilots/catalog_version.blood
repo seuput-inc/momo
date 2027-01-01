@@ -1,7 +1,7 @@
 namespace pilots.catalog_version
 
 @derive(std.Json)
-struct Pair { a: str, b: str }
+pub struct Pair { a: str, b: str }
 
 // The catalog emits decimal counters. JS Number("") is zero.
 fn counter(parts: Vec<str>) -> Option<f64> {
@@ -11,7 +11,7 @@ fn counter(parts: Vec<str>) -> Option<f64> {
     .Some(n)
 }
 
-fn older(pair: Pair) -> bool {
+pub fn older(pair: Pair) -> bool {
     let a = pair.a.split(".")
     let b = pair.b.split(".")
     if a[0] != b[0] { return false }
