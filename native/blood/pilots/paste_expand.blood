@@ -1,15 +1,15 @@
 namespace pilots.paste_expand
 
 @derive(std.Json)
-struct Blob { id: u64, content: str }
+pub struct Blob { id: u64, content: str }
 
 @derive(std.Json)
-struct Query { draft: str, contents: Vec<Blob> }
+pub struct Query { draft: str, contents: Vec<Blob> }
 
 @derive(std.Json)
-struct Expansion { text: str, ids: Vec<u64> }
+pub struct Expansion { text: str, ids: Vec<u64> }
 
-fn expand(q: Query) -> Expansion {
+pub fn expand(q: Query) -> Expansion {
     let known = Vec.new<u64>()
     let values = Map.new<u64, str>()
     for blob in q.contents {

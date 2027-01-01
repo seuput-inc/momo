@@ -1,9 +1,9 @@
 namespace pilots.paste_marker
 
 @derive(std.Json)
-struct Query { id: u64, text: str }
+pub struct Query { id: u64, text: str }
 
-fn marker(q: Query) -> str {
+pub fn marker(q: Query) -> str {
     let count = pilots.paste_size.lines(q.text)
     if pilots.paste_size.show_lines(count) { return "[Paste #${q.id}, +$count lines]" }
     let chars = pilots.paste_size.units(q.text)

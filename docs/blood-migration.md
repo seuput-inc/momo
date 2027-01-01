@@ -2039,3 +2039,14 @@ One of two heavy slots was in use with 15 jobs waiting and 9.4 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 4,318 | 357 | 470,975 |
+
+## Milestone 73
+
+[Draft edit fixtures](../native/blood/pasteedits.ts) compare pure operations
+on synthetic snapshots with [Momo's paste store](../src/renderer/lib/paste-blobs.ts).
+Each disposable edit changes one line. The incremental check is timed before
+comparing the edited binary and then the original with TypeScript.
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
+| --- | --- | ---: | ---: | --- | ---: |
+| paste_edit | editPaste and getPaste | 360 | 201.61 | reverse known ID test | 360 |
