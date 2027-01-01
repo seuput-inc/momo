@@ -7,6 +7,7 @@ import {
 	leafKey,
 	mapSplitTabs,
 	placeSplitLeaf,
+	recallSplit,
 	rememberedSplitOf,
 	rememberSplit,
 	type SplitLayout,
@@ -309,4 +310,8 @@ export function verifyLayouts(compare: Compare) {
 		additions.map(({ splits, next }) => ({ splits: splits.map(pack), next: pack(next) })),
 		(_, i) => rememberSplit(additions[i].splits, additions[i].next).map(pack),
 	);
+	compare("split_recall", packed, ({ tab }, i) => {
+		const { split, rest } = recallSplit(lookups[i].splits, tab);
+		return { split: split ? pack(split) : null, rest: rest.map(pack) };
+	});
 }

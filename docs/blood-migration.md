@@ -1315,3 +1315,17 @@ with [split-layout.ts](../src/shared/split-layout.ts).
 | split_owner | rememberedSplitOf | 281 | 40.71 | reverse tab membership |
 | split_forget | forgetSplitTab | 281 | 60.30 | remove from unrelated splits |
 | split_remember | rememberSplit | 351 | 35.70 | ignore previous tab owners |
+| split_recall | recallSplit | 281 | 31.75 | keep only the recalled slot |
+
+Fixtures use valid binary splits of two to eight panes, including several
+views of one session. They exercise empty storage, missing tabs, replacement
+and transfers from three previous splits. Comparisons include the full
+tree, ratios and order. They exclude malformed persisted data, object
+identity, disk I/O and window rendering.
+
+Five heavy jobs were waiting at startup with 12.5 GB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 2,202 | 227 | 233,807 |
