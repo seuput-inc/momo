@@ -1,4 +1,4 @@
-//! Where checks are kept: `<cache>/momo/checks` (`MOMO_CHECKS_DIR` for tests), beside the heavy pool and, like
+//! Where checks are kept: `<cache>/momo/checks` (`MOMO_CHECKS_DIR` to override), beside the heavy pool and, like
 //! it, per user and computer, never per app profile.
 //!
 //! - `runs/<id>/run.json`: one run's journal (`Run`), rewritten whole at each step.
@@ -28,7 +28,7 @@ const KEEP_INPUTS: usize = 3;
 const DAY_MS: u64 = 86_400_000;
 const INPUT_IDLE_MS: u64 = 3 * DAY_MS;
 
-fn plain(meta: &fs::Metadata) -> bool {
+pub(crate) fn plain(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -385,8 +385,9 @@ pub struct Store {
 
 impl Store {
     pub fn open(dir: PathBuf) -> io::Result<Store> {
-        fs::create_dir_all(dir.join("runs"))?;
-        fs::create_dir_all(dir.join("inputs"))?;
+        for folder in ["runs", "inputs"] {
+            crate::development::ensure_directory(&dir.join(folder))?;
+        }
         Ok(Store { dir })
     }
 
@@ -440,7 +441,7 @@ impl Store {
     }
 
     pub fn create(&self, run: &Run) -> io::Result<()> {
-        fs::create_dir_all(self.run_dir(&run.id))?;
+        crate::development::ensure_directory(&self.run_dir(&run.id))?;
         File::create(self.file(&run.id, "log"))?;
         self.write(run)
     }

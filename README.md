@@ -109,6 +109,8 @@ Sign in to your CLI or add a Direct API key. OMP sessions require [omp 19.9.0 or
 
 The user configuration directory holds `skills/`, `bots/` and the MCP server settings in `mcp.json`. A project can also supply `.momo/skills/` and `.momo/mcp.json`.
 
+See [external development storage](.momo/rules/control-tools.md#external-development-storage-1425) to put new worktrees, check records and Cargo builds on another drive.
+
 ## Build from source
 
 Install Git, Bun and the [pinned Rust toolchain](native/momo/rust-toolchain.toml). On Windows, enable Developer Mode and follow the [Windows setup guide](docs/windows-dev.md) for MSVC and symlinks.

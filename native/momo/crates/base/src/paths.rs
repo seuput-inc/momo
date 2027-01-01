@@ -22,7 +22,8 @@ use std::path::{Path, PathBuf};
 mod roots;
 use roots::{BOTS, below};
 pub use roots::{
-    MomoRoots, bots_root, legacy_worktrees_root, momo_home, momo_roots, workspaces_root,
+    MomoRoots, bots_root, checked_workspaces_root, default_workspaces_root, legacy_worktrees_root,
+    momo_home, momo_roots, workspaces_root,
 };
 
 /// The bots folder an older Momo made bots in.

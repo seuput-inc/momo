@@ -18,6 +18,38 @@ use super::router::{self, Connection};
 use super::{Activity, Caller, PushParams, SessionState, Tuning, View};
 use crate::fs::disk::make_temp_dir;
 
+#[cfg(unix)]
+#[test]
+fn external_development_socket_paths_fit_with_a_long_multibyte_temp_root() {
+    // Isolate the environment from other concurrent tests. Neither the scratch receipt
+    // nor any development root should have to move to fit a Unix socket.
+    let root = format!("/Volumes/BACKUP/{}/work", "작업".repeat(16));
+    if std::env::var("TMPDIR").as_deref() != Ok(&root) {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("external_development_socket_paths_fit_with_a_long_multibyte_temp_root")
+            .env("TMPDIR", &root)
+            .env("MOMO_SCRATCH_DIR", &root)
+            .env("MOMO_WORKSPACES_HOME", &root)
+            .env("MOMO_CHECKS_DIR", &root)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let endpoint = super::launch::endpoint(&root, false, Some(501)).unwrap();
+    let bridge = crate::sidecar::bridge::new_address().unwrap();
+    for address in [&endpoint.socket, &bridge] {
+        assert!(address.len() < 104, "{address}");
+        assert!(!address.starts_with(&root));
+    }
+    let listener = std::os::unix::net::UnixListener::bind(&bridge).unwrap();
+    std::fs::remove_file(&bridge).unwrap();
+    drop(listener);
+    assert!(super::socket_temp_path("../escape.sock").is_err());
+    assert!(super::socket_temp_path(&"x".repeat(104)).is_err());
+    assert_eq!(std::env::temp_dir(), std::path::Path::new(&root));
+}
+
 /// A table of `captured.json`.
 pub fn captured(table: &str) -> Vec<Value> {
     let rows: Value = serde_json::from_str(include_str!("captured.json")).unwrap();

@@ -319,24 +319,25 @@ struct Pressure {
     below_bytes: Option<u64>,
     // Startup can be the last reading before the first five-minute check.
     #[serde(skip)]
-    samples: Mutex<Vec<Option<u64>>>,
+    samples: Mutex<std::collections::BTreeMap<PathBuf, u64>>,
 }
 
 impl Pressure {
     fn sample(
         &self,
+        folders: &[PathBuf],
         read: impl Fn(&std::path::Path) -> Option<(u64, u64)>,
     ) -> Option<(u64, u64, bool)> {
         let mut previous = self.samples.relock();
-        previous.resize(self.folders.len(), None);
+        // A missing volume changes the order of the remaining roots.
+        let old = std::mem::take(&mut *previous);
         let mut dropped = false;
-        let (free, total) = self
-            .folders
+        let (free, total) = folders
             .iter()
-            .zip(previous.iter_mut())
-            .filter_map(|(folder, slot)| {
+            .filter_map(|folder| {
                 let (free, total) = read(folder)?;
-                let before = slot.replace(free);
+                previous.insert(folder.clone(), free);
+                let before = old.get(folder).copied();
                 let low = care::under_pressure(free, total)
                     || self.below_bytes.is_some_and(|limit| free < limit);
                 let data =
@@ -352,9 +353,19 @@ impl Pressure {
     /// need not be on the volume that is running short.
     async fn low(self: &Arc<Self>, owner: &Care) -> Option<(u64, bool)> {
         let pressure = self.clone();
-        let (free, total, dropped) = blocking(move || pressure.sample(volume_space))
-            .await
-            .ok()??;
+        let profile = match owner {
+            Care::Desktop(service) => Some(service.profile.clone()),
+            Care::Hosted(_) => None,
+        };
+        let (free, total, dropped) = blocking(move || {
+            let folders = profile.as_deref().map(|p| care::pressure_folders(p, true));
+            pressure.sample(
+                folders.as_deref().unwrap_or(&pressure.folders),
+                volume_space,
+            )
+        })
+        .await
+        .ok()??;
         if let Care::Desktop(service) = owner {
             service.report("pressure", json!({"freeBytes": free, "totalBytes": total}));
         }
@@ -724,7 +735,7 @@ mod ipc_tests {
         };
         let check = |data, external| {
             pressure
-                .sample(|folder| {
+                .sample(&pressure.folders, |folder| {
                     Some((
                         if folder == std::path::Path::new(care::DATA_VOLUME) {
                             data

@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cargoEnv, cargoPath, rustcPath, rustupToolchainOf } from "./cargo";
+import { cargoEnv, cargoPath, cargoTargetDir, rustcPath, rustupToolchainOf } from "./cargo";
 import { bunBin } from "./test-bun";
 
 const oldPath = process.env.PATH;
@@ -17,6 +17,39 @@ afterEach(() => {
 function exe(file: string, body: string) {
 	fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
 }
+
+it("resolves Cargo output without creating folders or accepting an absent or stale mount", () => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cargo-target-")));
+	const target = path.join(root, "disk", "build", "target");
+	vi.stubEnv("CARGO_TARGET_DIR", undefined);
+	expect(cargoTargetDir(root)).toBe(path.join(root, "target"));
+	vi.stubEnv("CARGO_TARGET_DIR", "local target");
+	expect(cargoTargetDir(root)).toBe(path.join(root, "local target"));
+	vi.stubEnv("CARGO_TARGET_DIR", target);
+	expect(() => cargoTargetDir(root, root)).toThrow(/CARGO_TARGET_DIR.*not mounted/);
+	expect(fs.existsSync(path.join(root, "disk"))).toBe(false);
+	fs.mkdirSync(path.join(root, "disk"));
+	expect(() => cargoTargetDir(root, root)).toThrow(/CARGO_TARGET_DIR.*not mounted/);
+	expect(cargoTargetDir(root)).toBe(target);
+	expect(fs.existsSync(target)).toBe(false);
+	vi.stubEnv("CARGO_TARGET_DIR", root);
+	expect(() => cargoTargetDir(root, root)).toThrow(/CARGO_TARGET_DIR.*build directory/);
+	vi.stubEnv("CARGO_TARGET_DIR", [root, "disk", "..", "target"].join(path.sep));
+	expect(() => cargoTargetDir(root, root)).toThrow(/CARGO_TARGET_DIR.*absolute path/);
+});
+
+it.skipIf(process.platform !== "darwin").each(["native", "tauri", ...(process.arch === "arm64" ? ["memory"] : [])])(
+	"stops build-%s before launching Cargo when the external target is offline",
+	build => {
+		const home = fs.mkdtempSync(path.join(os.tmpdir(), "cargo-offline-"));
+		const result = spawnSync(bunBin(), [path.join(import.meta.dirname, `build-${build}.ts`)], {
+			encoding: "utf8",
+			env: { HOME: home, PATH: home, CARGO_TARGET_DIR: `/Volumes/${path.basename(home)}/target` },
+		});
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("CARGO_TARGET_DIR volume is not mounted");
+	},
+);
 
 describe.skipIf(process.platform === "win32")("cargoPath", () => {
 	it("asks rustup for the pinned toolchain, else uses PATH cargo", () => {

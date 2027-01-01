@@ -219,7 +219,16 @@ pub(super) async fn admit(call: Call) -> Result<Reply, Fault> {
         )
         .await?;
     let common = PathBuf::from(read::native(common.trim()));
-    let root = PathBuf::from(read::native(&add.root));
+    let raw = PathBuf::from(&add.root);
+    let root = read::blocking(move || {
+        let home = crate::paths::momo_home();
+        if raw == crate::paths::workspaces_root(&home) {
+            crate::paths::checked_workspaces_root(&home).map_err(refused)?;
+        }
+        momo_checks::development::validate_directory(&raw).map_err(refused)?;
+        Ok::<_, Fault>(raw)
+    })
+    .await??;
     let listing = git.raw(&add.base_cwd, &["ls-tree", "-rlz", &tree]).await?;
     let filters = git
         .raw(

@@ -28,7 +28,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { cargoEnv, cargoPath, rustcPath } from "./cargo";
+import { cargoEnv, cargoPath, cargoTargetDir, rustcPath } from "./cargo";
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const MEMORY_DIR = path.join(REPO_ROOT, "native", "memory");
@@ -106,6 +106,7 @@ if (import.meta.main) {
 		check(key, binary, source, embeddedSha256);
 		process.exit(0);
 	}
+	const targetDir = cargoTargetDir(MEMORY_DIR);
 	const cargo = cargoPath(MEMORY_DIR);
 	if (!cargo) {
 		fail(
@@ -117,12 +118,12 @@ if (import.meta.main) {
 	const started = Date.now();
 	const run = spawnSync(cargo, ["build", "--locked", "--release", "-p", "ai-memory-cli"], {
 		cwd: MEMORY_DIR,
-		env: cargoEnv(cargo),
+		env: { ...cargoEnv(cargo), CARGO_TARGET_DIR: targetDir },
 		stdio: "inherit",
 	});
 	if (run.status !== 0) fail(`cargo build failed (${run.status ?? run.signal}).`);
 	const buildSeconds = Math.round((Date.now() - started) / 1000);
-	const built = path.join(MEMORY_DIR, "target", "release", binary);
+	const built = path.join(targetDir, "release", binary);
 	if (!fs.existsSync(built)) fail(`${built} was not produced.`);
 	const bytes = fs.readFileSync(built);
 	const target = path.join(BIN_ROOT, key);

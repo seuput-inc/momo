@@ -6,6 +6,7 @@ mod affected;
 mod board;
 pub mod check;
 pub mod cli;
+pub mod development;
 mod flaky;
 pub mod heavy;
 mod inputs;

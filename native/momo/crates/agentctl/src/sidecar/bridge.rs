@@ -32,7 +32,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 type Stream = Box<dyn Io>;
 
 /// A fresh per-spawn endpoint. macOS caps unix socket paths at 104 bytes, so the name stays short.
-pub fn new_address() -> String {
+pub fn new_address() -> std::io::Result<String> {
     let mut random = [0u8; 4];
     // The system's generator cannot fail in practice; a zero suffix still differs by process and spawn time.
     if crate::sys::random(&mut random).is_err() {
@@ -44,12 +44,9 @@ pub fn new_address() -> String {
     let suffix: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
     let name = crate::paths::bridge_name(std::process::id(), &suffix);
     if cfg!(windows) {
-        format!("\\\\.\\pipe\\{name}")
+        Ok(format!("\\\\.\\pipe\\{name}"))
     } else {
-        std::env::temp_dir()
-            .join(format!("{name}.sock"))
-            .to_string_lossy()
-            .into_owned()
+        crate::control::socket_temp_path(&format!("{name}.sock"))
     }
 }
 
@@ -623,7 +620,7 @@ mod tests {
     #[tokio::test]
     async fn rejects_a_request_the_bridge_never_answers_once_its_timeout_passes_and_keeps_serving_the_others()
      {
-        let address = new_address();
+        let address = new_address().unwrap();
         listen(&address);
         let (bridge, _, _) = bridge_at(&address);
         bridge.connect(CONNECT_TIMEOUT).await.unwrap();
@@ -643,7 +640,7 @@ mod tests {
 
     #[tokio::test]
     async fn correlates_requests_surfaces_bridge_errors_and_delivers_pushed_events() {
-        let address = new_address();
+        let address = new_address().unwrap();
         listen(&address);
         let (bridge, events, _) = bridge_at(&address);
         bridge.connect(CONNECT_TIMEOUT).await.unwrap();
@@ -687,7 +684,7 @@ mod tests {
 
     #[tokio::test]
     async fn reassembles_a_reply_split_across_writes_and_frames_sharing_one_write() {
-        let address = new_address();
+        let address = new_address().unwrap();
         listen(&address);
         let (bridge, events, _) = bridge_at(&address);
         bridge.connect(CONNECT_TIMEOUT).await.unwrap();
@@ -711,7 +708,7 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_requests_when_no_bridge_ever_listened() {
-        let (bridge, _, _) = bridge_at(&new_address());
+        let (bridge, _, _) = bridge_at(&new_address().unwrap());
         assert!(bridge.connect(Duration::from_millis(500)).await.is_err());
         assert!(!bridge.connected());
         assert_eq!(
@@ -728,7 +725,7 @@ mod tests {
 
     #[tokio::test]
     async fn closed_before_connecting_it_fails_the_connect_and_refuses_the_next() {
-        let (bridge, _, _) = bridge_at(&new_address());
+        let (bridge, _, _) = bridge_at(&new_address().unwrap());
         let connecting = {
             let bridge = bridge.clone();
             tokio::spawn(async move { bridge.connect(Duration::from_secs(30)).await })
@@ -745,7 +742,7 @@ mod tests {
 
     #[tokio::test]
     async fn fails_outstanding_requests_when_an_established_connection_ends() {
-        let address = new_address();
+        let address = new_address().unwrap();
         listen(&address);
         let (bridge, _, lost) = bridge_at(&address);
         bridge.connect(CONNECT_TIMEOUT).await.unwrap();
@@ -768,7 +765,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_request_made_while_connecting_waits_for_the_connect() {
-        let address = new_address();
+        let address = new_address().unwrap();
         let (bridge, _, _) = bridge_at(&address);
         let connecting = {
             let bridge = bridge.clone();
@@ -790,7 +787,7 @@ mod tests {
 
     #[test]
     fn makes_a_short_address_of_its_own_each_time() {
-        let (a, b) = (new_address(), new_address());
+        let (a, b) = (new_address().unwrap(), new_address().unwrap());
         assert_ne!(a, b);
         let pid = std::process::id();
         if cfg!(windows) {

@@ -24,18 +24,24 @@ pub(super) fn under_pressure(free: u64, total: u64) -> bool {
     free < (total / 10).clamp(24 * GIB, 64 * GIB)
 }
 
-fn pressure_folders(profile: &Path) -> Vec<PathBuf> {
+pub(super) fn pressure_folders(profile: &Path, checks: bool) -> Vec<PathBuf> {
     let home = crate::paths::momo_home();
-    vec![
+    let mut folders = vec![
         // Keep the trusted mount point as the baseline for this device even
         // when a profile folder on it disappears during the sweep.
         #[cfg(target_os = "macos")]
         DATA_VOLUME.into(),
-        crate::paths::workspaces_root(&home),
-        home,
+        home.clone(),
         profile.to_owned(),
         std::env::temp_dir(),
-    ]
+    ];
+    // A detached or redirected root must not turn into a reading of the
+    // underlying filesystem. Each volume can return between ticks.
+    folders.extend(crate::paths::checked_workspaces_root(&home));
+    if checks {
+        folders.extend(momo_checks::check::checked_checks_dir());
+    }
+    folders
 }
 
 /// A Mac can boot from an external disk. Require the system's internal flag
@@ -384,10 +390,8 @@ fn broadcast(view: Value) {
 
 pub(super) fn prune_inputs(scope: &Scope) -> Result<u64, Fault> {
     tree::live(scope)?;
-    let bytes =
-        momo_checks::check::prune_idle_inputs(&momo_checks::check::checks_dir(), now_ms(), || {
-            scope.cancelled()
-        });
+    let dir = momo_checks::check::checked_checks_dir().map_err(Fault::io)?;
+    let bytes = momo_checks::check::prune_idle_inputs(&dir, now_ms(), || scope.cancelled());
     tree::live(scope)?;
     Ok(bytes)
 }
@@ -467,7 +471,7 @@ pub fn open_desktop(
             }
         }
         let pressure = (!isolated).then(|| Pressure {
-            folders: pressure_folders(profile),
+            folders: Vec::new(), // Desktop volumes are resolved at each reading.
             below_bytes: None,
             samples: Default::default(),
         });
@@ -549,13 +553,26 @@ impl Desktop {
     pub(super) async fn snapshot(&self) -> Result<Value, Fault> {
         let _refresh = self.refresh.lock().await;
         tree::live(&self.scope)?;
+        let roots = if self.isolated {
+            Vec::new()
+        } else {
+            let checks = self.automatic;
+            blocking(move || usage::current_roots(checks)).await??
+        };
         let generation = {
             let state = self.state.relock();
+            let current = roots.iter().all(|(id, path)| {
+                state.saved.usage["parts"].as_array().is_some_and(|parts| {
+                    parts
+                        .iter()
+                        .any(|row| row["id"] == *id && row["path"].as_str() == Some(path.as_str()))
+                })
+            });
             let fresh = state.saved.usage["measuredAt"]
                 .as_u64()
                 .and_then(|at| now_ms().checked_sub(at))
                 .is_some_and(|age| age < USAGE_TTL_MS);
-            if state.running.is_some() || (fresh && !state.invalid) {
+            if state.running.is_some() || (fresh && !state.invalid && current) {
                 return Ok(state.view(self.automatic));
             }
             state.generation
@@ -755,13 +772,10 @@ impl Desktop {
             baseline
                 .include(move || {
                     let home = crate::paths::momo_home();
-                    let mut paths = pressure_folders(&profile);
+                    let mut paths = pressure_folders(&profile, checks);
                     paths.push(crate::paths::legacy_worktrees_root(&home));
                     #[cfg(unix)]
                     paths.extend(integration_folders(&home));
-                    if checks {
-                        paths.push(momo_checks::check::checks_dir());
-                    }
                     paths
                 })
                 .await;
@@ -786,13 +800,11 @@ impl Desktop {
             let (inputs, runs, sweep) = blocking(move || {
                 tree::live(&scope)?;
                 let temp = temp_sweep::sweep_report(&std::env::temp_dir(), SystemTime::now());
-                let inputs = prune_inputs(&scope)?;
+                let inputs = prune_inputs(&scope);
                 #[cfg(target_os = "macos")]
-                let runs = momo_checks::check::prune_idle_runs(
-                    &momo_checks::check::checks_dir(),
-                    now_ms(),
-                    || scope.cancelled(),
-                );
+                let runs = momo_checks::check::checked_checks_dir().map_or((0, 0), |dir| {
+                    momo_checks::check::prune_idle_runs(&dir, now_ms(), || scope.cancelled())
+                });
                 #[cfg(not(target_os = "macos"))]
                 let runs = (0_u64, 0_usize);
                 tree::live(&scope)?;
@@ -810,9 +822,13 @@ impl Desktop {
                 );
                 tally.record("app-temp", sweep);
             }
-            if inputs > 0 {
-                self.report("check-inputs", json!({"bytes":inputs}));
-                tally.add("check-inputs", inputs, 1);
+            match inputs {
+                Ok(bytes) if bytes > 0 => {
+                    self.report("check-inputs", json!({"bytes":bytes}));
+                    tally.add("check-inputs", bytes, 1);
+                }
+                Err(error) => tally.totals.fail("check-inputs", &error),
+                _ => {}
             }
             if runs.1 > 0 {
                 self.report("check-runs", json!({"removed":runs.1,"bytes":runs.0}));
@@ -976,6 +992,102 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn external_development_roots_drive_pressure_usage_and_cleanup() {
+        // Isolate the process-wide settings from other desktop and Git fixtures.
+        const FIXTURE: &str = "MOMO_TEST_DISK_EXTERNAL_ROOTS";
+        let Some(root) = std::env::var_os(FIXTURE).map(PathBuf::from) else {
+            let dir = tempfile::tempdir().unwrap();
+            let root = PathBuf::from(crate::fs::disk::spelled(
+                &dir.path().canonicalize().unwrap(),
+            ));
+            for path in [
+                root.join("external").join("momo").join("workspaces"),
+                root.join("cache").join("checks"),
+                root.join("profile"),
+            ] {
+                std::fs::create_dir_all(&path).unwrap();
+                std::fs::write(path.join("fixture"), [42; 8192]).unwrap();
+            }
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "disk::care::tests::external_development_roots_drive_pressure_usage_and_cleanup",
+                ])
+                .env(FIXTURE, &root)
+                .env_remove("MOMO_TEST_MOMO_HOME")
+                .env_remove("MOMO_PRIVATE_HOME")
+                .env("HOME", root.join("home"))
+                .env("USERPROFILE", root.join("home"))
+                .env("PI_CODING_AGENT_DIR", root.join("agent"))
+                .env("MOMO_WORKSPACES_HOME", root.join("external"))
+                .env("MOMO_CHECKS_DIR", root.join("cache").join("checks"))
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}{stderr}"
+            );
+            return;
+        };
+        let worktrees = root.join("external").join("momo").join("workspaces");
+        let checks = root.join("cache").join("checks");
+        let profile = root.join("profile");
+        let pressure = Pressure {
+            folders: pressure_folders(&profile, true),
+            below_bytes: None,
+            samples: Default::default(),
+        };
+        assert!(pressure.folders.contains(&worktrees));
+        assert!(pressure.folders.contains(&checks));
+        let read = |folder: &Path| {
+            if folder == worktrees {
+                Some((100, 1000))
+            } else {
+                (folder == checks).then_some((1, 1000))
+            }
+        };
+        assert_eq!(
+            pressure.sample(&pressure.folders, read),
+            Some((1, 1000, false))
+        );
+        // Losing the workspace volume cannot look like the cache lost 99 bytes.
+        let mut remaining = pressure.folders.clone();
+        remaining.retain(|folder| *folder != worktrees);
+        assert_eq!(pressure.sample(&remaining, read), Some((1, 1000, false)));
+        let scope = Scope::detached();
+        let usage = usage::desktop(&profile, None, String::new(), &[], false, true, &scope)
+            .await
+            .unwrap();
+        for path in [&worktrees, &checks] {
+            assert!(
+                usage["parts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|part| part["path"] == json!(path) && part["bytes"].as_u64().unwrap() > 0)
+            );
+        }
+        assert_eq!(prune_inputs(&scope).unwrap(), 0);
+        assert_eq!(std::fs::read(checks.join("fixture")).unwrap(), [42; 8192]);
+        let isolated = usage::desktop(&profile, None, String::new(), &[], true, false, &scope)
+            .await
+            .unwrap();
+        assert_eq!(
+            isolated["parts"][0]["path"],
+            json!(profile.join("momo").join("workspaces"))
+        );
+        assert!(
+            isolated["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["id"] != "checks")
+        );
+    }
 
     #[tokio::test]
     async fn cleanup_failure_survives_the_temp_scan_and_run_summary() {
@@ -1146,7 +1258,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "macos")]
     fn pressure_samples_the_data_volume_even_when_all_momo_paths_are_external() {
-        let paths = pressure_folders(Path::new("/Volumes/External/profile"));
+        let paths = pressure_folders(Path::new("/Volumes/External/profile"), true);
         assert!(paths.contains(&PathBuf::from("/System/Volumes/Data")));
         let sample = |free| {
             let mut baseline = FreeSpace::default();

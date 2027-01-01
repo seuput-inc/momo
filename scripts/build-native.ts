@@ -31,7 +31,7 @@ import { fileURLToPath } from "node:url";
 import { isRenameBlocked, RENAME_RETRY_MS } from "../resources/gui-bridge/rename-retry";
 import compatibility from "../src/shared/app-compatibility.json";
 import { withoutGitSelectors } from "../src/shared/git-env";
-import { cargoEnv, cargoPath, rustcPath } from "./cargo";
+import { cargoEnv, cargoPath, cargoTargetDir, rustcPath } from "./cargo";
 import { releaseLinkEnv, releaseStripEnv, stripMachO } from "./mac-strip";
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -182,17 +182,13 @@ export function fingerprintEnv(
 		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-// Cargo resolves a relative CARGO_TARGET_DIR against the build command's working directory.
-function releaseDir(workspace: string): string {
-	return path.resolve(workspace, process.env.CARGO_TARGET_DIR || "target", "release");
-}
-
 /** Refuse to cache a binary if a path dependency or include! starts reading outside our fingerprint. */
 export function checkCompilerInputs(root = REPO_ROOT): void {
 	const workspace = path.join(root, "native/momo");
+	const release = path.join(cargoTargetDir(workspace), "release");
 	const files = new Set(sourceFiles(root));
 	for (const name of BINARIES) {
-		const depInfo = fs.readFileSync(path.join(releaseDir(workspace), `${name}.d`), "utf8").trimEnd();
+		const depInfo = fs.readFileSync(path.join(release, `${name}.d`), "utf8").trimEnd();
 		const split = depInfo.indexOf(": ");
 		if (split < 0) throw new BuildError(`missing Cargo dependencies for ${name}`);
 		for (const escaped of depInfo.slice(split + 2).split(/(?<!\\) /)) {
@@ -205,7 +201,7 @@ export function checkCompilerInputs(root = REPO_ROOT): void {
 			if (folder && [...files].some(each => each.startsWith(`${file}/`))) continue;
 			// A build script's generated file (`OUT_DIR`), made from that script and the inputs it names, which are
 			// fingerprinted and listed here too.
-			const generated = path.relative(releaseDir(workspace), absolute).split(path.sep).join("/");
+			const generated = path.relative(release, absolute).split(path.sep).join("/");
 			if (/^build\/[^/]+(\/[^/]+)?\/out\//.test(generated)) continue;
 			if (!files.has(file))
 				throw new BuildError(`${name} compiled ${file}, missing from the native build fingerprint`);
@@ -372,6 +368,7 @@ export function nativeBuildArgs(platform: string = process.platform): string[] {
  * a second call costs a fraction of a second. `quiet` keeps cargo's progress out of a test run's output.
  */
 export function buildNative(options: { quiet?: boolean } = {}): string {
+	const targetDir = cargoTargetDir(NATIVE_DIR);
 	const cargo = cargoPath(NATIVE_DIR);
 	if (!cargo)
 		throw new BuildError(
@@ -390,6 +387,7 @@ export function buildNative(options: { quiet?: boolean } = {}): string {
 			// The app's macOS floor (the bundle's `LSMinimumSystemVersion`), as build-tauri.ts builds the shell for.
 			...(process.platform === "darwin" ? { MACOSX_DEPLOYMENT_TARGET: compatibility.minimumMacOS } : {}),
 			CARGO_BUILD_DEP_INFO_BASEDIR: NATIVE_DIR,
+			CARGO_TARGET_DIR: targetDir,
 		},
 		stdio: options.quiet ? ["ignore", "ignore", "pipe"] : "inherit",
 		encoding: "utf8",
@@ -404,7 +402,7 @@ export function buildNative(options: { quiet?: boolean } = {}): string {
 	const binaries: Record<string, string> = {};
 	for (const name of BINARIES) {
 		const file = binaryFile(name);
-		const built = path.join(releaseDir(NATIVE_DIR), file);
+		const built = path.join(targetDir, "release", file);
 		if (!fs.existsSync(built)) throw new BuildError(`${built} was not produced.`);
 		const staged = path.join(target, file);
 		stageFile(staged, temp => {

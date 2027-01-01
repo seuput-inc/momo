@@ -223,7 +223,11 @@ impl Local {
         let mut baseline = FreeSpace::default();
         if !preview {
             baseline
-                .include(|| vec![crate::paths::workspaces_root(&crate::paths::momo_home())])
+                .include(|| {
+                    crate::paths::checked_workspaces_root(&crate::paths::momo_home())
+                        .into_iter()
+                        .collect()
+                })
                 .await;
         }
         let result = sweep(
