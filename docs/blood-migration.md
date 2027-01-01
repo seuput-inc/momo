@@ -2112,3 +2112,4 @@ the changed and original binaries are compared with TypeScript.
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
 | --- | --- | ---: | ---: | --- | ---: |
 | notice_text | completionNoticeText | 567 | 38.85 | keep the closing angle bracket | 442 |
+| notice_results | asyncJobResults | 1,125 | 63.04 | require two IDs for unsectioned text | 39 |
