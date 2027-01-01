@@ -1364,3 +1364,4 @@ with [usage-display.ts](../src/renderer/components/usage/usage-display.ts).
 | --- | --- | ---: | ---: | --- |
 | overview_percent | percentText | 607 | 28.55 | change percentage factor |
 | overview_reset | resetCompact | 121 | 31.09 | retain expired countdown |
+| overview_pools | windowPools | 442 | 32.89 | invert group equality |

@@ -1,7 +1,9 @@
 namespace pilots.usage_window
 
 @derive(std.Json)
-pub struct Window { id: str, used: Option<f64> = .None }
+pub struct Window {
+    id: str, used: Option<f64> = .None, group: Option<str> = .None, kind: str = "other",
+}
 
 @derive(std.Json)
 pub struct Entry { primary: Option<str>, windows: Vec<Window> }

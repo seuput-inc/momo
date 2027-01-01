@@ -1,7 +1,8 @@
+import type { UsageWindowInfo } from "../../src/shared/usage-overview";
 import type { Compare } from "./verify";
 
 export async function verifyOverview(compare: Compare) {
-	const { percentText, resetCompact } = await import("../../src/renderer/components/usage/usage-display");
+	const { percentText, resetCompact, windowPools } = await import("../../src/renderer/components/usage/usage-display");
 	const shares = new Set([0, -1, 1, 1.25, 10]);
 	for (let i = 0; i <= 200; i++) {
 		const half = (i + 0.5) / 100;
@@ -15,4 +16,24 @@ export async function verifyOverview(compare: Compare) {
 		return [null, ...times].map(at => ({ now, at }));
 	});
 	compare("overview_reset", resets, ({ at, now }) => resetCompact(at ?? undefined, now));
+	const groups = [undefined, "", "Gemini", "GEMINI", "Claude/GPT", "기타", "My Gemini Pro"];
+	const rows: UsageWindowInfo[][] = [[]];
+	for (const a of groups)
+		for (const b of groups)
+			for (const mask of [0, 1, 2, 3, 4, 7, 8, 10, 15]) {
+				rows.push(
+					[a, b, a, b].map((group, i) => ({
+						id: String(i),
+						kind: i < 2 ? "five_hour" : "weekly",
+						group,
+						used: mask & (1 << i) ? i / 4 : undefined,
+						label: "",
+						status: "ok",
+					})),
+				);
+			}
+	const ids = (windows: UsageWindowInfo[]) => windows.map(w => w.id);
+	compare("overview_pools", rows, windows =>
+		windowPools(windows).map(pool => ({ group: pool.group, ids: ids(pool.windows) })),
+	);
 }
