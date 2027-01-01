@@ -26,7 +26,6 @@ fn later() -> SystemTime {
 // A sibling test can fork while inspection holds a descriptor, extending
 // its flock or making lsof see another reader. Run each case in its own
 // process so other tests cannot inherit its descriptors.
-#[cfg(target_os = "macos")]
 pub(in crate::disk) fn isolated_fixture_test(check: fn()) {
     const CHILD: &str = "MOMO_TEST_TEMP_FIXTURE";
     let thread = std::thread::current();
@@ -604,6 +603,11 @@ fn worker_scratch_restart_does_not_prove_an_unidentified_session_finished() {
 
 #[test]
 fn worker_scratch_deleted_session_needs_an_idle_unchanged_lease_and_current_proof() {
+    // Both the active worker and each rejected inspection briefly own the same lease.
+    isolated_fixture_test(check_deleted_session_lease);
+}
+
+fn check_deleted_session_lease() {
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -686,7 +690,12 @@ fn worker_scratch_deleted_session_needs_an_idle_unchanged_lease_and_current_proo
     fs::rename(slot.join("work"), profile.join("replacement")).unwrap();
     fs::rename(profile.join("original"), slot.join("work")).unwrap();
     assert_eq!(fs::read_to_string(&progress).unwrap(), "keep");
-    assert!(candidates().pop().unwrap().retire());
+    let report = candidates().pop().unwrap().retire_report(
+        &|| true,
+        #[cfg(target_os = "macos")]
+        test_digest,
+    );
+    assert_eq!(report.count, 1, "{report:?}");
     assert!(!slot.exists());
 }
 
