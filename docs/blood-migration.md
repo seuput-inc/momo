@@ -1192,3 +1192,13 @@ and 13 GiB free. Rust checks remain pending.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 2,970 | 202 | 165,363 |
+
+## Milestone 42
+
+[Search fixtures](../native/blood/search.ts) compare command matching with
+[command-search.ts](../src/renderer/lib/command-search.ts) and
+[fuzzy-score.ts](../src/renderer/lib/fuzzy-score.ts).
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| search_fuzzy | fuzzyScore | 1,620 | 46.96 | increase consecutive bonus |
