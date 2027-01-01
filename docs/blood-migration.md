@@ -2051,3 +2051,4 @@ comparing the edited binary and then the original with TypeScript.
 | --- | --- | ---: | ---: | --- | ---: |
 | paste_edit | editPaste and getPaste | 360 | 201.61 | reverse known ID test | 360 |
 | paste_inline | expandPasteMarkerAsText and getPaste | 360 | 45.66 | retain consumed content | 144 |
+| paste_release | releasePaste, getPaste and dropPaste | 378 | 87.81 | evict on the sixteenth release | 211 |

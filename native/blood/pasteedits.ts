@@ -4,6 +4,7 @@ import {
 	expandPasteMarkerAsText,
 	getPaste,
 	pasteMarkerText,
+	releasePaste,
 	storePaste,
 } from "../../src/renderer/lib/paste-blobs";
 import type { Compare } from "./verify";
@@ -64,4 +65,30 @@ export function verifyPasteEdits(compare: Compare) {
 				retained: !!getPaste(id),
 			})),
 	);
+	const release = (index: number) => ({ kind: "release", index });
+	const sequences = [0, 1, 14, 15, 16, 17, 18].flatMap(count => {
+		const first = Array.from({ length: count }, (_, index) => release(index));
+		return [0, 1, 7, 15, 16, 17].flatMap(index =>
+			["release", "get", "drop"].flatMap(kind =>
+				[[], [release(18)], [release(index), release(18), release(19)]].map(tail => ({
+					size: 20,
+					actions: [...first, { kind, index }, ...tail],
+				})),
+			),
+		);
+	});
+	compare("paste_release", sequences, ({ size, actions }) => {
+		const ids = Array.from({ length: size }, (_, i) => storePaste(String(i)).id);
+		try {
+			const reads: boolean[] = [];
+			for (const { kind, index } of actions) {
+				if (kind === "release") releasePaste(ids[index]);
+				else if (kind === "drop") dropPaste(ids[index]);
+				else reads.push(!!getPaste(ids[index]));
+			}
+			return { reads, available: ids.map(id => !!getPaste(id)) };
+		} finally {
+			for (const id of ids) dropPaste(id);
+		}
+	});
 }
