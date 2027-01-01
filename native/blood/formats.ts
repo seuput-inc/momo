@@ -18,6 +18,7 @@ export async function verifyFormats(compare: Compare) {
 	try {
 		const {
 			formatSpan,
+			formatElapsed,
 			formatSpanCompact,
 			headLines,
 			basename,
@@ -59,6 +60,7 @@ export async function verifyFormats(compare: Compare) {
 		for (let i = 0; i < 144; i++) durations.push(i * 3723456.75);
 		compare("compact_span", durations, formatSpanCompact);
 		compare("time_span", durations, formatSpan);
+		compare("time_elapsed", durations, formatElapsed);
 
 		compare("play_time", [...durations, 359999499, 359999500, Number.MAX_SAFE_INTEGER], formatPlayTime);
 

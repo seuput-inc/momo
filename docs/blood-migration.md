@@ -1147,3 +1147,4 @@ localization. The compact and localized span pilots share whole seconds.
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | time_span | formatSpan | 279 | 27.40 | lower day threshold |
+| time_elapsed | formatElapsed | 279 | 30.98 | extend minutes through one hour |
