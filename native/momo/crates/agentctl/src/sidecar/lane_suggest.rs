@@ -1901,10 +1901,12 @@ mod tests {
                 pump_until(&mut rig, received).await;
                 assert!(rig.lane.agent.asides.is_empty());
                 assert_eq!(rig.lane.agent.current_turn_gen(), generation);
+                let receipt = crate::agent::journal::dispatch_turn_id(&body);
                 assert!(rig.fake.inputs.lock().unwrap().iter().any(|input| {
                     input.prompt == body
                         && input.turn_gen == Some(generation)
                         && input.turn_id.is_none()
+                        && input.steer_dispatch.as_ref() == Some(&receipt)
                 }));
                 let crate::sidecar::agent_lane::DispatchOutcome::Immediate(ack) =
                     send(&mut rig, 3, aside(&body))

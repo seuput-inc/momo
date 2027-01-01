@@ -6309,7 +6309,7 @@ impl AgentBackend {
                 } else {
                     input.turn_gen = (expected_turn_gen > 0).then_some(expected_turn_gen);
                     if steer_aside {
-                        input.turn_id.clone_from(&requested_turn_id);
+                        input.steer_dispatch.clone_from(&requested_turn_id);
                     }
                     None
                 };

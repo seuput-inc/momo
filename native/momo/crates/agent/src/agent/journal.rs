@@ -3480,7 +3480,7 @@ impl CliTranscriptJournal {
         let message = ConversationMessage::user_input(
             input.prompt.clone(),
             input.attachments.clone(),
-            input.turn_id.as_deref(),
+            input.steer_dispatch.as_deref(),
         );
         if self.turn_open {
             self.pending.push(PendingCliItem::Message(message));
@@ -5954,9 +5954,10 @@ mod tests {
         input.turn_gen = Some(1);
         journal.record_input(&input).unwrap();
         input.prompt = "Steered".into();
-        input.turn_id = Some(dispatch_turn_id(&input.prompt));
-        journal.record_steer(&input).unwrap();
         input.turn_id = None;
+        input.steer_dispatch = Some(dispatch_turn_id(&input.prompt));
+        journal.record_steer(&input).unwrap();
+        input.steer_dispatch = None;
         journal.record_steer(&input).unwrap();
         journal
             .observe_event(&turn_end(TurnFinishReason::Completed), Some(1))
