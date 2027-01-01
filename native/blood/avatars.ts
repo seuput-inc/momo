@@ -1,4 +1,5 @@
-import { hashSeed, legacyHueIndex, seededStream } from "../../src/renderer/lib/bot-face";
+import { faceTraits, hashSeed, legacyHueIndex, seededStream } from "../../src/renderer/lib/bot-face";
+import { AVATAR_SHAPES } from "../../src/shared/bot-avatar";
 import type { Compare } from "./verify";
 
 export function verifyAvatars(compare: Compare) {
@@ -26,4 +27,10 @@ export function verifyAvatars(compare: Compare) {
 
 	const legacy = [...seeds, ...Array.from({ length: 4096 }, (_, i) => "agent-" + i)];
 	compare("avatar_hue", legacy, legacyHueIndex);
+
+	const faces = seeds.flatMap(id => [...AVATAR_SHAPES, null].map(shape => ({ id, shape })));
+	compare("avatar_traits", faces, ({ id, shape }) => {
+		const traits = faceTraits(id, shape ?? undefined);
+		return { ...traits, shape: traits.shape ?? null };
+	});
 }

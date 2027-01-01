@@ -9,9 +9,9 @@ pub fn next(state: u64) -> u64 {
 }
 
 @derive(std.Json)
-struct Input { id: str, count: u64 }
+pub struct Input { id: str, count: u64 }
 
-fn stream(q: Input) -> Vec<u64> {
+pub fn stream(q: Input) -> Vec<u64> {
     let state = pilots.avatar_seed.seed(q.id)
     let words = Vec.new<u64>()
     for _ in 0..q.count {

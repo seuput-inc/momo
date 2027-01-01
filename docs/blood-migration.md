@@ -1847,3 +1847,4 @@ Each single-line mutation runs in a disposable copy before the original passes.
 | avatar_seed | hashSeed | 266 | 41.71 | change the multiplier | 265 |
 | avatar_stream | seededStream | 1,330 | 59.48 | shift right by 16 | 1,064 |
 | avatar_hue | legacyHueIndex | 4,362 | 107.84 | reduce legacy hue slots to eleven | 2,199 |
+| avatar_traits | faceTraits | 1,862 | 37.74 | lower the cat eye offset | 266 |
