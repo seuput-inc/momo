@@ -1,0 +1,30 @@
+namespace pilots.catalog_order
+
+@derive(std.Json)
+pub struct Row { path: str, time: i64 = 0 }
+
+@derive(std.Json)
+struct Pair { a: Row, b: Row }
+
+pub fn compare(a: Row, b: Row) -> i64 {
+    if a.time != b.time { return b.time - a.time }
+    match std.slice.cmp(std.utf16.utf8_to_utf16(a.path), std.utf16.utf8_to_utf16(b.path)) {
+        .Less => -1,
+        .Greater => 1,
+        .Equal => 0,
+    }
+}
+
+fn order(pair: Pair) -> i64 { compare(pair.a, pair.b) }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Pair, i64>(order)?
+}
+
+test "newest first with the exact millisecond difference" {
+    assert compare(Row { path: "z", time: 4 }, Row { path: "a" }) == -4
+}
+
+test "surrogate pairs precede private use characters" {
+    assert compare(Row { path: "😀" }, Row { path: "" }) == -1
+}

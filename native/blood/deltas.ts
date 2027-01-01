@@ -1,4 +1,5 @@
-import { olderSessionListVersion } from "../../src/shared/session-list-delta";
+import type { SessionInfo } from "../../src/shared/ipc-types";
+import { compareSessionRows, olderSessionListVersion } from "../../src/shared/session-list-delta";
 import type { Compare } from "./verify";
 
 export function verifyDeltas(compare: Compare) {
@@ -14,5 +15,29 @@ export function verifyDeltas(compare: Compare) {
 		"catalog_version",
 		versions.flatMap(a => versions.map(b => ({ a, b }))),
 		({ a, b }) => olderSessionListVersion(a, b),
+	);
+	const paths = ["", "/a", "/A", "/한", "/😀", "/\ue000", "/aa", "/a🍑"];
+	const rows = paths.flatMap(path =>
+		["invalid", "1969-01-01", "1970-01-01", "2026-12-12", "2026-12-12T09:00:00+09:00"].map(
+			(modified, i): SessionInfo => ({
+				path,
+				id: path,
+				title: i % 2 ? "title" : null,
+				cwd: "/work",
+				created: "2026-01-01",
+				modified,
+				messageCount: 1,
+				size: 10,
+				status: "complete",
+				firstMessage: "hi",
+			}),
+		),
+	);
+	const encode = (row: SessionInfo) => ({ path: row.path, time: Date.parse(row.modified) || 0 });
+	const pairs = rows.flatMap(a => rows.map(b => ({ a, b })));
+	compare(
+		"catalog_order",
+		pairs.map(({ a, b }) => ({ a: encode(a), b: encode(b) })),
+		(_, i) => compareSessionRows(pairs[i].a, pairs[i].b),
 	);
 }

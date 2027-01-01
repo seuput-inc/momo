@@ -1019,3 +1019,4 @@ cover decimal counters, missing fields, extra components and distinct epochs.
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | catalog_version | olderSessionListVersion | 676 | 39.22 | accept equal counters |
+| catalog_order | compareSessionRows | 1,600 | 27.25 | reverse time order |
