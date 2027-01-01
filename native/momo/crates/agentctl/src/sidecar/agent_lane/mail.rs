@@ -826,6 +826,19 @@ impl AgentBackend {
         tab: &str,
         now_ms: u64,
     ) -> Option<super::QueuedPrompt> {
+        // The owner answer may have expired during the running turn. No ACK
+        // is issued here: if the host is unavailable it still owns the retry.
+        while let Some(id) = self
+            .judge
+            .queue
+            .front()
+            .and_then(|q| q.request["ownerAnswer"].as_str())
+        {
+            if self.pending_answer(tab, id) {
+                break;
+            }
+            self.judge.queue.pop_front();
+        }
         let Some(front) = self.judge.queue.front() else {
             self.held_mail = None;
             return None;
@@ -850,6 +863,16 @@ impl AgentBackend {
         session.is_some_and(|session| {
             crate::agentctl::service::native_lane(tab, self.backend, Some(session))
                 .is_some_and(|(control, _)| control.owner_waits_in(session))
+        })
+    }
+
+    fn pending_answer(&self, tab: &str, id: &str) -> bool {
+        self.resume_handle.as_ref().is_some_and(|handle| {
+            let session = &handle.native_id;
+            crate::agentctl::service::native_lane(tab, self.backend, Some(session))
+                .is_some_and(|(control, _)| {
+                    matches!(control.items().first_mail(session), Ok(Some(mail)) if mail.id == id)
+                })
         })
     }
 
@@ -1087,7 +1110,49 @@ impl AgentBackend {
             timestamp: now_ms,
             accepted: false,
         };
-        let previous = store.delivery_receipt(&journal, &mail).map_err(fault)?;
+        // The sender follows an installed conversation when its provider names it.
+        // The receipt copied into this very journal still names the former address.
+        // Keep the live recipient check above and verify the original body unchanged.
+        let owner_answer = item_session.is_some()
+            && details["from"] == "momo"
+            && details["kind"] == "question"
+            && id.starts_with("item-");
+        let mut previous = store.delivery_receipt(&journal, &mail);
+        if owner_answer
+            && let Some(current) = item_session.and_then(Value::as_str)
+            && (previous.is_err()
+                || matches!(&previous, Ok(Some(saved)) if saved.details["itemSession"] != details["itemSession"]))
+            && let Some(prior) = store.prior_mail(&journal, &key).map_err(fault)?
+            && let Some(old) = prior.details["itemSession"].as_str()
+            && old != current
+            && !old.is_empty()
+            && (store
+                .header(&journal)
+                .map_err(fault)?
+                .is_some_and(|header| {
+                    header
+                        .metadata
+                        .get("previousPendingId")
+                        .is_some_and(|id| id == old)
+                })
+                || crate::agentctl::service::native_lane(tab, self.backend, Some(current))
+                    .and_then(|(control, live)| control.bot_of_folder(&live.cwd))
+                    .is_some_and(|bot| {
+                        bot.has_session(current)
+                            && bot
+                                .superseded_sessions
+                                .get(old)
+                                .is_some_and(|id| id == current)
+                    }))
+        {
+            let mut original = mail.clone();
+            original.details["itemSession"] = json!(old);
+            if let Some(mut saved) = store.delivery_receipt(&journal, &original).map_err(fault)? {
+                saved.details["itemSession"] = json!(current);
+                previous = Ok(Some(saved));
+            }
+        }
+        let previous = previous.map_err(fault)?;
         let prior = previous.as_ref();
         let stored = if prior.is_none() {
             Some(store.append_mail(&journal, &mail).map_err(fault)?)
@@ -1139,6 +1204,9 @@ impl AgentBackend {
                     prompt["mail"] = json!(kind);
                 }
                 if self.active_turn_in_flight() || self.is_streaming() || self.judge.waiting() {
+                    if owner_answer {
+                        prompt["ownerAnswer"] = json!(id);
+                    }
                     // A paired computer's group cannot wait for an idle chat. Its question passes the reports, never
                     // another question or a message of the person's.
                     let at = (queued_as == Some(ROOM))
@@ -1222,6 +1290,151 @@ mod tests {
 
     fn lane(dir: &std::path::Path) -> AgentBackend {
         lane_with_id(dir, "ag-mail-batch")
+    }
+
+    #[test]
+    fn owner_answer_receipt_follows_native_id_confirmation_before_ack() {
+        use crate::agent::journal::CliTranscriptJournal;
+        let dir = tempfile::tempdir().unwrap();
+        let old = "momo-pending-owner";
+        let mut source = lane_with_id(dir.path(), old);
+        let request = |session: &str| {
+            json!({"type":"agent_control_mail","triggerTurn":true,
+            "details":{"id":"item-one-v2","from":"momo","fromTitle":"the owner","kind":"question","itemSession":session},
+            "content":"The owner answered: yes"})
+        };
+        let deliver = |lane: &mut AgentBackend, msg: Value| {
+            lane.turn_state.relock().active_turn_in_flight = true;
+            let result =
+                lane.receive_mail(&msg, "bot1", "/ada", 1, 1, 1, mpsc::unbounded_channel().0);
+            lane.turn_state.relock().active_turn_in_flight = false;
+            result.map(|out| match out {
+                DispatchOutcome::Immediate(reply) => reply["data"].clone(),
+                _ => panic!("expected immediate reply"),
+            })
+        };
+        assert_eq!(
+            deliver(&mut source, request(old)).unwrap()["journaled"],
+            false
+        );
+        let (store, _) = source.mail_store().unwrap();
+        let mut journal = CliTranscriptJournal::new(
+            source.backend,
+            "/ada".into(),
+            None,
+            Some(Arc::new(store)),
+            Some(old),
+        );
+        journal.bind_native_id("confirmed").unwrap();
+        drop(source);
+        let mut restored = lane_with_id(dir.path(), "confirmed");
+        assert!(deliver(&mut restored, request(old)).is_err());
+        let mut changed = request("confirmed");
+        changed["content"] = json!("changed");
+        assert!(deliver(&mut restored, changed).is_err());
+        for _ in 0..2 {
+            let reply = deliver(&mut restored, request("confirmed")).unwrap();
+            assert_eq!(reply["journaled"], false);
+            assert_eq!(reply["itemSession"], "confirmed");
+        }
+        assert_eq!(restored.judge.queue.len(), 1);
+        let key = restored.judge.queue.pop_front().unwrap().request["turnId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (store, journal) = restored.mail_store().unwrap();
+        store
+            .append_entry(
+                &journal,
+                &JournalEntry::Checkpoint {
+                    seq: 1,
+                    timestamp_ms: 2,
+                    message_count: 0,
+                    total_usage: crate::agent::TokenUsage::default(),
+                    turn: Some(crate::agent::journal::TurnCheckpoint::InputAccepted {
+                        message_index: 0,
+                        turn_id: Some(key),
+                        turn_gen: Some(1),
+                    }),
+                },
+            )
+            .unwrap();
+        let mut restarted = lane_with_id(dir.path(), "confirmed");
+        let reply = deliver(&mut restarted, request("confirmed")).unwrap();
+        assert_eq!(
+            reply,
+            json!({"duplicate":true,"journaled":true,"itemSession":"confirmed"})
+        );
+        assert!(restarted.judge.queue.is_empty());
+    }
+
+    #[tokio::test]
+    async fn owner_answer_expiring_while_busy_does_not_start_the_next_turn() {
+        use crate::agentctl::journal::items::ItemRecord;
+        use crate::agentctl::rules::mail::{Mail, MailKind};
+        use crate::agentctl::service::{self, Files, host::Caps, tuning::Tuning};
+        let dir = tempfile::tempdir().unwrap();
+        let session = "answer-1419";
+        let mut lane = lane_with_id(dir.path(), session);
+        let id = 0x1419_0000_0000;
+        let (frames, _rx) = mpsc::unbounded_channel();
+        let events = crate::server::test_events(&frames);
+        let port = crate::ports::Port::open(&events, id, Default::default()).unwrap();
+        let control = AgentControl::new(
+            port.clone(),
+            Caps::default(),
+            &Files::default(),
+            Tuning::default(),
+            crate::agentctl::journal::system_clock(),
+        )
+        .unwrap();
+        let state = json!({"enabled":true,"tabs":[{"status":"ready","tabId":"t","laneTab":session,"sessionPath":session,"cwd":"/ada","backend":lane.backend}]});
+        crate::ports::apply_state(&port, 1, &state.to_string()).unwrap();
+        service::test_register(id, control.clone());
+        lane.turn_state.relock().active_turn_in_flight = true;
+        for item in ["old", "live"] {
+            control
+                .items()
+                .add(ItemRecord {
+                    id: item.into(),
+                    bot: "ada".into(),
+                    session: session.into(),
+                    title: item.into(),
+                    status: "working".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            let key = format!("item-{item}-v2");
+            let mail = Mail::new(&key, "momo", "the owner", "", MailKind::Question, item, 1.);
+            control
+                .items()
+                .commit_owner_scoped(vec![], None, None, &[(session.into(), mail)], &[], &[])
+                .unwrap();
+            let request = json!({"type":"agent_control_mail","triggerTurn":true,
+                "details":{"id":key,"from":"momo","kind":"question","itemSession":session},"content":item});
+            lane.receive_mail(
+                &request,
+                session,
+                "/ada",
+                1,
+                1,
+                1,
+                mpsc::unbounded_channel().0,
+            )
+            .unwrap();
+            if item == "old" {
+                control
+                    .items()
+                    .change(item, |row| row.status = "done".into())
+                    .unwrap();
+            }
+        }
+        lane.turn_state.relock().active_turn_in_flight = false;
+        let next = lane.next_queued(session, 2).unwrap();
+        assert!(next.request["message"].as_str().unwrap().ends_with("live"));
+        assert!(lane.next_queued(session, 3).is_none());
+        service::test_unregister(id);
+        port.close();
     }
 
     fn lane_with_id(dir: &std::path::Path, native_id: &str) -> AgentBackend {

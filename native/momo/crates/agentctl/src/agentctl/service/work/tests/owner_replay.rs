@@ -18,6 +18,117 @@ fn files(root: &Path) -> Files {
     }
 }
 
+// A committed answer can wait behind an unacknowledged one in the same chat.
+// Exercise both restart and the original request id, without a real bot.
+#[tokio::test]
+async fn owner_answer_backlog_retires_only_obsolete_wakes() {
+    let root = Scratch::new();
+    let files = files(&root.0);
+    let (host, _) = rig_files(bot_world("demo"), Caps::default(), &files, |method, _| {
+        Ok(if method == "reach" {
+            json!("bot1")
+        } else {
+            Value::Null
+        })
+    });
+    let assign = |id: &str, generation| {
+        let work = serde_json::from_value(json!({"generation":generation,"requestedBy":CHAT,
+            "effectKey":format!("open-{id}-{generation}"),"acceptedTab":format!("tab-{id}-{generation}")})).unwrap();
+        host.items().commit_work(id, work).unwrap();
+    };
+    let mut replies = Vec::new();
+    for (i, id) in ["done", "cancel", "reopen", "replace", "first", "second"]
+        .into_iter()
+        .enumerate()
+    {
+        seed(&host, id, i as u32 + 1);
+        assign(id, 1);
+        let question = ask(&host, id);
+        replies.push(json!({"action":"item","id":id,"requestId":id,
+            "answer":{"question":question,"text":id}}));
+    }
+    replies.swap(4, 5);
+    for reply in &replies {
+        host.bots_command(reply.clone()).await.unwrap();
+    }
+    assert_eq!(host.items().pending_mail().unwrap().len(), 6);
+    // A later question of the same generation does not obsolete a valid answer.
+    let follow_up = ask(&host, "second");
+    host.bots_command(
+        json!({"action":"item","id":"second","requestId":"follow-up",
+        "answer":{"question":follow_up,"text":"also yes"}}),
+    )
+    .await
+    .unwrap();
+    for (id, status) in [
+        ("done", "done"),
+        ("cancel", "canceled"),
+        ("reopen", "done"),
+        ("reopen", "working"),
+    ] {
+        host.items()
+            .change(id, |item| {
+                item.status = status.into();
+                item.event("2026-11-29", "bot", "status", Some(status));
+                item.version += 1;
+            })
+            .unwrap();
+    }
+    assign("replace", 2);
+    host.items()
+        .change("second", |item| {
+            item.version += 1;
+            item.event("2026-11-30", "bot", "commented", Some("still valid"));
+        })
+        .unwrap();
+    host.host.port().close();
+    for _ in 0..10_000 {
+        if Arc::strong_count(&host.0) == 1 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    drop(host);
+    let (host, asked) = rig_files(
+        bot_world("demo"),
+        Caps::default(),
+        &files,
+        |method, args| {
+            Ok(match method {
+                "reach" => json!("bot1"),
+                "mail" => {
+                    assert_eq!(args["details"]["itemSession"], CHAT);
+                    json!({"journaled":true, "itemSession":CHAT})
+                }
+                _ => Value::Null,
+            })
+        },
+    );
+    host.bots_tick().await;
+    for reply in &replies {
+        host.bots_command(reply.clone()).await.unwrap();
+        let store = host.items();
+        let row = store.get(reply["id"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            row.events
+                .iter()
+                .filter(
+                    |e| e.kind == "answered" && e.request.as_deref() == reply["requestId"].as_str()
+                )
+                .count(),
+            1
+        );
+    }
+    assert!(host.items().pending_mail().unwrap().is_empty());
+    let calls = asked.lock().unwrap();
+    let wakes: Vec<_> = calls
+        .iter()
+        .filter(|(m, a)| m == "mail" && a["delivery"]["triggerTurn"] == true)
+        .map(|(_, a)| a["details"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(wakes, ["item-second-v2", "item-first-v2", "item-second-v3"]);
+}
+
 fn seed(host: &AgentControl, id: &str, number: u32) {
     let mut item = ItemRecord {
         id: id.into(),

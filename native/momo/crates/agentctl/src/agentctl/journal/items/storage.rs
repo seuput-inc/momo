@@ -111,6 +111,47 @@ pub(super) fn save_row(
     Ok(())
 }
 
+// Single-item owner answers have an exact item-<id>-v<version> key. A legacy
+// multi-item batch (+count), a note or a worker report cannot be retired this way.
+fn retire_answers(
+    db: &rusqlite::Connection,
+    session: &str,
+    obsolete: impl Fn(&str) -> bool,
+) -> io::Result<()> {
+    let mut stmt = db.prepare(
+        "SELECT id FROM item_mail WHERE session=?1 AND json_extract(mail_json,'$.kind')='question'"
+    ).map_err(sql)?;
+    let ids = stmt
+        .query_map([session], |row| row.get::<_, String>(0))
+        .map_err(sql)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(sql)?;
+    for id in ids {
+        if let Some((item, version)) = id.strip_prefix("item-").and_then(|s| s.rsplit_once("-v"))
+            && version.parse::<u32>().is_ok()
+            && obsolete(item)
+        {
+            db.execute("DELETE FROM item_mail WHERE id=?1", [&id])
+                .map_err(sql)?;
+        }
+    }
+    Ok(())
+}
+
+// Persist expiry with the transition, even if the item reopens before the
+// next delivery pass. Ordinary edits and later questions keep prior answers.
+fn expire_answers(tx: &Transaction<'_>, old: &ItemRecord, item: &ItemRecord) -> io::Result<()> {
+    let replaced = old
+        .work
+        .as_ref()
+        .zip(item.work.as_ref())
+        .is_some_and(|(a, b)| a.generation != b.generation);
+    if old.is_open() != item.is_open() || replaced {
+        retire_answers(tx, &old.session, |id| id == old.id)?;
+    }
+    Ok(())
+}
+
 fn update(
     tx: &Transaction<'_>,
     old: &ItemRecord,
@@ -130,6 +171,7 @@ fn update(
     }
     stamp(item, start, next)?;
     super::questions::close(tx, old, item)?;
+    expire_answers(tx, old, item)?;
     save_row(tx, item, start, false)
 }
 
@@ -304,6 +346,7 @@ impl Items {
         let start = updated.events.len();
         mutate(&mut updated);
         let tx = self.db.transaction().map_err(|e| sql(e).to_string())?;
+        expire_answers(&tx, &self.items[at], &updated).map_err(|e| e.to_string())?;
         save_row(&tx, &mut updated, start, false).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| sql(e).to_string())?;
         let changed = self.items[at].work != updated.work;
@@ -662,6 +705,11 @@ impl Items {
         if self.session_blocked(session) {
             return Ok(false);
         }
+        // Older versions could leave a closed item's answer ahead of live ones.
+        retire_answers(&self.db, session, |id| {
+            self.get(id)
+                .is_some_and(|row| row.session == session && !row.is_open())
+        })?;
         self.db
             .prepare(
                 "SELECT EXISTS(SELECT 1 FROM item_mail WHERE session=?1
