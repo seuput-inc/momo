@@ -1,0 +1,12 @@
+namespace pilots.desktop_tool
+
+pub fn prefix() -> str { "mcp__agent_desktop_" }
+
+pub fn matches(name: str) -> bool { name.starts_with(prefix()) }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, bool>(matches)?
+}
+
+test "prefix alone matches" { assert matches("mcp__agent_desktop_") }
+test "embedded prefix" { assert !matches("xd://mcp__agent_desktop_desktop_find") }

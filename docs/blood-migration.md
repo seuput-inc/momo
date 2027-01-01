@@ -1753,3 +1753,13 @@ One of two heavy slots was in use with 17 jobs waiting and 14 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 12,344 | 307 | 424,730 |
+
+## Milestone 63
+
+[Desktop fixtures](../native/blood/desktopnames.ts) compare the display
+helpers in [agent-desktop-name.ts](../src/renderer/lib/agent-desktop-name.ts).
+Each edited copy compiled and produced mismatches before the original passed.
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
+| --- | --- | ---: | ---: | --- | ---: |
+| desktop_tool | isAgentDesktopTool | 648 | 29.82 | search anywhere | 216 |
