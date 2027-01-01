@@ -37,7 +37,7 @@ fn directory(root: &Path, create: bool) -> Result<PathBuf> {
     }
     let dir = root.join(".preview-vault");
     if create {
-        let mut builder = fs::DirBuilder::new();
+        let builder = &mut fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
