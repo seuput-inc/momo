@@ -51,4 +51,17 @@ export function verifyPalettes(compare: Compare) {
 			selection: t["--sc-selection"],
 		};
 	});
+
+	const shadows = (["light", "dark"] as const).flatMap(scheme =>
+		Array.from({ length: 256 }, (_, i) => ({ scheme, shadow: [i, 255 - i, (i * 97) % 256].join(", ") })),
+	);
+	compare("palette_shadows", shadows, p => {
+		const { tokens: t } = buildTheme({ ...presets.momoLight, ...p });
+		return {
+			highlight: t["--sc-highlight"],
+			small: t["--sc-shadow-sm"],
+			medium: t["--sc-shadow-md"],
+			large: t["--sc-shadow-lg"],
+		};
+	});
 }

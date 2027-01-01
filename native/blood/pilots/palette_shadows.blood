@@ -1,0 +1,37 @@
+namespace pilots.palette_shadows
+
+@derive(std.Json)
+pub struct Input { scheme: str, shadow: str }
+
+@derive(std.Json)
+pub struct Shadows { highlight: str, small: str, medium: str, large: str }
+
+pub fn shadows(p: Input) -> Shadows {
+    let dark = p.scheme == "dark"
+    let edge = if dark { "5%" } else { "75%" }
+    let small = if dark { "0.3" } else { "0.06" }
+    let far = if dark { "0.5" } else { "0.1" }
+    let near = if dark { "0.25" } else { "0.06" }
+    let color = p.shadow
+    Shadows {
+        highlight: "inset 0 1px 0 rgb(255 255 255 / $edge)",
+        small: "0 1px 2px rgba($color, $small), var(--sc-highlight)",
+        medium: "0 16px 40px rgba($color, $far), 0 3px 10px rgba($color, $near), var(--sc-highlight)",
+        large: if dark {
+            "0 20px 60px rgba($color, 0.55), inset 0 1px 0 rgb(255 255 255 / 8%)"
+        } else { "0 20px 60px rgba($color, 0.16), var(--sc-highlight)" },
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Shadows>(shadows)?
+}
+
+test "large dark shadows carry their own inset" {
+    let v = shadows(Input { scheme: "dark", shadow: "0, 0, 0" })
+    assert v.large.ends_with(" / 8%)") && v.highlight.ends_with(" / 5%)")
+}
+test "light shadows retain the supplied channels" {
+    let v = shadows(Input { scheme: "light", shadow: "7, 8, 9" })
+    assert v.medium.contains("rgba(7, 8, 9, 0.06)") && v.large.ends_with("var(--sc-highlight)")
+}

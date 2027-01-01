@@ -1875,3 +1875,4 @@ Each one-line mutation runs in a disposable copy before the original passes.
 | palette_ansi | ansiRow | 2,600 | 214.11 | lower the text blend to 21% | 2,594 |
 | palette_lines | buildTheme separators and selected surface | 520 | 43.68 | reuse normal opacity for strong lines | 456 |
 | palette_washes | buildTheme diff, error and selection backgrounds | 640 | 39.81 | tint deletions with success | 160 |
+| palette_shadows | buildTheme highlights and shadows | 512 | 46.03 | dim light highlights | 256 |
