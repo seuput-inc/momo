@@ -1,4 +1,10 @@
-import { botOrderKey, keepUnshownOrder, reorderKeys } from "../../src/renderer/components/bots/bot-view";
+import {
+	type BotFacts,
+	botOrderKey,
+	foldedFaces,
+	keepUnshownOrder,
+	reorderKeys,
+} from "../../src/renderer/components/bots/bot-view";
 import type { Bot } from "../../src/shared/bots";
 import type { Compare } from "./verify";
 
@@ -42,5 +48,41 @@ export function verifyBotList(compare: Compare) {
 			const { saved, shown, next } = edits[i];
 			return keepUnshownOrder(saved, shown, next);
 		},
+	);
+	const facts = (seed: number) => {
+		const map = new Map<string, BotFacts>();
+		keys.forEach((key, i) => {
+			const bits = (seed + 7 * i) % 17;
+			if (bits !== 16)
+				map.set(key, {
+					needsYou: bits & 1,
+					failed: !!(bits & 2),
+					unread: !!(bits & 4),
+					working: !!(bits & 8),
+					latest: new Date(1000 * (bits % 4)).toISOString(),
+					line: { kind: "idle" },
+				});
+		});
+		return map;
+	};
+	const rosters = subsets.flatMap(list =>
+		Array.from({ length: 17 }, (_, i) => ({ shown: bots.filter(b => list.includes(botOrderKey(b))), map: facts(i) })),
+	);
+	compare(
+		"bot_faces",
+		rosters.map(({ shown, map }) =>
+			shown.map(b => {
+				const key = botOrderKey(b);
+				const fact = map.get(key);
+				return {
+					key,
+					needs: !!fact?.needsYou,
+					failed: !!fact?.failed,
+					working: !!fact?.working,
+					unread: !!fact?.unread,
+				};
+			}),
+		),
+		(_, i) => foldedFaces(rosters[i].shown, rosters[i].map).map(botOrderKey),
 	);
 }
