@@ -1,0 +1,34 @@
+namespace pilots.cut_jobs
+
+// The transcript reader supplies the result text for each job.
+@derive(std.Json)
+pub struct Job { agentId: Option<str>, jobId: Option<str>, kind: str, status: str, text: str }
+
+@derive(std.Json)
+pub struct Evidence { agentId: Option<str>, jobId: Option<str>, task: bool, emptyFailure: bool }
+
+pub fn classify(job: Job) -> Evidence {
+    let task = job.kind == "task"
+    let has_id = job.jobId is .Some(id) && !id.is_empty()
+    let empty = task && job.status == "failed" && (!has_id || pilots.cut_empty.empty(job.text))
+    Evidence { agentId: job.agentId.clone(), jobId: job.jobId.clone(), task: task, emptyFailure: empty }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Vec<Job>, Vec<Evidence>>({ rows => [classify(row) for row in rows] })?
+}
+
+test "only failed task jobs can be silent failures" {
+    let job = Job { agentId: .Some("a"), jobId: .Some("j"), kind: "bash", status: "failed", text: "" }
+    assert !classify(job).emptyFailure
+    job.kind = "task"
+    assert classify(job).emptyFailure
+    job.status = "completed"
+    assert !classify(job).emptyFailure
+}
+test "a missing job ID cannot identify a result section" {
+    let job = Job { agentId: .Some("a"), jobId: .None, kind: "task", status: "failed", text: "error" }
+    assert classify(job).emptyFailure
+    job.jobId = .Some("j")
+    assert !classify(job).emptyFailure
+}
