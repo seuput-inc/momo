@@ -1,0 +1,49 @@
+namespace pilots.pool_write
+
+@derive(std.Json)
+struct Request { state: pilots.pool_read.State, role: str, models: Vec<u64> }
+
+pub fn assign(mut state: pilots.pool_read.State, role: str, models: Vec<u64>) {
+    let first: Option<u64> = if models.is_empty() { .None } else { .Some(models[0]) }
+    state.primary.insert(role.clone(), first)
+    let tail = Vec.new<u64>()
+    for i in 1..models.len() { tail.push(models[i]) }
+    let rows = Vec.new<pilots.pool_read.Chain>()
+    let replaced = false
+    if state.alternates is .Some(old) {
+        for row in old {
+            if row.role != role {
+                rows.push(row.clone())
+            } else {
+                replaced = true
+                if !tail.is_empty() { rows.push(pilots.pool_read.Chain { role: role.clone(), models: tail.clone() }) }
+            }
+        }
+    }
+    if !replaced && !tail.is_empty() {
+        rows.push(pilots.pool_read.Chain { role: role.clone(), models: move tail })
+    }
+    state.alternates = if rows.is_empty() { .None } else { .Some(move rows) }
+}
+
+fn update(q: Request) -> pilots.pool_read.State {
+    let state = q.state.clone()
+    assign(mut state, q.role, q.models)
+    state
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Request, pilots.pool_read.State>(update)?
+}
+
+test "removing the last alternate omits the map" {
+    let s = pilots.pool_read.State { primary: Map.new<str, Option<u64>>() }
+    assign(mut s, "worker", [0, 1])
+    assign(mut s, "worker", [2])
+    assert s.alternates is .None && pilots.pool_read.models(s, "worker") == [2]
+}
+test "clearing an old configuration writes an explicit null" {
+    let s = pilots.pool_read.State { primary: Map.new<str, Option<u64>>() }
+    assign(mut s, "curator", [])
+    assert s.primary.lookup("curator") == .Some(.None)
+}

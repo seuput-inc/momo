@@ -5,6 +5,7 @@ import {
 	ORCHESTRATION_ROLES,
 	type OrchestrationConfig,
 	roleModels,
+	withRoleModels,
 } from "../../src/shared/orchestration";
 import type { Compare } from "./verify";
 
@@ -57,5 +58,18 @@ export function verifyPools(compare: Compare) {
 		"pool_read",
 		reads.map(({ config, role }) => ({ state: state(config), role })),
 		(_, i) => roleModels(reads[i].config, reads[i].role).map(index),
+	);
+	const single = ORCHESTRATION_ROLES.map(role => ({
+		role,
+		config: withRoleModels(emptyOrchestrationConfig(), role, refs),
+	}));
+	const writes = [...reads, ...single].flatMap(({ config, role }) => lists.map(models => ({ config, role, models })));
+	compare(
+		"pool_write",
+		writes.map(({ config, role, models }) => ({ state: state(config), role, models: models.map(index) })),
+		(_, i) => {
+			const { config, role, models } = writes[i];
+			return state(withRoleModels(config, role, models));
+		},
 	);
 }
