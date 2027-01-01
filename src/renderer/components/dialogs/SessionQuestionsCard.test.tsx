@@ -237,7 +237,7 @@ async function mountTree(node: ReactNode): Promise<void> {
 	await act(async () => {
 		root?.render(<I18nProvider>{node}</I18nProvider>);
 	});
-	// Both the access card body and a child's confirmation controls load on demand.
+	// The access card and extension dialog bodies load on demand.
 	await act(() => vi.dynamicImportSettled());
 }
 
@@ -889,6 +889,8 @@ describe("SessionQuestionsCard: connector access requests and a bot chat's quest
 				<ChildAsks openerTabId={TAB_ID} />
 			</TabRuntimeProvider>,
 		);
+		// Only after React renders ExtensionDialogContent does it request the confirmation controls.
+		await act(() => vi.dynamicImportSettled());
 
 		expect(document.querySelector(".omp-ask-dock [data-prompt-from-child]")?.textContent).toContain("Worker child");
 		expect(document.querySelector(".omp-ask-dock [data-prompt-card]")?.textContent).toContain(

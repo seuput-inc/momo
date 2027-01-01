@@ -56,6 +56,7 @@ await import("../../../lib/a2ui/A2uiSurfaceBody");
 const { flush } = await import("../../../test-support/clock");
 const { applyRoomLive, useLiveRoom, useRoomLive } = await import("./room-live");
 await Promise.all([
+	import("../../dialogs/ExtensionDialogContent"),
 	import("../../dialogs/prompt/PromptSurface"),
 	import("../../dialogs/prompt/QuestionCard"),
 	import("../BotQuestionCard"),
@@ -78,7 +79,7 @@ const bot = (id: string, name: string): Bot => ({
 });
 const BOTS = [bot("ada", "Ada"), bot("rex", "Rex"), bot("mina", "Mina")];
 const AT = "2026-12-01T00:00:00Z";
-const summary = (sessionPath: string, ask?: "approval"): SessionSummary => ({
+const summary = (sessionPath: string, ask?: SessionSummary["ask"]): SessionSummary => ({
 	sessionPath,
 	tabId: sessionPath,
 	cwd: "/w",
@@ -2559,8 +2560,8 @@ describe("a member's card", () => {
 		expect($("[data-bot-questions-bar]")?.textContent).toContain(question.text);
 		await act(async () => {
 			useHostedSessionsStore.setState({
-				summaries: { "": { sessions: [{ sessionPath: path, status: "running", ask: "question" }] } },
-			} as never);
+				summaries: { "": { version: "v", sessions: [summary(path, "input")] } },
+			});
 			const store = sessionRuntimeStore<ExtensionUiStore>("rex-tab", "extensionUi");
 			store?.getState().pushRequest({
 				type: "extension_ui_request",
@@ -2604,8 +2605,8 @@ describe("a member's card", () => {
 			await draw(<BotRoom room={room({ messages: [post(1, "owner", "go", [turn("rex", "asked")])] })} />);
 			await act(async () => {
 				useHostedSessionsStore.setState({
-					summaries: { "": { sessions: [{ sessionPath: path, status: "running", ask: "question" }] } },
-				} as never);
+					summaries: { "": { version: "v", sessions: [summary(path, "input")] } },
+				});
 				store?.getState().pushRequest({
 					type: "extension_ui_request",
 					id: "button",
@@ -2641,9 +2642,9 @@ describe("members waiting behind the card shown", () => {
 		await act(async () => {
 			useHostedSessionsStore.setState({
 				summaries: {
-					"": { sessions: paths.map(sessionPath => ({ sessionPath, status: "running", ask: "question" })) },
+					"": { version: "v", sessions: paths.map(path => summary(path, "input")) },
 				},
-			} as never);
+			});
 			const store = sessionRuntimeStore<ExtensionUiStore>("t1", "extensionUi");
 			store?.getState().pushRequest({
 				type: "extension_ui_request",
@@ -2675,10 +2676,10 @@ describe("a member that asks somewhere else", () => {
 				summaries: Object.fromEntries(
 					Object.entries(sessions).map(([device, sessionPath]) => [
 						device,
-						{ sessions: [{ sessionPath, status: "running", ask: "approval" }] },
+						{ version: "v", sessions: [summary(sessionPath, "approval")] },
 					]),
 				),
-			} as never),
+			}),
 		);
 
 	it("opens its chat for the room, not its home chat, when another window runs it", async () => {

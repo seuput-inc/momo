@@ -142,6 +142,7 @@ async function show(
 			</I18nProvider>,
 		),
 	);
+	if (dock) await act(() => vi.dynamicImportSettled());
 	return container;
 }
 
