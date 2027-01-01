@@ -3,8 +3,16 @@ import { usageEntry } from "./usage";
 import type { Compare } from "./verify";
 
 export async function verifyOverview(compare: Compare) {
-	const { compactWindows, failureText, geminiPool, percentText, refreshFailedKey, resetCompact, windowPools } =
-		await import("../../src/renderer/components/usage/usage-display");
+	const {
+		compactWindows,
+		failureText,
+		geminiPool,
+		percentText,
+		refreshFailedKey,
+		resetCompact,
+		windowLengthLabel,
+		windowPools,
+	} = await import("../../src/renderer/components/usage/usage-display");
 	const shares = new Set([0, -1, 1, 1.25, 10]);
 	for (let i = 0; i <= 200; i++) {
 		const half = (i + 0.5) / 100;
@@ -96,4 +104,18 @@ export async function verifyOverview(compare: Compare) {
 			return { text, args };
 		},
 	);
+	const kinds: UsageWindowInfo["kind"][] = ["five_hour", "daily", "weekly", "monthly", "model", "other"];
+	const periods: UsageWindowInfo[] = kinds.flatMap(kind =>
+		["", "Model A", "주간", " "].flatMap(label =>
+			[undefined, -1, 0, 1, 59999, 60000, 3600000, 3660000, 86400000, 90000000].map(durationMs => ({
+				id: "7d:demo",
+				label,
+				kind,
+				durationMs,
+				status: "ok" as const,
+			})),
+		),
+	);
+	const translate = (key: string) => "@" + key;
+	compare("display_period", periods, window => windowLengthLabel(window, translate));
 }

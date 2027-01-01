@@ -2,6 +2,7 @@ namespace pilots.usage_window
 
 @derive(std.Json)
 pub struct Window {
+    label: str = "", durationMs: Option<f64> = .None,
     id: str, used: Option<f64> = .None, group: Option<str> = .None, kind: str = "other",
 }
 
