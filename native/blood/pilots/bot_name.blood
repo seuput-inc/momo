@@ -1,0 +1,24 @@
+namespace pilots.bot_name
+
+@derive(std.Json)
+struct Request { name: str, folded: str, taken: Vec<str> }
+
+fn available(q: Request) -> str {
+    let used = Set.new<str>()
+    for name in q.taken { used.insert(name.clone()) }
+    if !used.contains(q.folded) { return q.name.clone() }
+    let n: u64 = 2
+    while used.contains("${q.folded} $n") { n += 1 }
+    "${q.name} $n"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Request, str>(available)?
+}
+
+test "fill the first gap" {
+    assert available(Request { name: "Bot", folded: "bot", taken: ["bot", "bot 2", "bot 4"] }) == "Bot 3"
+}
+test "numbered variants alone do not reserve base" {
+    assert available(Request { name: "A", folded: "a", taken: ["a 2"] }) == "A"
+}

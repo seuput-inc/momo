@@ -3,6 +3,7 @@ import {
 	type BotFacts,
 	botOrderKey,
 	foldedFaces,
+	freeBotName,
 	keepUnshownOrder,
 	reorderKeys,
 	sortBots,
@@ -116,6 +117,35 @@ export function verifyBotList(compare: Compare) {
 		(_, i) => {
 			const { map, order, mode, hide } = sorts[i];
 			return sortBots(bots, mode, order, map, hide).map(botOrderKey);
+		},
+	);
+	const naming = ["Bot", "BOT", "봇🚀", "Alpha 2", " A ", "İzmir", "ΣΟΣ", ""].flatMap(name =>
+		Array.from({ length: 128 }, (_, mask) => {
+			const taken = [
+				name,
+				name.toLocaleLowerCase(),
+				name + " 2",
+				name + " 3",
+				name + " 4",
+				name + " 5",
+				name + " 02",
+			].filter((_, i) => mask & (1 << i));
+			return { name, taken };
+		}),
+	);
+	compare(
+		"bot_name",
+		naming.map(({ name, taken }) => ({
+			name,
+			folded: name.toLocaleLowerCase(),
+			taken: taken.map(n => n.toLocaleLowerCase()),
+		})),
+		(_, i) => {
+			const { name, taken } = naming[i];
+			return freeBotName(
+				name,
+				taken.map(name => ({ ...bots[0], name })),
+			);
 		},
 	);
 }

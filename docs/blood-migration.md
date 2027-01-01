@@ -1576,7 +1576,21 @@ against [bot-view.ts](../src/renderer/components/bots/bot-view.ts).
 
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
-| bot_drag | reorderKeys | 1,188 | 34.69 | skip every other row |
+| bot_drag | reorderKeys | 1,188 | 34.69 | skip all rows except the dragged row |
 | bot_keep | keepUnshownOrder | 1,120 | 55.74 | require both key forms |
 | bot_faces | foldedFaces | 544 | 59.14 | require both failure and attention |
 | bot_sort | sortBots | 816 | 70.96 | reverse recency |
+| bot_name | freeBotName | 1,024 | 67.82 | start suffixes at three |
+
+Cases include matching IDs on different devices, legacy bare IDs, hidden
+and paused bots, equal priorities, all four sort modes and gaps in numbered
+names. TypeScript supplies device keys, parsed dates, locale comparison ranks
+and lowercased names. The pilot uses synthetic bots with valid timestamps
+and never reads live sessions or writes preferences.
+
+One of two heavy slots was in use with 14 jobs waiting and 7.2 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 4,692 | 277 | 290,283 |
