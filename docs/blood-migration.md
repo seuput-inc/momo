@@ -1095,3 +1095,4 @@ Folder containment resolves parent segments while session keys preserve them.
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | scope_within | [isPathWithin](../src/shared/session-path-match.ts) | 2,156 | 35.52 | invert normalized equality |
+| scope_foreign | [inForeignProject](../src/shared/sidebar-projects.ts) | 1,610 | 57.53 | invert empty cwd guard |

@@ -1,4 +1,5 @@
 import { isPathWithin } from "../../src/shared/session-path-match";
+import { inForeignProject } from "../../src/shared/sidebar-projects";
 import type { Compare } from "./verify";
 
 export function verifyScopes(compare: Compare) {
@@ -26,4 +27,24 @@ export function verifyScopes(compare: Compare) {
 	);
 	const pairs = roots.flatMap(root => paths.map(folder => ({ root, folder, windows })));
 	compare("scope_within", pairs, ({ folder, root }) => isPathWithin(folder, root));
+	const mappings: Record<string, string>[] = [
+		{},
+		{ "/wt": "/tmp/p", "/tmp/p": "/local", "C:/P": "/tmp/q", "/nested": "/wt" },
+	];
+	const states = [
+		[],
+		["/tmp/p"],
+		["C:/p", "/tmp/q"],
+		["\\\\host\\share", "relative"],
+		["/tmp/p", "/tmp/p", "C:/q"],
+	].flatMap(foreign =>
+		mappings.map(worktrees => ({
+			foreign,
+			worktrees,
+			windows,
+		})),
+	);
+	const folders = [...paths, "/wt", "/wt/child", "/nested", "C:/P", "c:/p", "/local", "/tmp/p/../local"];
+	const locations = states.flatMap(state => folders.map(cwd => ({ state, cwd })));
+	compare("scope_foreign", locations, ({ state, cwd }) => inForeignProject(state, cwd));
 }
