@@ -1393,3 +1393,17 @@ fixtures compare usage translation requests with
 | display_reason | failureText | 1,485 | 36.09 | alter versioned update key |
 | display_period | windowLengthLabel | 240 | 27.76 | swap model fallback |
 | display_group | windowLabel | 6,720 | 30.29 | invert group presence |
+| display_reset | resetText | 1,124 | 29.63 | delay resetting at equality |
+
+Fixtures check translation keys and arguments, raw fallback messages,
+provider labels and time boundaries. Period requests use an @ prefix
+to distinguish them from literal labels. Failure inputs exclude inherited
+object property names. These comparisons do not check rendered translations,
+live provider responses or native UI.
+
+Five heavy jobs were waiting at startup with 11.5 GB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 10,064 | 242 | 252,713 |

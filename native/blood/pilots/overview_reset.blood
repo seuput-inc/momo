@@ -1,7 +1,7 @@
 namespace pilots.overview_reset
 
 @derive(Copy, std.Json)
-struct Input { now: f64, at: Option<f64> }
+pub struct Input { now: f64, at: Option<f64> }
 
 fn countdown(q: Input) -> Option<str> {
     let .Some(at) = q.at else { return .None }

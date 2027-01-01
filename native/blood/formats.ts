@@ -109,6 +109,11 @@ export async function verifyFormats(compare: Compare) {
 		const intervals = [...durations, ...rounding, -1.5, -0.5, 0.5, 999.5, 119499.99, 119500, Number.MAX_SAFE_INTEGER];
 		compare("time_duration", intervals, formatDuration);
 		const timestamps = [-1000, 0, 1, 1700000000000];
+		const { resetText } = await import("../../src/renderer/components/usage/usage-display");
+		const resetCases = timestamps.flatMap(now =>
+			[null, 0, ...durations.map(delta => now + delta)].map(at => ({ now, at })),
+		);
+		compare("display_reset", resetCases, ({ now, at }) => resetText(at ?? undefined, now, translate));
 		const pairs = timestamps.flatMap(end =>
 			[null, ...durations, 1150, 119500].map(delta => ({ start: delta === null ? null : end - delta, end })),
 		);
