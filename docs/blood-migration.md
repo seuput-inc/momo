@@ -1891,3 +1891,14 @@ The only heavy slot was occupied with 12 jobs waiting and 13 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 4,362 | 332 | 455,578 |
+
+## Milestone 68
+
+[Role model fixtures](../native/blood/rolemodels.ts) compare synthetic catalogs
+and saved selectors against [account helpers](../src/shared/accounts.ts) and
+[role effort options](../src/renderer/lib/role-effort.ts). Each mutation changes
+one line in a disposable copy, then the original is checked again.
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
+| --- | --- | ---: | ---: | --- | ---: |
+| role_legacy | legacyModelAlias | 769 | 41.59 | accept the role selector instead of the bare alias | 196 |
