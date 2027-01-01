@@ -1,0 +1,59 @@
+namespace pilots.paste_fragment
+
+// Complete markers, including unknown IDs, cannot contribute a closing fragment.
+fn mask(draft: str) -> str {
+    let text = ""
+    let copied: u64 = 0
+    for span in pilots.paste_spans.markers(draft) {
+        text.push(draft[copied..span.start])
+        text.push_char(std.text.Char(57344)) // U+E000, as in danglingPasteFragment
+        copied = span.end
+    }
+    text.push(draft[copied..draft.len()])
+    text
+}
+
+fn fragment(q: pilots.paste_spans.Draft) -> Option<Vec<u16>> {
+    let text = mask(q.draft)
+    // The opening-fragment search has priority, even when a closing fragment came first.
+    for prefix in ["[Paste #", "Paste #"] {
+        let skip: u64 = 0
+        for start in 0..text.len() {
+            if start < skip || text.byte(start) != prefix.byte(0) || !text[start..text.len()].starts_with(prefix) { continue }
+            let .Some(token) = pilots.paste_spans.digits(text, start + prefix.len()) else { continue }
+            if prefix.starts_with("[") {
+                let end = token.end
+                let units: u64 = 0
+                while end < text.len() && units < 24 && text.byte(end) != 93 && text.byte(end) != 10 {
+                    let ch = std.text.decode_char(text, end)
+                    units += if ch.c > 65535 { 2 } else { 1 }
+                    end += ch.len
+                }
+                skip = end
+                if q.known.contains(token.id) {
+                    // The 24-unit JS regex can end between a surrogate pair.
+                    let value = std.utf16.utf8_to_utf16(text[start..end])
+                    let limit = std.num.min(value.len(), token.end - start + 24)
+                    return .Some([value[i] for i in 0..limit])
+                }
+            } else if token.end < text.len() && text.byte(token.end) == 44 {
+                if pilots.paste_spans.suffix(text, token.end) is .Some(end) && q.known.contains(token.id) {
+                    return .Some(std.utf16.utf8_to_utf16(text[start..end]))
+                }
+            }
+        }
+    }
+    .None
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.paste_spans.Draft, Option<Vec<u16>>>(fragment)?
+}
+
+test "complete markers are masked before either search" {
+    assert fragment(pilots.paste_spans.Draft { draft: "[Paste #2, 1 chars][Paste #9]", known: [2] }) is .None
+}
+test "an opening fragment wins over an earlier closing one" {
+    let result = fragment(pilots.paste_spans.Draft { draft: "Paste #1, +2 lines] [Paste #2\n", known: [1, 2] })
+    assert result is .Some(units) && units == std.utf16.utf8_to_utf16("[Paste #2")
+}

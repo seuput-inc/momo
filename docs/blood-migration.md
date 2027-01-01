@@ -2053,3 +2053,19 @@ comparing the edited binary and then the original with TypeScript.
 | paste_inline | expandPasteMarkerAsText and getPaste | 360 | 45.66 | retain consumed content | 144 |
 | paste_release | releasePaste, getPaste and dropPaste | 378 | 87.81 | evict on the sixteenth release | 211 |
 | paste_consume | dropReferencedPastes across drafts | 256 | 45.59 | keep only consumed IDs | 256 |
+| paste_fragment | danglingPasteFragment | 816 | 44.53 | stop after 23 trailing UTF-16 units | 20 |
+
+Each edit and inline case owns its paste ID. The undo sequences exercise
+reads, repeated releases, explicit drops and eviction around the 16-entry
+limit. The consumption fixtures pair every subset of four IDs in one draft
+with every subset in another. Fragment checks mask complete markers even
+for unknown IDs and compare UTF-16 units because a 24-unit match can cut
+through a surrogate pair. The pilots operate on snapshots and action lists
+without clipboard access or interaction with a running composer.
+
+One of two heavy slots was in use with 15 jobs waiting and 9.0 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 2,170 | 362 | 473,145 |

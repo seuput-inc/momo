@@ -1,4 +1,5 @@
 import {
+	danglingPasteFragment,
 	dropPaste,
 	dropReferencedPastes,
 	editPaste,
@@ -120,5 +121,44 @@ export function verifyPasteEdits(compare: Compare) {
 		});
 	} finally {
 		for (const { contents } of drafts) for (const { id } of contents) dropPaste(id);
+	}
+	const known = ["abc", "🍑"].map(text => storePaste(text).id);
+	try {
+		releasePaste(known[1]);
+		const [a, b] = known;
+		const full = pasteMarkerText(a, "x");
+		const closing = pasteMarkerText(b, "\n".repeat(10)).slice(1);
+		const starts = ["", full, closing, "[Paste #0!", "[Paste #0\n", "🍑" + full];
+		const tails = [
+			"",
+			"]",
+			", +3 lines]",
+			", 4 chars]",
+			", 1 lines]",
+			", 2 chars",
+			"\n" + closing,
+			"x".repeat(24) + "z",
+			"가".repeat(23) + "🍑",
+			"🍑".repeat(13),
+			full + closing,
+			"[Paste #0]",
+			"[Paste #999999999999999999999999]",
+		];
+		const fragments = [
+			...starts,
+			...[String(a), "00" + b, "0", "９", ""].flatMap(id =>
+				["[Paste #", "Paste #"].flatMap(prefix => tails.map(tail => prefix + id + tail)),
+			),
+		];
+		compare(
+			"paste_fragment",
+			starts.flatMap(start => fragments.map(fragment => ({ draft: start + fragment, known }))),
+			({ draft }) => {
+				const text = danglingPasteFragment(draft);
+				return text === null ? null : Array.from({ length: text.length }, (_, i) => text.charCodeAt(i));
+			},
+		);
+	} finally {
+		for (const id of known) dropPaste(id);
 	}
 }

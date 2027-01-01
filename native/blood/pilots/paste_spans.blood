@@ -6,7 +6,7 @@ pub struct Draft { draft: str, known: Vec<u64> }
 @derive(Copy, std.Json)
 pub struct Span { id: u64, start: u64, end: u64 }
 
-fn suffix(text: str, at: u64) -> Option<u64> {
+pub fn suffix(text: str, at: u64) -> Option<u64> {
     let rest = text[at..text.len()]
     if rest.starts_with("]") { return .Some(at + 1) }
     if !rest.starts_with(", ") { return .None }
@@ -20,24 +20,33 @@ fn suffix(text: str, at: u64) -> Option<u64> {
     .None
 }
 
-// Keep byte offsets for splicing. Only a stored id can turn literal text into a marker.
-pub fn byte_spans(text: str, known: Vec<u64>) -> Vec<Span> {
+// The ID ends at the first non-digit even for an unknown or oversized marker.
+pub fn digits(text: str, first: u64) -> Option<Span> {
+    let i = first
+    let id: u64 = 0
+    while i < text.len() && std.text.is_ascii_digit(text.byte(i)) {
+        // Stored ids are JS safe integers. Keep scanning after the value exceeds that range.
+        if id <= 9007199254740991 { id = id * 10 + text.byte(i).to_u64() - 48 }
+        i += 1
+    }
+    if i == first { return .None }
+    .Some(Span { id: id, start: first, end: i })
+}
+
+pub fn markers(text: str) -> Vec<Span> {
     let out = Vec.new<Span>()
     let prefix = "[Paste #"
     for start in 0..text.len() {
         if text.byte(start) != 91 || !text[start..text.len()].starts_with(prefix) { continue }
-        let first = start + prefix.len()
-        let i = first
-        let id: u64 = 0
-        // Stop before an oversized decimal can overflow. Stored ids are JS safe integers.
-        while i < text.len() && id <= 9007199254740991 && std.text.is_ascii_digit(text.byte(i)) {
-            id = id * 10 + text.byte(i).to_u64() - 48
-            i += 1
-        }
-        if i == first || !known.contains(id) { continue }
-        if suffix(text, i) is .Some(end) { out.push(Span { id: id, start: start, end: end }) }
+        let .Some(token) = digits(text, start + prefix.len()) else { continue }
+        if suffix(text, token.end) is .Some(end) { out.push(Span { id: token.id, start: start, end: end }) }
     }
     out
+}
+
+// Only a stored id can turn literal text into an editable marker.
+pub fn byte_spans(text: str, known: Vec<u64>) -> Vec<Span> {
+    [span for span in markers(text) if known.contains(span.id)]
 }
 
 pub fn spans(q: Draft) -> Vec<Span> {
