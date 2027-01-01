@@ -1,4 +1,4 @@
-import { parseChord, serializeChord } from "../../src/renderer/lib/keymap";
+import { parseChord, platformChord, serializeChord } from "../../src/renderer/lib/keymap";
 import type { Compare } from "./verify";
 export function verifyChords(compare: Compare) {
 	const keys = [
@@ -55,4 +55,7 @@ export function verifyChords(compare: Compare) {
 		keys.map(key => ({ meta: !!(mask & 1), shift: !!(mask & 2), alt: !!(mask & 4), ctrl: !!(mask & 8), key })),
 	);
 	compare("chord_serialize", chords, serializeChord);
+	const platforms = ["mac", "windows"] as const;
+	const samples = [...labels].flatMap(label => platforms.map(platform => ({ label, platform })));
+	compare("chord_platform", samples, ({ label, platform }) => platformChord(label, platform));
 }

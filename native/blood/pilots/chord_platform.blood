@@ -1,0 +1,24 @@
+namespace pilots.chord_platform
+
+@derive(std.Json)
+pub struct Input { label: str, platform: str }
+
+pub fn map_key(q: Input) -> str {
+    if q.platform == "mac" || !q.label.contains("⌘") { return q.label.clone() }
+    let .Some(c) = pilots.chord_parse.parts(q.label) else { return q.label.clone() }
+    c.meta = false
+    c.ctrl = true
+    pilots.chord_serialize.serialize(c)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, str>(map_key)?
+}
+
+test "collapse command and control" {
+    assert map_key(Input { label: "⌘⌃a", platform: "windows" }) == "⌃A"
+}
+test "invalid shortcut stays literal" {
+    assert map_key(Input { label: "⌘?", platform: "mac" }) == "⌘?"
+    assert map_key(Input { label: "⌘??", platform: "windows" }) == "⌘??"
+}
