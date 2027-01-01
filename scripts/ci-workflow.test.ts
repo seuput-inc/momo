@@ -1,4 +1,6 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { parse } from "yaml";
@@ -13,6 +15,8 @@ import {
 	selectShard,
 	unitTestLegs,
 } from "../.github/actions/native-check/unit-shard.mjs";
+import { gitSync, initRepo } from "../e2e/fixture/test-repos";
+import { withoutGitSelectors } from "../src/shared/git-env";
 import costs from "./e2e-shard-costs.json";
 import { deal } from "./shard-deal";
 
@@ -61,7 +65,7 @@ it("stages both Windows binaries beside the Linux build, then verifies them agai
 		["e2e-nightly", "build-out"],
 	] as const) {
 		const caller = jobs(workflow);
-		expect(caller[build].needs).toBe("gate");
+		expect(caller[build].needs).toEqual(workflow === "ci" ? ["gate", "main-paths"] : "gate");
 		expect(caller["windows-host"].needs).toBe("gate");
 		expect(caller["windows-host"].uses).toBe("./.github/workflows/e2e-windows-host.yml");
 		expect(caller.e2e.needs).toEqual([build, "windows-host"]);
@@ -168,15 +172,105 @@ it("partitions all Windows lib tests exactly once, including future crates (#656
 	expect(owners("momo_base")).toHaveLength(1);
 });
 
-it("leaves release commits to release.yml and keeps dev pushes free of full CI", () => {
+it("runs independent push queues on dev and integration candidates, keeping PRs read-only on Linux", () => {
 	const ci = workflow("ci");
 	const mac = workflow("mac-main");
+	for (const file of [ci, mac]) {
+		expect(file.on.push.branches).toEqual(expect.arrayContaining(["dev", "omp/agent/dev-candidate-*"]));
+		expect(file.concurrency.group).toContain("github.ref_name");
+		expect(JSON.stringify(file)).not.toMatch(/head_commit|blood/i);
+		expect(file.permissions).toEqual({ contents: "read" });
+	}
+	expect(ci.on.pull_request).toBeDefined();
+	expect(mac.on.pull_request).toBeUndefined();
+	expect(mac.jobs.mac.uses).toBe("./.github/workflows/mac-checks.yml");
+	expect(mac.jobs.mac.if).toBeUndefined();
+	expect(ci.jobs.native.strategy.matrix.include).toContain("github.event_name == 'push' || inputs.batch");
+});
+
+it("routes main by the release path across the entire push, even when the tip is a merge", () => {
+	const ci = workflow("ci");
 	const release = workflow("release");
-	for (const file of [ci, mac, release]) expect(file.on.push.branches).toEqual(["main"]);
-	expect(release.on.push.paths).toContain("package.json");
-	const skipRelease = "!startsWith(github.event.head_commit.message, 'release: v')";
-	for (const job of ["static", "tooling", "check", "build", "native"]) expect(ci.jobs[job].if).toContain(skipRelease);
-	expect(mac.jobs.mac.if).toContain(skipRelease);
+	expect(release.on.push).toEqual({ branches: ["main"], paths: ["package.json"] });
+	expect(ci.on.push.branches).toContain("main");
+	expect(workflow("mac-main").on.push.branches).not.toContain("main");
+	const route = ci.jobs["main-paths"];
+	expect(route.if).toBe("github.event_name == 'push' && github.ref == 'refs/heads/main'");
+	expect(route.steps[0].with["fetch-depth"]).toBe(0);
+	expect(route.steps[1].env.BASE).toContain("github.event.before");
+	expect(route.steps[1].run).toContain('git diff --quiet "$BASE" "$GITHUB_SHA" -- package.json');
+	for (const job of ["static", "tooling", "check", "build", "build-windows", "native", "mac"]) {
+		expect(ci.jobs[job].needs).toContain("main-paths");
+		expect(ci.jobs[job].if).toContain("needs.main-paths.outputs.ordinary == 'true'");
+	}
+	expect(ci.jobs.mac.if).toContain("github.event_name == 'workflow_dispatch' && inputs.mac");
+	expect(release.jobs.prepare.steps.find((step: Step) => step.run?.includes("mac-main.yml/runs")).run).toContain(
+		"mac-main.yml/runs?branch=main&",
+	);
+});
+
+it.skipIf(process.platform === "win32")("tests the main routing step on mixed pushes and invalid bases", async () => {
+	const cwd = mkdtempSync(join(tmpdir(), "main-push-"));
+	try {
+		await initRepo(cwd);
+		const before = gitSync(cwd, "rev-parse", "HEAD");
+		writeFileSync(join(cwd, "package.json"), "{}");
+		gitSync(cwd, "add", "package.json");
+		gitSync(cwd, "commit", "-qm", "version bump");
+		const bump = gitSync(cwd, "rev-parse", "HEAD");
+		writeFileSync(join(cwd, "code.ts"), "export {}");
+		gitSync(cwd, "add", "code.ts");
+		gitSync(cwd, "commit", "-qm", "Merge integration changes");
+		const script = jobs("ci")["main-paths"].steps[1].run;
+		const output = join(cwd, "output");
+		const route = (base: string) => {
+			writeFileSync(output, "");
+			const result = spawnSync("bash", ["-e", "-c", script], {
+				cwd,
+				env: { ...withoutGitSelectors(process.env), BASE: base, GITHUB_SHA: "HEAD", GITHUB_OUTPUT: output },
+			});
+			return [result.status, readFileSync(output, "utf8").trim()];
+		};
+		expect(route(before)).toEqual([0, "ordinary=false"]);
+		expect(route(bump)).toEqual([0, "ordinary=true"]);
+		expect(route("missing")).toEqual([1, ""]);
+	} finally {
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+it("builds native binaries and the app bundle on every OS and splits 7 GB macOS Clippy", () => {
+	const ci = jobs("ci");
+	const mac = jobs("mac-checks");
+	const action = (id: string): Step[] =>
+		parse(readFileSync(join(import.meta.dirname, "../.github/actions", id, "action.yml"), "utf8")).runs.steps;
+	const windows = ci["build-windows"];
+	expect(windows?.["runs-on"]).toBe("windows-latest");
+	expect(windows.if).toContain("github.event_name == 'push' || inputs.batch");
+	expect(ci.build["runs-on"]).toBe("ubuntu-latest");
+	expect(mac["mac-smoke"]["runs-on"]).toBe("macos-latest");
+	expect(mac["mac-smoke"].steps).toContainEqual(
+		expect.objectContaining({ uses: "./.github/actions/shell-mac-inputs" }),
+	);
+	for (const steps of [jobs("omp-vitest")["bins-linux"].steps, windows.steps, action("shell-mac-inputs")]) {
+		expect(steps.find((step: Step) => step.uses === "./.github/actions/install").with.native).toBe("true");
+	}
+	for (const steps of [ci.build.steps, windows.steps, action("shell-mac-inputs")]) {
+		expect(steps.some((step: Step) => step.run?.includes("bun run build"))).toBe(true);
+	}
+	expect(mac.native.strategy.matrix.include.map((leg: NativeLeg) => leg.checks)).toEqual([
+		"clippy-lib-test",
+		"clippy-targets",
+		"unit",
+		"unit",
+		"integration",
+	]);
+	const commands = action("native-check").map(step => step.run);
+	for (const selection of ["--all-targets", "--lib --profile test", "--lib --bins --test '*'"])
+		expect(commands).toContain(`cargo clippy --locked --workspace ${selection} -- -D warnings`);
+	expect(commands).toContain("cargo test --locked --workspace --bins --test '*'");
+	expect(commands).toContain("cargo test --locked --workspace --doc");
+	expect(commands.join("\n")).not.toContain("--tests");
 });
 
 it("checks the contracts and build paths in the release even without a pre-existing CI run", () => {

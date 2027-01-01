@@ -16,14 +16,11 @@
  *   peers      the paired request contract on changes to either side, and on every release bump
  *
  *   rustfmt    check formatting across the pushed Rust workspace without writing to the checkout.
- *   clippy     changed Rust workspace crates, including tests, on the commit copy with its locally installed pinned
- *              toolchain. Reuse workspace builds only across identical trees with the same tools and a continuous copy.
- *              Windows-only cfg paths still need Windows CI.
  *
  * The checks read exactly the pushed commit. The static checks can run in a working tree that holds those files
  * unchanged. In place, they use the warm typecheck cache `bun run check:types` keeps and the `out/`
  * `bun run build` left. Otherwise (the shared checkout holds other sessions' unfinished edits, which would refuse a
- * push that is fine) they run on a copy in `<git dir>/momo-gate/tree` that moves from one pushed commit to the next
+ * push that is fine) they run on a copy in `<git dir>/momo-gate/static-tree` that moves from one pushed commit to the next
  * by the files that differ, so its own typecheck cache stays warm too; a mutex keeps two pushes of one checkout from
  * moving it at once. A gate that cannot run its checks (no node_modules, a failed extract) says SKIPPED and lets the
  * push through: a broken gate must never make every push impossible.
@@ -34,13 +31,13 @@
  * --no-verify` skips the gate, a person's call; an agent's is refused before it runs (`resources/gui-bridge/waste-guards`).
  */
 import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import * as fs from "node:fs";
+import { homedir } from "node:os";
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { withoutGitSelectors } from "../src/shared/git-env";
-import { pinnedClippy } from "./cargo";
+import { cargoEnv } from "./cargo";
 import { biomeFiles, changedScope } from "./changed-scope";
 import { CAPTURED_TABLE_INPUT } from "./check-captured-tables";
 import { bundleSkipReason, PEER_CHECK, PEER_CONTRACT } from "./check-contracts";
@@ -408,161 +405,46 @@ async function copyChecks(root: string, tree: string, sha: string, plan: Plan): 
 	return Promise.all(staticChecks(plan, tree, link, tscCommand(link, ".gate.tsbuildinfo")));
 }
 
-// Only gatePush owns a verdict. The on-disk stamp permits retaining Cargo outputs, never skipping a check.
-interface PushRust {
-	passed?: string;
-}
-
-function timed<T>(label: string, work: () => T): T {
-	const start = performance.now();
+// Check exactly the pushed sources, even when the local checkout has moved on.
+function checkRustfmt(tree: string): Promise<StepResult> {
+	const workspace = path.join(tree, WORKSPACE);
+	const { toolchain } = Bun.TOML.parse(fs.readFileSync(path.join(workspace, "rust-toolchain.toml"), "utf8"));
+	const channel = toolchain && typeof toolchain === "object" && "channel" in toolchain ? toolchain.channel : undefined;
+	if (typeof channel !== "string" || !/^\d+\.\d+\.\d+$/.test(channel))
+		throw new Error("rust-toolchain.toml does not pin an exact Rust release");
+	const exe = (name: string) => (process.platform === "win32" ? `${name}.exe` : name);
+	const rustup =
+		Bun.which("rustup", { PATH: process.env.PATH }) ?? Bun.which(path.join(homedir(), ".cargo/bin", exe("rustup")));
+	if (!rustup) throw new Error(`cannot verify Rust ${channel} without rustup`);
+	// Ask only for an installed toolchain. A rustup proxy could download missing components.
+	const pin = { RUSTUP_AUTO_INSTALL: "0", RUSTUP_TOOLCHAIN: channel, CARGO_NET_OFFLINE: "true" };
+	let cargo: string;
 	try {
-		return work();
-	} finally {
-		say(`Rust ${label} (${seconds(performance.now() - start)})`);
-	}
-}
-
-// A static check can recreate the copy before Rust acquires the lock, even at the same SHA.
-function copyIdentity(marker: string) {
-	const stat = fs.statSync(marker, { bigint: true });
-	return `${fs.readFileSync(marker, "utf8").trim()}:${stat.ino}:${stat.ctimeNs}`;
-}
-
-function rustIdentity(tree: string, packages: RustPackage[], tool: ReturnType<typeof pinnedClippy>) {
-	const settings = Object.entries(tool.env)
-		.filter(([name]) => /^(CARGO_|RUST|CLIPPY_|PATH$|CC$|CXX$|SDKROOT$|MACOSX_DEPLOYMENT_TARGET$)/i.test(name))
-		.sort();
-	const hash = createHash("sha256").update(JSON.stringify([tree, packages, settings]));
-	for (const file of [
-		tool.cargo,
-		tool.env.RUSTC,
-		tool.fmt,
-		tool.env.RUSTFMT,
-		tool.clippy,
-		tool.env.CLIPPY_DRIVER_PATH,
-	]) {
-		hash.update(createHash("sha256").update(fs.readFileSync(file)).digest());
-	}
-	return hash.digest("hex");
-}
-
-interface RustPackage {
-	manifest_path: string;
-	name: string;
-}
-
-async function checkRust(
-	root: string,
-	gateDir: string,
-	sha: string,
-	changed: string[],
-	skipped: string[],
-	base: string,
-	push: PushRust,
-): Promise<StepResult[]> {
-	const previous = push.passed;
-	push.passed = undefined;
-	const dir = path.join(gateDir, "tree");
-	const target = path.join(gateDir, "clippy-target");
-	const stamp = path.join(target, ".gate-sha");
-	const marker = path.join(dir, ".gate-sha");
-	const held = fs.existsSync(marker) ? copyIdentity(marker) : "";
-	const prior = fs.existsSync(stamp) ? fs.readFileSync(stamp, "utf8") : "";
-	// A failed sync, interrupted clean or failed check must leave no reusable stamp.
-	fs.rmSync(stamp, { force: true });
-	timed("sync", () => syncTree(root, dir, sha));
-	const workspace = path.join(dir, WORKSPACE);
-	const tool = timed("toolchain", () => pinnedClippy(workspace));
-	const env = { ...tool.env, CARGO_TARGET_DIR: target, CARGO_BUILD_BUILD_DIR: target, CARGO_BUILD_DIR: target };
-	const missing = [tool.fmt, tool.env.RUSTFMT].find(binary => !Bun.which(binary));
-	const started = performance.now();
-	let packages: RustPackage[];
-	try {
-		({ packages } = JSON.parse(
-			timed("metadata", () =>
-				execFileSync(tool.cargo, ["metadata", "--no-deps", "--locked", "--format-version", "1"], {
-					cwd: workspace,
-					env,
-					encoding: "utf8",
-					stdio: ["ignore", "pipe", "pipe"],
-				}),
-			),
-		));
+		cargo = execFileSync(rustup, ["which", "--toolchain", channel, "cargo"], {
+			cwd: workspace,
+			env: { ...process.env, ...pin },
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "pipe"],
+		}).trim();
 	} catch (error) {
-		return [{ label: "cargo metadata", code: 1, ms: performance.now() - started, output: String(error) }];
+		throw new Error(`no installed cargo for Rust ${channel}: ${String(error)}`);
 	}
-	const canonical = fs.realpathSync(dir);
-	const selected = packages.filter(pkg => {
-		const prefix = `${path.relative(canonical, path.dirname(pkg.manifest_path)).split(path.sep).join("/")}/`;
-		return changed.some(file => file.startsWith(prefix));
+	if (!path.isAbsolute(cargo)) throw new Error(`cannot resolve Rust ${channel}`);
+	const fmt = path.join(path.dirname(cargo), exe("cargo-fmt"));
+	const rustfmt = path.join(path.dirname(cargo), exe("rustfmt"));
+	for (const binary of [cargo, fmt, rustfmt])
+		if (!Bun.which(binary)) throw new Error(`Rust ${channel} cannot run ${binary}`);
+	return runStep(`rustfmt (Rust ${channel})`, [fmt, "fmt", "--all", "--check"], workspace, {
+		...cargoEnv(cargo),
+		...pin,
+		CARGO: cargo,
+		RUSTFMT: rustfmt,
 	});
-	const names = selected.map(pkg => pkg.name);
-	// git archive restores commit times. A changed source can predate Cargo's fingerprint.
-	// Match the *whole* Git tree, even for a merge with identical parents' contents.
-	let key: string | undefined;
-	if (!missing) {
-		try {
-			key = timed("identity", () => rustIdentity(gitText(root, ["rev-parse", `${sha}^{tree}`]), packages, tool));
-		} catch {
-			say("Rust identity unavailable, cleaning workspace packages");
-		}
-	}
-	const heldSha = /^workspace:([0-9a-f]{40}):/.exec(held)?.[1];
-	const warm = key && heldSha && prior === `${held} ${key}\n` && hasCommit(root, heldSha);
-	const verdict = JSON.stringify([sha, base, changed, names, key]);
-	const results: StepResult[] = [];
-	if (warm && heldSha === sha && verdict === previous) {
-		results.push({ label: `reused Rust checks from this push (${names.join(", ")})`, code: 0, ms: 0, output: "" });
-	} else {
-		if (missing) {
-			skipped.push(`rustfmt: Rust ${tool.channel} cannot run ${missing}`);
-		} else {
-			const fmt = await runStep(
-				`rustfmt (Rust ${tool.channel})`,
-				[tool.fmt, "fmt", "--all", "--check"],
-				workspace,
-				tool.env,
-			);
-			results.push(fmt);
-			if (fmt.code !== 0) return results;
-		}
-		if (!selected.length) throw new Error("no changed Rust files belong to a package in the pushed workspace");
-		if (!warm) {
-			fs.mkdirSync(target, { recursive: true });
-			const clean = await runStep(
-				"Rust clean",
-				[tool.cargo, "clean", "--locked", ...packages.flatMap(pkg => ["-p", pkg.name])],
-				workspace,
-				env,
-			);
-			results.push(clean);
-			if (clean.code !== 0) return results;
-		} else say("Rust clean unnecessary: identical tree, toolchain and synchronized copy");
-		const command = [
-			tool.clippy,
-			"clippy",
-			"--locked",
-			...names.flatMap(name => ["-p", name]),
-			"--all-targets",
-			"--",
-			"-D",
-			"warnings",
-		];
-		say(`running clippy (${names.join(", ")})`);
-		const clippy = await runStep(`clippy (${names.join(", ")}; Rust ${tool.channel})`, command, workspace, env);
-		results.push(clippy);
-		if (clippy.code !== 0) return results;
-	}
-	if (key) {
-		fs.writeFileSync(stamp, `${copyIdentity(marker)} ${key}\n`, { flag: "wx" });
-		push.passed = verdict;
-	}
-	return results;
 }
 
 type Verdict = "passed" | "SKIPPED" | "FAILED";
 
-async function gate(root: string, gitDir: string, ref: PushRef, push: PushRust): Promise<Verdict> {
+async function gate(root: string, gitDir: string, ref: PushRef): Promise<Verdict> {
 	const started = performance.now();
 	const base = rangeBase(root, ref);
 	const { files, deleted } = changedPaths(root, base, ref.localSha);
@@ -594,13 +476,14 @@ async function gate(root: string, gitDir: string, ref: PushRef, push: PushRust):
 		);
 	const gateDir = path.join(gitDir, "momo-gate");
 	fs.mkdirSync(gateDir, { recursive: true });
-	// Include deleted modules: removing one can introduce a warning in a crate that otherwise did not change.
-	const rust = [...files, ...deleted].filter(file => file.startsWith(`${WORKSPACE}/crates/`) && file.endsWith(".rs"));
+	const rust = [...files, ...deleted].some(file => file.startsWith(`${WORKSPACE}/crates/`) && file.endsWith(".rs"));
 	const staticPlanned = plan.biome.length > 0 || plan.surfaces !== null || plan.types || plan.peers;
-	const inPlace = (staticPlanned || plan.budget) && worktreeHolds(root, ref.localSha);
+	const tree = path.join(gateDir, "static-tree");
+	const lock = path.join(gateDir, "static-lock");
+	const wait = () => say("another push of this checkout is running its gate; waiting for it");
+	const inPlace = (rust || staticPlanned || plan.budget) && worktreeHolds(root, ref.localSha);
 	if (staticPlanned) {
 		const modules = path.join(root, "node_modules");
-		const wait = () => say("another push of this checkout is running its gate; waiting for it");
 		try {
 			if (!fs.existsSync(modules)) throw new Error(`no node_modules in ${root}; run .momo/worktree-setup`);
 			if (inPlace) {
@@ -617,34 +500,28 @@ async function gate(root: string, gitDir: string, ref: PushRef, push: PushRust):
 				);
 			} else {
 				say("this working tree differs from the pushed commit: checking a copy of the commit");
-				const tree = path.join(gateDir, "static-tree");
-				results.push(
-					...(await withMutex(
-						path.join(gateDir, "static-lock"),
-						() => copyChecks(root, tree, ref.localSha, plan),
-						wait,
-					)),
-				);
+				results.push(...(await withMutex(lock, () => copyChecks(root, tree, ref.localSha, plan), wait)));
 			}
 		} catch (error) {
 			skipped.push(`static checks: ${(error as Error).message}`);
 		}
 	}
-	if (rust.length) {
-		const queued = performance.now();
+	if (rust) {
 		try {
-			results.push(
-				...(await withMutex(
-					path.join(gateDir, "lock"),
-					() => {
-						say(`Rust lock wait (${seconds(performance.now() - queued)})`);
-						return checkRust(root, gateDir, ref.localSha, rust, skipped, base, push);
-					},
-					() => say("waiting for the pushed-tree copy"),
-				)),
-			);
+			if (inPlace) results.push(await checkRustfmt(root));
+			else
+				results.push(
+					await withMutex(
+						lock,
+						() => {
+							syncTree(root, tree, ref.localSha);
+							return checkRustfmt(tree);
+						},
+						wait,
+					),
+				);
 		} catch (error) {
-			skipped.push(`clippy: ${(error as Error).message}`);
+			skipped.push(`rustfmt: ${(error as Error).message}`);
 		}
 	}
 	if (plan.budget) {
@@ -677,10 +554,9 @@ async function gate(root: string, gitDir: string, ref: PushRef, push: PushRust):
 
 export async function gatePush(root: string, gitDir: string, stdin: string): Promise<number> {
 	const refs = parsePushRefs(stdin).filter(isGated);
-	const push: PushRust = {};
 	let verdict: Verdict = "passed";
 	for (const ref of refs) {
-		const result = await gate(root, gitDir, ref, push);
+		const result = await gate(root, gitDir, ref);
 		if (result !== "passed") verdict = result;
 		if (result === "FAILED") break;
 	}
