@@ -1,0 +1,16 @@
+namespace pilots.title_shown
+
+pub fn shown(raw: str) -> str {
+    let text = pilots.js_text.trim(raw)
+    if std.text.ascii_lower_str(text).starts_with("title:") {
+        return pilots.js_text.trim(text[6..text.len()])
+    }
+    text
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, str>(shown)?
+}
+
+test "strip one prefix" { assert shown(" TITLE: Title: second ") == "Title: second" }
+test "keep internal spacing" { assert shown("Title: a  b") == "a  b" }

@@ -1727,3 +1727,12 @@ One of two heavy slots was in use with 16 jobs waiting and 15 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 30,246 | 302 | 412,386 |
+
+## Milestone 62
+
+[Title fixtures](../native/blood/titles.ts) exercise the pure display helpers
+in [session-title.ts](../src/renderer/lib/session-title.ts).
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| title_shown | shownSessionName | 384 | 38.16 | leave the colon |

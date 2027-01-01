@@ -87,6 +87,7 @@ import { verifyTabs } from "./tabs";
 import { verifyTermfiles } from "./termfiles";
 import { verifyTerminal } from "./terminal";
 import { verifyTiming } from "./timing";
+import { verifyTitles } from "./titles";
 import { usageEntry, verifyUsage } from "./usage";
 import { verifyWorkers } from "./workers";
 
@@ -856,6 +857,7 @@ verifyTabs(compare);
 verifyTermfiles(compare);
 verifyTerminal(compare);
 verifyTiming(compare);
+verifyTitles(compare);
 verifyUsage(compare);
 verifyWorkers(compare);
 verifyAnswers(compare);
