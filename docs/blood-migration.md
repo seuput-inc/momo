@@ -1285,3 +1285,4 @@ Seven heavy jobs were waiting at startup with about 13 GiB free.
 | --- | --- | ---: | ---: | --- |
 | key_hardware | isHardwareKey | 2,208 | 29.80 | reject two-digit function keys |
 | key_newline | noteHardwareKey and composerEnterNewline | 772 | 29.94 | invert touch send preference |
+| key_ime | isImeKeyEvent | 2,808 | 27.32 | include the 40 ms boundary |

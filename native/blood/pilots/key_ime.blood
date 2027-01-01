@@ -1,0 +1,37 @@
+namespace pilots.key_ime
+
+@derive(Copy, std.Json)
+pub struct Native { isComposing: Option<bool> = .None, timeStamp: Option<f64> = .None }
+
+@derive(std.Json)
+pub struct Event {
+    key: str, keyCode: u64 = 0, isComposing: bool = false,
+    timeStamp: Option<f64> = .None, nativeEvent: Option<Native> = .None,
+}
+
+@derive(std.Json)
+pub struct Input { event: Event, ended: f64 }
+
+pub fn owned(q: Input) -> bool {
+    let e = q.event
+    let composing = e.isComposing
+    let at = e.timeStamp
+    if e.nativeEvent is .Some(native) {
+        composing = native.isComposing ?? composing
+        if native.timeStamp is .Some(t) { at = .Some(t) }
+    }
+    if composing || (e.keyCode == 229 && e.key != "Escape") { return true }
+    let .Some(t) = at else { return false }
+    e.key == "Enter" && t >= q.ended && t - q.ended < 40.0
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, bool>(owned)?
+}
+
+test "exactly forty milliseconds releases Enter" {
+    assert !owned(Input { event: Event { key: "Enter", timeStamp: .Some(50.0) }, ended: 10.0 })
+}
+test "live composition owns Escape even on legacy path" {
+    assert owned(Input { event: Event { key: "Escape", keyCode: 229, isComposing: true }, ended: 10.0 })
+}
