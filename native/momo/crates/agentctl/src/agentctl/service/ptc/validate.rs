@@ -2,7 +2,7 @@ use super::super::desktop::args::plan_args;
 use super::{budget::*, plan::*};
 use serde_json::Value;
 
-fn name(s: &str) -> bool {
+pub(super) fn name(s: &str) -> bool {
     (1..=48).contains(&s.len())
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
@@ -13,7 +13,7 @@ fn index(s: &str) -> bool {
 
 /// Check the producer's public projection, not just the existence of a step.
 /// Array lengths and nullable values are checked when the producer finishes.
-fn path(known: &[Step], raw: &str) -> Checked<usize> {
+pub(super) fn path(known: &[Step], raw: &str) -> Checked<usize> {
     let (id, tail) = raw.split_once('/').ok_or("bad_path")?;
     let index_of = known
         .iter()
@@ -287,7 +287,9 @@ pub(super) fn parse(raw: &Value) -> Checked<Plan> {
     }
     // Option<T> would otherwise silently accept null for every optional field.
     let null = |v: &Value, k: &str| v.get(k).is_some_and(Value::is_null);
-    if null(raw, "select")
+    if null(raw, "kernel")
+        || (raw.get("kernel").is_none() && raw.get("steps").is_none())
+        || null(raw, "select")
         || null(raw, "request_id")
         || null(raw, "timeout_ms")
         || raw["steps"]
@@ -297,7 +299,7 @@ pub(super) fn parse(raw: &Value) -> Checked<Plan> {
         return Err("invalid_plan");
     }
     let mut plan: Plan = serde_json::from_value(raw.clone()).map_err(|_| "invalid_plan")?;
-    if !(1..=STEPS).contains(&plan.steps.len()) {
+    if (plan.steps.is_empty() && raw.get("steps").is_some()) || plan.steps.len() > STEPS {
         return Err("max_steps");
     }
     if plan.select.as_ref().is_some_and(|v| v.len() > STEPS) {
@@ -395,7 +397,21 @@ pub(super) fn parse(raw: &Value) -> Checked<Plan> {
     {
         return Err("taint");
     }
+    if let Some(program) = &plan.kernel {
+        // Never journal cell data or carry grants from private/MCP reads
+        // forward. Sessions have recheckable visibility on every invocation.
+        if plan.request_id.is_some() || plan.steps.iter().any(|s| s.tool != PtcTool::Sessions) {
+            return Err("kernel_scope");
+        }
+        program.validate(&plan.steps)?;
+    }
     for key in plan.select.iter().flatten() {
+        if plan.kernel.is_some()
+            && let Some(var) = key.strip_prefix('$')
+        {
+            super::program::identifier(var)?;
+            continue;
+        }
         path(&plan.steps, key)?;
     }
     Ok(plan)

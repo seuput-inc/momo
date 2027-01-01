@@ -14,7 +14,7 @@ pub(in crate::agentctl::service) struct VerifiedCaller {
     pub(super) session: String,
     pub(super) device: Option<String>,
     lane: Option<String>,
-    assignment: Option<(String, u64)>,
+    pub(super) assignment: Option<(String, u64)>,
     lease: Option<PtcLease>,
     deadline: Option<Instant>,
 }

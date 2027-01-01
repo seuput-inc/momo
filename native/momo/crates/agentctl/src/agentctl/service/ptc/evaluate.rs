@@ -24,7 +24,7 @@ pub(super) fn selected<'a>(
 }
 // Failed data is diagnostic only. It may appear under select, but never
 // supply arguments or permission to a dependent operation.
-fn fetch<'a>(ops: &'a [Op], path: &str, budget: &ExecutionBudget) -> Checked<&'a Value> {
+pub(super) fn fetch<'a>(ops: &'a [Op], path: &str, budget: &ExecutionBudget) -> Checked<&'a Value> {
     let (id, _) = path.split_once('/').ok_or("bad_path")?;
     if ops.iter().any(|op| {
         op.id == id

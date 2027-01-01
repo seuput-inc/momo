@@ -256,6 +256,16 @@ pub(super) fn finish(
     budget: &ExecutionBudget,
     error: Option<&str>,
 ) -> ToolOutcome {
+    finish_cell(plan, ops, budget, error, None)
+}
+
+pub(super) fn finish_cell(
+    plan: &Plan,
+    ops: &[Op],
+    budget: &ExecutionBudget,
+    error: Option<&str>,
+    vars: Option<&super::program::Variables>,
+) -> ToolOutcome {
     let mut failed = error.is_some() || ops.iter().any(Op::failed);
     let mut result = json!({
         "status":"ok",
@@ -324,7 +334,11 @@ pub(super) fn finish(
         if let Some(selection) = &plan.select {
             let mut fields = Vec::with_capacity(selection.len());
             for path in selection {
-                match selected(ops, path, budget) {
+                let field = match path.strip_prefix('$') {
+                    Some(name) => vars.and_then(|v| v.get(name)).ok_or("missing_variable"),
+                    None => selected(ops, path, budget),
+                };
+                match field {
                     Ok(v) => fields.push((path.as_str(), v)),
                     Err("dependency") => {}
                     Err(code) => issue = Some(code),
