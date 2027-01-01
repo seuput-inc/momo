@@ -1,4 +1,4 @@
-import { lastTidy, rowLineChanges } from "../../src/renderer/components/bots/memory-lines";
+import { lastTidy, rowLineChanges, superseded } from "../../src/renderer/components/bots/memory-lines";
 import type { BotMemoryRow } from "../../src/shared/bots";
 import type { Compare } from "./verify";
 
@@ -27,5 +27,23 @@ export function verifyMemlines(compare: Compare) {
 	);
 	compare("memory_changes", rows, row =>
 		rowLineChanges(row).map(change => ({ ...change, after: change.after ?? null })),
+	);
+	const follow = (added: string[], removed: string[]): BotMemoryRow => ({
+		by: { kind: "owner" },
+		at: 2,
+		added,
+		removed,
+	});
+	const laterRows = [
+		[],
+		...sets.map(lines => [follow(lines, [])]),
+		...sets.map(lines => [follow([], lines)]),
+		[follow(["a"], []), follow(["a"], ["b"])],
+		[follow(["b"], ["a"]), follow(["a"], [])],
+	];
+	compare(
+		"memory_superseded",
+		sets.flatMap(added => laterRows.map(later => ({ row: follow(added, []), later }))),
+		({ row, later }) => superseded(row, later),
 	);
 }

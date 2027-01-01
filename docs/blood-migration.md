@@ -1499,3 +1499,4 @@ edits with [memory-lines.ts](../src/renderer/components/bots/memory-lines.ts).
 | --- | --- | ---: | ---: | --- |
 | memory_tidy | lastTidy | 781 | 44.09 | select chat instead of tidy |
 | memory_changes | rowLineChanges | 320 | 34.51 | drop last anchor |
+| memory_superseded | superseded | 152 | 37.07 | check later additions |
