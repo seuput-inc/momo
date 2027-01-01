@@ -1434,3 +1434,12 @@ Five heavy jobs were waiting at startup with 11.4 GB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 6,643 | 247 | 259,356 |
+
+## Milestone 51
+
+[Review note fixtures](../native/blood/notes.ts) compare synthetic comments
+against [review-notes.ts](../src/renderer/lib/review-notes.ts).
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| note_escape | escapeNoteBody | 1,728 | 35.37 | change carriage return replacement |
