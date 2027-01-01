@@ -219,7 +219,7 @@ impl AgentControl {
         let pin = session.clone();
         let ticket = turn.clone();
         let Ok(Some(review)) =
-            tokio::task::spawn_blocking(move || control.prepare_review(&pin, &ticket)).await
+            tokio::task::spawn_blocking(move || control.prepare_review(&pin, &ticket, now)).await
         else {
             return;
         };

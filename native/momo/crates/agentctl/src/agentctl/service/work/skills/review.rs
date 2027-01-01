@@ -55,7 +55,12 @@ impl AgentControl {
             && self.current_skill_session(tab)
     }
 
-    fn prepare_review(&self, session: &SessionPin, turn: &Weak<()>) -> Option<model::Review> {
+    fn prepare_review(
+        &self,
+        session: &SessionPin,
+        turn: &Weak<()>,
+        now: u64,
+    ) -> Option<model::Review> {
         let _lifecycle = self.bot_moves.blocking_read();
         let state = self.host.state();
         let tab = state.tabs.iter().find(|t| session.held_by(t))?;
@@ -64,7 +69,9 @@ impl AgentControl {
         }
         let target = self.review_target(tab).ok()?;
         bot_files::check_skill_destination(&target.folder).ok()?;
-        model::Review::prepare(&mut self.skills.relock(), &target).ok()
+        model::Review::prepare(&mut self.skills.relock(), &target, now)
+            .ok()
+            .flatten()
     }
 
     fn record_skill(
@@ -107,10 +114,7 @@ impl AgentControl {
                             && c.version == skill.history.version()
                     })
                     || skill.history.modified() != Some(modified(&target.folder, &rel)?)
-                    || skill
-                        .history
-                        .changed_at()
-                        .is_none_or(|at| now.saturating_sub(at) < COOLDOWN)
+                    || skill.history.changed_at().is_none()
                 {
                     return Ok(());
                 }
@@ -133,7 +137,7 @@ impl AgentControl {
         if next.len() > model::MAX_SKILL
             || !model::safe(&next)
             || scan::scan(&next).risk != scan::Risk::Pass
-            || model::Review::duplicate(&target, &lesson)?
+            || !model::Review::can_record(&mut store, &target, now, old.is_none(), &lesson)?
         {
             return Ok(());
         }

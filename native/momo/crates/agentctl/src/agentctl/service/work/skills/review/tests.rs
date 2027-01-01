@@ -121,6 +121,106 @@ async fn no_change_offline_malformed_and_unsafe_replies_leave_no_skill() {
     control.host.port().close();
 }
 
+#[tokio::test]
+async fn scope_cooldown_blocks_other_slugs_before_asking_and_after_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let control = setup(root, true);
+    let pin = control.host.state().tabs[0].pin();
+    let turn = Arc::new(());
+    let ticket = Arc::downgrade(&turn);
+    let other = "momo-learned-row-count";
+    let path = root.join(Scope::Project.file(other));
+    let proposal = reply(SECOND, true).replace(NAME, other);
+
+    // Both reviews start before either has saved a lesson.
+    control
+        .run_review(pin.clone(), ticket.clone(), clean().await, 2, async |_| {
+            control
+                .run_review(pin.clone(), ticket.clone(), clean().await, 1, async |_| {
+                    Some(reply(FIRST, true))
+                })
+                .await;
+            Some(proposal.clone())
+        })
+        .await;
+    assert!(!path.exists());
+    let receipt = control.review_receipt("a", None, None).unwrap();
+    assert_eq!(receipt["name"], NAME);
+    for disabled in [false, true] {
+        if disabled {
+            control
+                .review_receipt("a", None, receipt["id"].as_str())
+                .unwrap();
+            assert!(root.join(Scope::Project.disabled(NAME)).is_file());
+        }
+        let mut asked = false;
+        control
+            .run_review(pin.clone(), ticket.clone(), clean().await, 2, async |_| {
+                asked = true;
+                Some(proposal.clone())
+            })
+            .await;
+        assert!(!asked);
+        assert!(!path.exists());
+    }
+    control
+        .run_review(pin, ticket, clean().await, COOLDOWN + 1, async |_| {
+            Some(proposal)
+        })
+        .await;
+    assert!(path.is_file());
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn scope_limit_counts_disabled_skills_but_still_allows_patches() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let control = setup(root, true);
+    let pin = control.host.state().tabs[0].pin();
+    let turn = Arc::new(());
+    let ticket = Arc::downgrade(&turn);
+    for i in 1..16 {
+        let name = format!("momo-learned-disabled-{i}");
+        let path = root.join(Scope::Project.disabled(&name));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            path,
+            skill_markdown(&name, "Old procedure", "- Archived step"),
+        )
+        .unwrap();
+    }
+    control
+        .run_review(pin.clone(), ticket.clone(), clean().await, 1, async |_| {
+            Some(reply(FIRST, true))
+        })
+        .await;
+    let path = root.join(Scope::Project.file(NAME));
+    assert!(path.is_file());
+    let other = "momo-learned-overflow";
+    control
+        .run_review(
+            pin.clone(),
+            ticket.clone(),
+            clean().await,
+            COOLDOWN + 1,
+            async |prompt: String| {
+                assert!(!prompt.contains(r#""action":"create""#));
+                Some(reply(SECOND, true).replace(NAME, other))
+            },
+        )
+        .await;
+    assert!(!root.join(Scope::Project.file(other)).exists());
+    control
+        .run_review(pin, ticket, clean().await, COOLDOWN + 1, async |_| {
+            Some(reply(SECOND, false))
+        })
+        .await;
+    assert!(fs::read_to_string(path).unwrap().contains(SECOND));
+    control.host.port().close();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn recording_and_inverse_are_bound_to_current_turn_and_exact_bytes() {
     let dir = tempfile::tempdir().unwrap();
@@ -180,7 +280,7 @@ async fn recording_and_inverse_are_bound_to_current_turn_and_exact_bytes() {
             pin.clone(),
             Arc::downgrade(&turn),
             clean().await,
-            2,
+            COOLDOWN + 1,
             async |_| Some(reply(FIRST, true).replace(NAME, alternative)),
         )
         .await;
