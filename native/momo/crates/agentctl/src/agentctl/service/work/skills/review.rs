@@ -1,6 +1,7 @@
-//! Post-turn skill recording. The lane keeps a few flags, never a transcript,
-//! model context or tool executor. Only a completed recovery reaches disk.
+//! One tool-free adviser per eligible completed turn. Only validated additions
+//! enter the local revision journal. No transcript or model reply is logged.
 mod idle;
+mod model;
 mod observe;
 mod workflow;
 
@@ -9,24 +10,7 @@ use crate::agentctl::{journal::attachments::sha256_hex, service::host::SessionPi
 use std::sync::{Arc, Weak};
 use workflow::Workflow;
 
-const NAME: &str = "momo-edit-workflow";
-const DESCRIPTION: &str = "Verified editing and recovery steps for this workspace.";
 const COOLDOWN: u64 = 86_400_000;
-
-// Never journal an unknown line from a same-named skill, even as a snapshot.
-fn ours(content: &str) -> bool {
-    let header = skill_markdown(NAME, DESCRIPTION, "");
-    content
-        .strip_prefix(header.trim_end_matches('\n'))
-        .and_then(|s| s.strip_prefix("\n\n"))
-        .is_some_and(|body| {
-            !body.is_empty()
-                && body.lines().all(|line| {
-                    line.strip_prefix("- ")
-                        .is_some_and(|text| workflow::LESSONS.contains(&text))
-                })
-        })
-}
 
 // Like care's Recording, keep an inverse only after a successful change.
 // The skill journal already owns the previous bytes, so don't copy them here.
@@ -38,6 +22,8 @@ struct Recording {
     digest: String,
     version: u32,
     added: String,
+    name: String,
+    reason: String,
 }
 
 #[derive(Default)]
@@ -69,11 +55,24 @@ impl AgentControl {
             && self.current_skill_session(tab)
     }
 
+    fn prepare_review(&self, session: &SessionPin, turn: &Weak<()>) -> Option<model::Review> {
+        let _lifecycle = self.bot_moves.blocking_read();
+        let state = self.host.state();
+        let tab = state.tabs.iter().find(|t| session.held_by(t))?;
+        if turn.strong_count() == 0 || !self.may_review(tab) {
+            return None;
+        }
+        let target = self.review_target(tab).ok()?;
+        bot_files::check_skill_destination(&target.folder).ok()?;
+        model::Review::prepare(&mut self.skills.relock(), &target).ok()
+    }
+
     fn record_skill(
         &self,
         session: SessionPin,
         turn: Weak<()>,
-        lesson: &'static str,
+        review: model::Review,
+        proposal: model::Proposal,
         now: u64,
     ) -> R<()> {
         let _lifecycle = self.bot_moves.blocking_read();
@@ -86,20 +85,32 @@ impl AgentControl {
         }
         let target = self.review_target(tab)?;
         let mut store = self.skills.relock();
-        let key = target.key(NAME);
-        let rel = target.scope.file(NAME);
-        let existing = store.owner_skill(&target, NAME)?;
-        let (mut history, old, action, added) = match existing {
-            Some(skill) => {
+        let model::Proposal {
+            name,
+            description,
+            lesson,
+            reason,
+        } = proposal;
+        if target.key("") != review.scope {
+            return Ok(());
+        }
+        let key = target.key(&name);
+        let rel = target.scope.file(&name);
+        let existing = store.owner_skill(&target, &name)?;
+        let (mut history, old, action, added) = match (existing, description) {
+            (Some(skill), None) => {
                 if !skill.enabled
                     || !skill.history.reviewable()
+                    || !review.candidates.iter().any(|c| {
+                        c.name == name
+                            && c.digest == skill.history.digest()
+                            && c.version == skill.history.version()
+                    })
                     || skill.history.modified() != Some(modified(&target.folder, &rel)?)
                     || skill
                         .history
                         .changed_at()
                         .is_none_or(|at| now.saturating_sub(at) < COOLDOWN)
-                    || !ours(&skill.content)
-                    || skill.content.contains(lesson)
                 {
                     return Ok(());
                 }
@@ -110,23 +121,28 @@ impl AgentControl {
                     format!("- {lesson}\n"),
                 )
             }
-            None => (
+            (None, Some(description)) => (
                 History::default(),
                 None,
                 "create",
-                skill_markdown(NAME, DESCRIPTION, &format!("- {lesson}")),
+                skill_markdown(&name, &description, &format!("- {lesson}")),
             ),
+            _ => return Ok(()),
         };
         let next = format!("{}{added}", old.as_deref().unwrap_or_default());
-        if scan::scan(&next).risk != scan::Risk::Pass {
+        if next.len() > model::MAX_SKILL
+            || !model::safe(&next)
+            || scan::scan(&next).risk != scan::Risk::Pass
+            || model::Review::duplicate(&target, &lesson)?
+        {
             return Ok(());
         }
         let guard = || {
             turn.strong_count() > 0
                 && self.may_review(tab)
-                && self.review_target(tab).is_ok_and(|t| t.key(NAME) == key)
+                && self.review_target(tab).is_ok_and(|t| t.key(&name) == key)
                 && matches!(
-                    bot_files::read_text(&target.folder, &target.scope.disabled(NAME)),
+                    bot_files::read_text(&target.folder, &target.scope.disabled(&name)),
                     Ok(None)
                 )
         };
@@ -138,7 +154,7 @@ impl AgentControl {
                 old: old.as_deref(),
                 action,
                 now,
-                reason: None,
+                reason: Some(reason.clone()),
             },
             &mut history,
             &next,
@@ -154,6 +170,8 @@ impl AgentControl {
             version: history.version(),
             digest: history.digest().into(),
             added,
+            name,
+            reason,
         });
         Ok(())
     }
@@ -176,6 +194,17 @@ impl AgentControl {
         let Some((receipt, tab)) = found else {
             return if undo.is_some() {
                 fail("This review is no longer current.")
+            } else if state.tabs.iter().any(|tab| {
+                path.map_or(tab.tab_id == tab_id, |p| {
+                    tab.session_path.as_deref() == Some(p)
+                }) && self.may_review(tab)
+                    && tab
+                        .lane_tab
+                        .as_ref()
+                        .and_then(|lane| store.background.watchers.get(lane))
+                        .is_some_and(|watch| !watch.pending.is_finished())
+            }) {
+                Ok(json!({"pending":true}))
             } else {
                 Ok(Value::Null)
             };
@@ -186,15 +215,16 @@ impl AgentControl {
             "patch"
         };
         let target = self.review_target(tab)?;
-        let key = target.key(NAME);
+        let name = receipt.name.clone();
+        let key = target.key(&name);
         if receipt.key != key || undo.is_some_and(|id| id != receipt.id) {
             return fail("This review is no longer current.");
         }
         let Some(id) = undo else {
-            let mut row = json!({"id":receipt.id,"name":NAME,"action":action,"added":receipt.added,
+            let mut row = json!({"id":receipt.id,"name":name,"reason":receipt.reason,"action":action,"added":receipt.added,
                 "scope":target.scope.label(),"bot":target.bot,"cwd":tab.cwd,"digest":receipt.digest});
             let digest = receipt.digest.clone();
-            let skill = store.checked_skill(&target, NAME, &digest)?;
+            let skill = store.checked_skill(&target, &name, &digest)?;
             if !skill.enabled {
                 return Ok(Value::Null);
             }
@@ -206,7 +236,7 @@ impl AgentControl {
             receipt.digest.clone(),
             receipt.turn.clone(),
         );
-        let mut skill = store.checked_skill(&target, NAME, &digest)?;
+        let mut skill = store.checked_skill(&target, &name, &digest)?;
         if !skill.enabled
             || skill.history.protected()
             || skill.history.version() != version
@@ -217,10 +247,10 @@ impl AgentControl {
         }
         if version == 1 {
             // Keep the entry recoverable and prevent the next turn recreating it.
-            store.set_enabled(&target, NAME, &skill, false)?;
+            store.set_enabled(&target, &name, &skill, false)?;
         } else {
             let previous = store.restore(&key, &skill.history, version - 1)?;
-            if !ours(&previous) {
+            if !model::safe(&previous) || scan::scan(&previous).risk != scan::Risk::Pass {
                 return fail("Invalid previous revision.");
             }
             store.replace_checked(

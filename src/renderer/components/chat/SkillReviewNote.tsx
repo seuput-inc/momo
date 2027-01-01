@@ -12,11 +12,12 @@ import { EventRow } from "./cards/EventRow";
 /** Only the newest finished reply asks its host, without adding a message to the conversation. */
 export function SkillReviewNote({ tabId }: { tabId: string }) {
 	const tab = useTabsStore(s => s.tabs.find(tab => tab.id === tabId));
-	const worked = useMessagesStore(
-		s =>
-			s.messages.findLast(m => m.role === "toolResult" || (m.role === "user" && !m.steering))?.role === "toolResult",
+	const worked = useMessagesStore(s =>
+		s.messages.findLast(
+			m => m.role === "toolResult" || m.role === "bashExecution" || (m.role === "user" && !m.steering),
+		),
 	);
-	if (!worked || !tab || !window.omp?.bots?.learning) return null;
+	if (!worked || worked.role === "user" || !tab || !window.omp?.bots?.learning) return null;
 	const sessionPath = tabSessionPath(tab);
 	// A viewer's local tab id need not be the host's. Wait for the shared identity before asking a paired host.
 	if (tab.device && !sessionPath) return null;
@@ -35,11 +36,14 @@ function Review({ tabId, device, sessionPath }: { tabId: string; device: string 
 	useEffect(() => {
 		let active = true;
 		let timer: ReturnType<typeof setTimeout> | undefined;
-		async function read(retry: boolean) {
+		async function read(attempt: number) {
 			const result = await hub({ action: "reviewReceipt", tabId, sessionPath }).catch(() => undefined);
 			if (!active) return;
-			// The worker can finish just after the last message arrives. Never poll a quiet conversation.
-			if (result === null && retry) timer = setTimeout(() => void read(false), 1000);
+			// Older hosts return null while saving. Only a live review gets a longer wait.
+			if ((result === null && attempt === 0) || (result && "pending" in result)) {
+				if (attempt < 15) timer = setTimeout(() => void read(attempt + 1), attempt === 0 ? 1000 : 2000);
+				return;
+			}
 			if (
 				result &&
 				(result.action === "create" || result.action === "patch") &&
@@ -51,7 +55,7 @@ function Review({ tabId, device, sessionPath }: { tabId: string; device: string 
 				setReceipt(result);
 			}
 		}
-		void read(true);
+		void read(0);
 		return () => {
 			active = false;
 			clearTimeout(timer);
@@ -77,7 +81,7 @@ function Review({ tabId, device, sessionPath }: { tabId: string; device: string 
 	}
 	const summary = action === "create" ? t("settings.skills.createSuccess") : labels.updated;
 	function restore() {
-		if (undo === "pending") return;
+		if (pinPending || undo === "pending") return;
 		setUndo("pending");
 		void hub({ action: "undoReview", tabId, sessionPath, id }).then(
 			() => setReceipt(null),
@@ -109,6 +113,9 @@ function Review({ tabId, device, sessionPath }: { tabId: string; device: string 
 								/>
 								{labels.pin}
 							</div>
+						)}
+						{typeof receipt.reason === "string" && (
+							<p className="text-sc-xs [overflow-wrap:anywhere]">{receipt.reason}</p>
 						)}
 						<pre className="whitespace-pre-wrap font-mono text-sc-xs [overflow-wrap:anywhere]">
 							{added.trimEnd().replace(/^/gm, "+ ")}

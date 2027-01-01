@@ -133,3 +133,22 @@ it("pins the reviewed revision in its own workspace without editing its instruct
 	});
 	expect(pin?.getAttribute("aria-checked")).toBe("true");
 });
+
+it("waits for an active model review and shows its reason with the exact Direct API patch", async () => {
+	const reason = "The rebuilt index passed comparison.";
+	const { turn, learning } = await chat(async () => ({ ...receipt, reason }));
+	learning.mockResolvedValueOnce({ pending: true }).mockResolvedValueOnce({ pending: true });
+	useTimeoutClock();
+	await turn(["run_command", "read_file", "edit_file", "write_file", "run_command"]);
+	await advance(1000);
+	expect(note()).toBeNull();
+	await advance(2000);
+	expect(learning).toHaveBeenCalledTimes(3);
+	await act(async () => note()?.querySelector<HTMLElement>("[aria-expanded]")?.click());
+	expect(note()?.textContent).toContain(reason);
+	expect(note()?.querySelector("pre")?.textContent).toBe(
+		"+ Repeat the failed check.\n+ Compare <expected> and <actual>.",
+	);
+	await advance(60_000);
+	expect(learning).toHaveBeenCalledTimes(3);
+});

@@ -216,6 +216,69 @@ pub(crate) async fn finish_check(
     .ok()
 }
 
+fn review_model(
+    config: &crate::accounts::OrchestrationConfig,
+    state: &Value,
+) -> Option<(AccountModelRef, &'static str)> {
+    for role in ["fastHelper", "review", "defaultCoordinator"] {
+        if let Some(model) = config.role_models(role).next() {
+            return Some((model.clone(), role));
+        }
+    }
+    Some((
+        AccountModelRef {
+            account_id: state["accountId"].as_str()?.to_owned(),
+            model_id: state["model"]["id"].as_str()?.to_owned(),
+            sub_provider: state["model"]["subProvider"].as_str().map(str::to_owned),
+            speed: SpeedMode::Standard,
+            effort: None,
+        },
+        "session",
+    ))
+}
+
+/// Cancellation must reach the adapter even if a new turn drops the observer.
+pub(crate) async fn skill_review(profile: PathBuf, state: Value, prompt: String) -> Option<String> {
+    let request = tokio::task::spawn_blocking(move || {
+        let accounts = crate::accounts::registry_for_dir(&profile);
+        let config = accounts.orchestration_get().ok()?.config;
+        let (model, role) = review_model(&config, &state)?;
+        if role == "session"
+            && state["backend"] != json!(accounts.get_account(&model.account_id)?.backend)
+        {
+            return None;
+        }
+        configured(
+            crate::agent::ipc::shared_service().registry(),
+            &accounts,
+            model,
+            role,
+            std::env::temp_dir(),
+        )
+        .ok()
+    })
+    .await
+    .ok()??;
+    struct Cancel(watch::Sender<bool>);
+    impl Drop for Cancel {
+        fn drop(&mut self) {
+            self.0.send_replace(true);
+        }
+    }
+    let (tx, rx) = watch::channel(false);
+    let _cancel = Cancel(tx);
+    tokio::spawn(generate_limited(
+        request,
+        prompt,
+        rx,
+        Duration::from_secs(20),
+        Reply::SkillReview,
+    ))
+    .await
+    .ok()?
+    .ok()
+}
+
 /// A room has no lane. Use the host's fast helper or the configured default for its group chats.
 pub(crate) async fn room_suggestions(
     control: &crate::agentctl::service::AgentControl,
@@ -394,6 +457,7 @@ pub(super) async fn generate(
 enum Reply {
     Suggestion,
     FinishCheck,
+    SkillReview,
     Curator,
 }
 
@@ -401,7 +465,7 @@ impl Reply {
     fn limit(self, spec: &mut SessionSpec) -> usize {
         let (tokens, bytes) = match self {
             Self::Suggestion => return usize::MAX,
-            Self::FinishCheck => (512, 4096),
+            Self::FinishCheck | Self::SkillReview => (512, 4096),
             Self::Curator => (8192, 64 * 1024),
         };
         if let Some(BackendId::DirectApi(provider)) = spec.backend {
@@ -502,8 +566,10 @@ async fn generate_limited(
                         append_delta(&mut text, &delta, limit)?
                     }
                     AgentEvent::TurnFinished { reason, .. } => {
-                        if reply == Reply::Curator && reason != TurnFinishReason::Completed {
-                            return Err(Failure::new("refused", "incomplete curator reply"));
+                        if matches!(reply, Reply::Curator | Reply::SkillReview)
+                            && reason != TurnFinishReason::Completed
+                        {
+                            return Err(Failure::new("refused", "incomplete review reply"));
                         }
                         return match reason {
                             TurnFinishReason::Completed
@@ -585,6 +651,23 @@ async fn wait_started(
 mod tests {
     use super::super::suggest::TIMEOUT;
     use super::*;
+    #[test]
+    fn skill_review_inherits_configured_or_session_model_without_a_fast_helper() {
+        let mut config = crate::accounts::OrchestrationConfig::default();
+        let state = json!({"accountId":"local","model":{"id":"current","subProvider":"provider"}});
+        assert!(review_model(&config, &Value::Null).is_none());
+        let (mut model, role) = review_model(&config, &state).unwrap();
+        assert_eq!(role, "session");
+        assert_eq!(model.sub_provider.as_deref(), Some("provider"));
+        model.model_id = "default".into();
+        config.default_coordinator = Some(model.clone());
+        assert_eq!(review_model(&config, &state).unwrap().0.model_id, "default");
+        config.review = Some(model.clone());
+        assert_eq!(review_model(&config, &state).unwrap().1, "review");
+        config.fast_helper = Some(model);
+        assert_eq!(review_model(&config, &state).unwrap().1, "fastHelper");
+    }
+
     #[test]
     fn a_finish_reply_over_budget_is_rejected_without_a_partial_delta() {
         let mut text = String::new();

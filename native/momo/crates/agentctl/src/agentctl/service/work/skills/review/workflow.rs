@@ -1,127 +1,144 @@
-//! Closed vocabulary. No tool arguments, results or user text can enter a skill.
-pub(super) const LESSONS: [&str; 4] = [
-    "When an edit fails, read the current context again. Anchor the smallest replacement to unique surrounding lines, then run the affected check.",
-    "After a command fails, isolate the failing step. Read the relevant source before editing, then repeat the same check with the same inputs to confirm recovery.",
-    "If a lookup fails, locate the file by a stable symbol or filename. Read the matching section, make the change there and run its focused check.",
-    "For a change across several files, search for the definition and its callers first. Read both sides of the contract, update them together and run the checks for each caller.",
-];
+//! Normalize completed calls, never model tool requests or streaming deltas.
+//! Only operation classes and outcomes can cross the helper boundary.
+use crate::agentctl::service::text::shell_tool;
+use std::collections::VecDeque;
 
 #[derive(Default)]
 pub(super) struct Workflow {
-    calls: u16,
-    failure: Option<Step>,
-    found: bool,
-    read: bool,
-    shells: u16,
-    edited: bool,
+    trace: VecDeque<(&'static str, bool)>,
+    calls: usize,
+    failures: usize,
+    edits: usize,
     checked: bool,
-}
-
-#[derive(Clone, Copy)]
-enum Step {
-    Find,
-    Read,
-    Edit,
-    Run,
 }
 
 impl Workflow {
     pub(super) fn observe(&mut self, tool: &str, failed: bool) {
         let step = match tool {
-            "grep" | "find" | "search" | "glob" | "Grep" | "Glob" => Step::Find,
-            "read" | "Read" | "read_file" => Step::Read,
-            "edit" | "write" | "Edit" | "Write" | "apply_patch" => Step::Edit,
-            "bash" | "Bash" | "exec_command" | "shell" => Step::Run,
-            _ => return,
+            "grep" | "find" | "search" | "glob" | "Grep" | "Glob" | "grep_search"
+            | "find_by_name" | "search_files" | "list_files" | "list_dir" => "search",
+            "read" | "Read" | "read_file" | "view_file" | "view_file_outline" => "read",
+            "edit"
+            | "write"
+            | "ast_edit"
+            | "Edit"
+            | "MultiEdit"
+            | "Write"
+            | "apply_patch"
+            | "edit_file"
+            | "write_file"
+            | "replace_file_content"
+            | "multi_replace_file_content"
+            | "write_to_file" => "edit",
+            name if shell_tool(None, name) => "run",
+            _ => "other",
         };
+        if self.trace.len() == 32 {
+            self.trace.pop_front();
+        }
         if failed {
-            // Require a complete recovery after the last failure.
-            *self = Self {
-                failure: Some(step),
-                ..Default::default()
-            };
+            self.failures += 1;
+            self.checked = false;
+        }
+        self.trace.push_back((step, failed));
+        if step == "other" || failed {
             return;
         }
-        self.calls = self.calls.saturating_add(1);
+        self.calls += 1;
         match step {
-            Step::Find => self.found = true,
-            Step::Read => self.read = true,
-            Step::Edit => {
-                self.edited = self.read || (tool == "apply_patch" && self.shells > 0);
+            "edit" => {
+                self.edits += 1;
                 self.checked = false;
             }
-            Step::Run => {
-                // Codex emits shell for both lookups and checks. Don't inspect the command.
-                if !self.edited && matches!(tool, "shell" | "exec_command") {
-                    self.shells = self.shells.saturating_add(1);
-                }
-                self.checked = self.edited;
-            }
+            "run" => self.checked = true,
+            _ => {}
         }
     }
 
-    pub(super) fn lesson(&self) -> Option<&'static str> {
-        if !self.checked {
-            return None;
-        }
-        match self.failure {
-            Some(Step::Edit) => Some(LESSONS[0]),
-            Some(Step::Run) => Some(LESSONS[1]),
-            Some(Step::Find | Step::Read) if self.found => Some(LESSONS[2]),
-            None if (self.found || self.shells >= 2) && self.calls >= 5 => Some(LESSONS[3]),
-            _ => None,
-        }
+    pub(super) fn evidence(&self, correction: bool) -> Option<String> {
+        let recovery = self.failures > 0 && (self.calls >= 2 || self.failures >= 2);
+        let involved = self.edits > 0 && self.calls >= 5;
+        (self.checked && (recovery || correction || involved)).then(|| {
+            self.trace
+                .iter()
+                .map(|(step, failed)| {
+                    if *failed {
+                        format!("failure {step}")
+                    } else {
+                        step.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn review(events: &[&str]) -> Option<&'static str> {
+
+    fn review(tools: &[&str], correction: bool) -> Option<String> {
         let mut flow = Workflow::default();
-        for tool in events {
-            flow.observe(tool.trim_start_matches('!'), tool.starts_with('!'));
+        for name in tools {
+            flow.observe(name.trim_start_matches('!'), name.starts_with('!'));
         }
-        flow.lesson()
-    }
-    #[test]
-    fn learns_only_completed_reusable_workflows() {
-        assert_eq!(review(&[]), None);
-        assert_eq!(review(&["read"; 40]), None);
-        assert_eq!(review(&["!edit", "read", "!edit"]), None);
-        assert_eq!(review(&["!edit", "read", "edit", "!bash"]), None);
-        let recovery = review(&["!edit", "read", "edit", "bash"]).unwrap();
-        assert!(recovery.contains("context"));
-        let repair = review(&["!bash", "read", "edit", "bash"]).unwrap();
-        assert_ne!(recovery, repair);
-        assert!(review(&["grep", "read", "edit", "bash", "read"]).is_some());
-        assert!(review(&["!grep", "find", "read", "edit", "bash"]).is_some());
-    }
-    #[test]
-    fn codex_reports_file_reads_as_shell_operations() {
-        assert_eq!(
-            review(&["!shell", "shell", "apply_patch", "shell"]),
-            Some(LESSONS[1])
-        );
-        assert_eq!(
-            review(&["shell", "shell", "apply_patch", "shell", "shell"]),
-            Some(LESSONS[3])
-        );
-        assert_eq!(review(&["shell"; 10]), None);
+        flow.evidence(correction)
     }
 
     #[test]
-    fn unknown_calls_cannot_contribute_text_or_count_as_verification() {
-        assert_eq!(review(&["!bash", "read", "edit", "arbitrary-secret"]), None);
+    fn direct_api_recovery_triggers_review() {
+        for tool in ["edit_file", "write_file"] {
+            assert_eq!(
+                review(&["!run_command", "read_file", tool, "run_command"], false).as_deref(),
+                Some("failure run read edit run")
+            );
+        }
+    }
+
+    #[test]
+    fn equivalent_native_and_stock_operations_preserve_order() {
+        for tools in [
+            ["!Bash", "Read", "MultiEdit", "Bash"],
+            ["!bash", "read", "edit", "bash"],
+            [
+                "!run_command",
+                "view_file",
+                "replace_file_content",
+                "run_command",
+            ],
+            ["!run_command", "view_file", "write_to_file", "run_command"],
+        ] {
+            assert_eq!(
+                review(&tools, false).as_deref(),
+                Some("failure run read edit run")
+            );
+        }
         assert_eq!(
-            review(&[
+            review(&["!shell", "shell", "apply_patch", "exec_command"], false).as_deref(),
+            Some("failure run run edit run")
+        );
+        assert!(review(&["shell", "shell", "apply_patch", "shell", "shell"], false).is_some());
+        assert!(review(&["grep", "read", "edit", "bash", "read"], false).is_some());
+        assert!(review(&["!bash", "!bash", "bash"], false).is_some());
+        assert!(review(&["!run_command", "read_file", "run_command"], false).is_some());
+        assert!(review(&["read", "edit", "bash"], true).is_some());
+        for tools in [
+            &[][..],
+            &["read"; 40],
+            &["shell"; 10],
+            &["!edit", "read", "!edit"],
+            &["!edit", "read", "edit", "!bash"],
+            &["!bash", "read", "edit", "arbitrary-secret"],
+            &[
                 "read",
                 "arbitrary-secret",
                 "edit",
                 "arbitrary-secret",
-                "bash"
-            ]),
-            None
-        );
+                "bash",
+            ],
+        ] {
+            assert!(review(tools, false).is_none());
+        }
     }
 }

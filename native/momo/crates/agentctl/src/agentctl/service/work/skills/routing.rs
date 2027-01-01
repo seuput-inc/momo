@@ -802,7 +802,11 @@ impl AgentControl {
             let child = child.as_ref();
             control.schedule_curation();
             if child.is_none() {
-                control.watch_skills(&caller, &message);
+                control.watch_skills(
+                    &caller,
+                    &message,
+                    mode != crate::agent::ApprovalMode::ReadOnly,
+                );
             }
             control.review_skills(child.unwrap_or(&caller), None);
             let Some(mut candidates) = control.skill_candidates(&caller, child, home) else {
