@@ -8,7 +8,7 @@
  * with the step. Leaving before a provider is connected removes the account again: nothing was added.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RegisteredAccount } from "../../../../shared/accounts";
 import type { ProviderInfo } from "../../../../shared/rpc-types";
 import { errorDetail } from "../../../lib/error-detail";
@@ -17,10 +17,12 @@ import { createTabRpc } from "../../../lib/tab-rpc";
 import type { useAccountsStore as localAccountsStore } from "../../../stores/accounts";
 import { useModelStore } from "../../../stores/model";
 import { useFocusedTabDevice } from "../../../stores/remote";
+import type { SessionStore } from "../../../stores/session";
 import {
 	isSessionReplaced,
 	releaseSessionRuntime,
 	SessionRuntimeProvider,
+	sessionRuntimeStore,
 	useTabSessionRuntime,
 } from "../../../stores/session-runtime-context";
 import { tabReady } from "../../../stores/tab-ready-gate";
@@ -81,12 +83,8 @@ function rosterCatalog(providers: ProviderInfo[]): ProviderCatalog {
 	};
 }
 
-/**
- * Opens the session `account`'s sign-in runs in, on this computer or on the paired host `device`, and puts it on the
- * account: the composer's own account switch (`tabs.setSelection` here, `set_model` with the account on a host's tab).
- * Resolves once that omp no longer starts.
- */
-export async function openOmpSignInTab(account: RegisteredAccount, device?: string): Promise<string> {
+/** Local sign-in starts on the isolated account. A paired host still selects through its tab RPC. */
+async function openOmpSignInTab(held: RefObject<Held>, account: RegisteredAccount, device?: string): Promise<string> {
 	const model = account.cachedModels[0];
 	const failed = () => new Error(translate("accounts.wizard.addFailed"));
 	if (!model) throw failed();
@@ -94,23 +92,25 @@ export async function openOmpSignInTab(account: RegisteredAccount, device?: stri
 		tabId: offStripTabId(),
 		kind: "chat",
 		background: true,
-		...(device === undefined ? {} : { device }),
+		...(device === undefined ? { ompSignInAccountId: account.id } : { device }),
 	});
 	const tabId = spawned?.tabId;
 	if (!tabId) throw failed();
+	// Cleanup must be able to close the tab even while the first status is outstanding.
+	if (held.current.account !== account) {
+		await closeOmpSignInTab(tabId);
+		throw failed();
+	}
+	held.current.tabId = tabId;
 	const runtime = ensureTabRuntime(tabId);
 	try {
-		const selection = { accountId: account.id, modelId: model.id, subProvider: model.subProvider ?? null };
-		if (device === undefined) {
-			const result = await window.omp.tabs.setSelection({ tabId, ...selection });
-			if (!result.ok) throw result.error ? new Error(result.error) : failed();
-		} else {
-			// Spawn can answer before the first TAB_STATUS. Like openTab, register the new tab as starting
-			// so the runtime holds set_model until the host accepts commands. Keep any status already received.
-			const tabs = useTabsStore.getState();
-			if (!tabs.tabs.some(tab => tab.id === tabId)) {
-				tabs.applyTabStatus({ tabId, device, cwd: spawned.cwd ?? "", kind: "chat", status: "starting" });
-			}
+		// Spawn can answer before the first TAB_STATUS. Never overwrite a status that won the race.
+		const tabs = useTabsStore.getState();
+		if (!tabs.tabs.some(tab => tab.id === tabId)) {
+			tabs.applyTabStatus({ tabId, device, cwd: spawned.cwd ?? "", kind: "chat", status: "starting" });
+		}
+		if (device !== undefined) {
+			const selection = { accountId: account.id, modelId: model.id, subProvider: model.subProvider ?? null };
 			const reply = await createTabRpc(runtime.command).command({
 				type: "set_model",
 				provider: model.subProvider ?? model.provider,
@@ -120,8 +120,19 @@ export async function openOmpSignInTab(account: RegisteredAccount, device?: stri
 			if (!reply.success && !isSessionReplaced(reply)) throw reply.error ? new Error(reply.error) : failed();
 		}
 		await tabReady(tabId);
+		// The gate also releases on failure, close and timeout. A stale host may have ignored the binding.
+		if (device === undefined) {
+			const tab = useTabsStore.getState().tabs.find(entry => entry.id === tabId);
+			if (tab?.status !== "ready" || tab.accountId !== account.id) {
+				const reason = sessionRuntimeStore<SessionStore>(tabId, "session")?.getState().sidecarError;
+				throw reason ? new Error(reason) : failed();
+			}
+		}
 	} catch (cause) {
-		await closeOmpSignInTab(tabId);
+		if (held.current.tabId === tabId) {
+			held.current.tabId = undefined;
+			await closeOmpSignInTab(tabId);
+		}
 		throw cause;
 	}
 	return tabId;
@@ -238,13 +249,12 @@ export function AddAccountOmpStep({ accountsStore: useAccountsStore, device, onA
 			setError(null);
 			try {
 				const account = await ensureAccount();
-				const tabId = held.current.tabId ?? (await openOmpSignInTab(account, device));
-				held.current.tabId = tabId;
-				// The dialog closed meanwhile: its cleanup ran before these existed.
 				if (!mounted.current) {
 					await release();
 					return false;
 				}
+				const tabId = held.current.tabId ?? (await openOmpSignInTab(held, account, device));
+				if (!mounted.current) return false;
 				const reply = await createTabRpc(ensureTabRuntime(tabId).command).getLoginProviders();
 				if (!reply.success) throw new Error(reply.error);
 				const { providers } = reply.data as { providers: { id: string; name: string; available?: boolean }[] };

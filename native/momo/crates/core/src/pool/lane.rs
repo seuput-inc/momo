@@ -49,7 +49,7 @@ pub(crate) fn open_local_lane(call: Call) -> Answer {
 
 /// Equivalent to main's settledStart: the command waits up to a minute,
 /// independently of its own RPC deadline. Losing interest never stops the omp.
-const START_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+pub(super) const START_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub(super) struct Starting {
     tab: String,
