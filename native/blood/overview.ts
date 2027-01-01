@@ -3,9 +3,8 @@ import { usageEntry } from "./usage";
 import type { Compare } from "./verify";
 
 export async function verifyOverview(compare: Compare) {
-	const { compactWindows, geminiPool, percentText, refreshFailedKey, resetCompact, windowPools } = await import(
-		"../../src/renderer/components/usage/usage-display"
-	);
+	const { compactWindows, failureText, geminiPool, percentText, refreshFailedKey, resetCompact, windowPools } =
+		await import("../../src/renderer/components/usage/usage-display");
 	const shares = new Set([0, -1, 1, 1.25, 10]);
 	for (let i = 0; i <= 200; i++) {
 		const half = (i + 0.5) / 100;
@@ -85,4 +84,16 @@ export async function verifyOverview(compare: Compare) {
 		),
 	);
 	compare("display_status", messages, refreshFailedKey);
+	compare(
+		"display_reason",
+		messages.flatMap(message => ["", "Demo", "공급자 🧪"].map(name => ({ message, name }))),
+		({ message, name }) => {
+			let args: Record<string, string | number> | null = null;
+			const text = failureText(message, name, (key, params) => {
+				args = params ?? null;
+				return key;
+			});
+			return { text, args };
+		},
+	);
 }
