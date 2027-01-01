@@ -1123,3 +1123,4 @@ whitespace collapsing with one_line while keeping their own trimming rules.
 | --- | --- | ---: | ---: | --- |
 | one_line | oneLine | 710 | 97.16 | invert gap guard |
 | html_escape | escapeHtml | 755 | 23.60 | change ampersand entity |
+| regex_escape | escapeRegExp | 755 | 27.96 | omit question mark |
