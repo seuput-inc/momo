@@ -1,4 +1,5 @@
-import { endedWithoutMessage } from "../../src/shared/restart-cuts";
+import { endedWithoutMessage, restartEvidence } from "../../src/shared/restart-cuts";
+import type { AgentMessage } from "../../src/shared/rpc-types";
 import type { Compare } from "./verify";
 
 const warning = "SYSTEM WARNING: Subagent ended without a final message.";
@@ -30,4 +31,23 @@ export function verifyRestarts(compare: Compare) {
 		`\uFEFF${text}\u00a0`,
 	]);
 	compare("cut_empty", [null, ...samples], text => endedWithoutMessage(text ?? undefined));
+	const fields = [null, "", " \n", "한글", "  test\n", "\uFEFF🍑\u00a0"];
+	const agents = [null, "", "A", " A "].flatMap(id =>
+		fields.flatMap(intent => fields.map(doing => ({ id, intent, doing }))),
+	);
+	const notes = ["momo-restart-jobs", "momo-restart-turn", "momo-restart-subagents", "other"].flatMap(customType =>
+		[[], ...agents.map(row => [row]), agents.slice(-12)].map(subagents => ({ customType, subagents })),
+	);
+	compare("cut_named", notes, note => {
+		const named = restartEvidence(noteMessage(note))?.named;
+		return named?.map(({ id, intent, doing }) => ({ id, intent: intent ?? null, doing: doing ?? null })) ?? null;
+	});
+}
+
+interface Note {
+	customType: string;
+	subagents: { id: string | null; intent?: string | null; doing?: string | null }[];
+}
+function noteMessage({ customType, subagents }: Note): AgentMessage {
+	return { role: "custom", customType, details: { subagents }, timestamp: 1, content: "" };
 }

@@ -2080,3 +2080,4 @@ binary and the original with TypeScript.
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
 | --- | --- | ---: | ---: | --- | ---: |
 | cut_empty | endedWithoutMessage | 2,803 | 39.06 | change the no-output placeholder | 153 |
+| cut_named | restartEvidence for restart notes | 584 | 76.46 | substitute intent for current activity | 219 |

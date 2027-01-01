@@ -1,0 +1,42 @@
+namespace pilots.cut_named
+
+@derive(std.Json)
+pub struct Row { id: Option<str>, intent: Option<str> = .None, doing: Option<str> = .None }
+
+@derive(std.Json)
+pub struct Note { customType: str, subagents: Vec<Row> }
+
+@derive(std.Json)
+pub struct Named { id: str, intent: Option<str>, doing: Option<str> }
+
+fn description(raw: Option<str>) -> Option<str> {
+    let text = pilots.js_text.trim(raw ?? "")
+    if text.is_empty() { return .None }
+    .Some(move text)
+}
+
+pub fn named(note: Note) -> Option<Vec<Named>> {
+    match note.customType {
+        "momo-restart-jobs" | "momo-restart-turn" | "momo-restart-subagents" => {},
+        _ => return .None,
+    }
+    let out = Vec.new<Named>()
+    for row in note.subagents {
+        let .Some(id) = row.id else { continue }
+        out.push(Named { id: id.clone(), intent: description(row.intent), doing: description(row.doing) })
+    }
+    .Some(move out)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Note, Option<Vec<Named>>>(named)?
+}
+
+test "keep the exact agent ID but trim its description" {
+    let row = Row { id: .Some(" A "), intent: .Some(" task "), doing: .Some("  ") }
+    let result = named(Note { customType: "momo-restart-turn", subagents: [Row { id: .None }, row] })
+    assert result is .Some(rows) && rows.len() == 1 && rows[0].id == " A " && rows[0].intent == .Some("task") && rows[0].doing is .None
+}
+test "an unrelated custom message is not a restart note" {
+    assert named(Note { customType: "other", subagents: [] }) is .None
+}
