@@ -139,11 +139,7 @@ impl Tree {
         seen: &Snapshot,
         links_only: bool,
     ) -> Result<bool> {
-        let mut entries = self
-            .files
-            .iter()
-            .filter(|(_, blob)| !links_only || blob.mode == LINK)
-            .peekable();
+        let mut entries = self.files.iter().peekable();
         while entries.peek().is_some() {
             let mut batch = Vec::new();
             let mut size = 0;
@@ -151,10 +147,16 @@ impl Tree {
             while size < BATCH
                 && let Some((name, blob)) = entries.next()
             {
+                if links_only && blob.mode != LINK {
+                    continue;
+                }
                 batch.push((name, blob));
                 input.push_str(&blob.oid);
                 input.push('\n');
                 size += blob.size + 128;
+            }
+            if batch.is_empty() {
+                break;
             }
             let out = git
                 .run(
