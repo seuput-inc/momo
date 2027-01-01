@@ -189,7 +189,7 @@ async fn tool(
             "momo_ptc requires an authenticated Momo session.",
         ));
     }
-    // The GUI tools (`gui_terminal_read`, `gui_visualize`) of a non-OMP tab's MCP server run for that tab in the core.
+    // The GUI tools of a non-OMP tab's MCP server run for that tab in the core.
     if let Some(name) = request.text("tool") {
         let args = request
             .value("args")

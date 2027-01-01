@@ -338,9 +338,15 @@ async fn direct_api_host_exposes_and_executes_the_desktop_catalog() {
     super::start(
         serde_json::from_value(params).unwrap(),
         port.clone(),
-        Some(|method, _| {
+        Some(|method, args| {
             let result = match method {
                 "stored" => json!([]),
+                "guiTool" => {
+                    assert_eq!(args["tabId"], "memory-tab");
+                    assert_eq!(args["tool"], "gui_preview");
+                    assert_eq!(args["args"], json!({"action":"inspect"}));
+                    json!({"text":"preview result","isError":false})
+                }
                 _ => Value::Null,
             };
             Box::pin(async move { Ok(result) })
@@ -349,6 +355,41 @@ async fn direct_api_host_exposes_and_executes_the_desktop_catalog() {
     .unwrap();
     crate::agent_hooks::install();
     let (control, tab) = momo_agent::hooks::native_host(lane, backend, session).unwrap();
+    // OMP, Direct API and the session MCP server share a single, tab-bound Preview tool.
+    let name = "gui_preview";
+    let preview = control.gui_tools().iter().find(|t| t.name == name).unwrap();
+    assert_eq!(
+        preview.input_schema["properties"]["action"]["enum"],
+        json!(["inspect", "annotate", "clear", "click", "navigate"])
+    );
+    assert_eq!(preview.input_schema["additionalProperties"], false);
+    for enabled in [false, true] {
+        let tools = host_tools(enabled);
+        let mut found = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["name"] == name);
+        assert_eq!(found.next().unwrap()["parameters"], preview.input_schema);
+        assert!(found.next().is_none());
+    }
+    let mcp = super::available_host_tools()
+        .into_iter()
+        .find(|t| t.name == name)
+        .unwrap();
+    assert_eq!(mcp.input_schema, preview.input_schema);
+    let args = json!({"action":"inspect"});
+    let direct = control
+        .gui_tool(&tab, session, name, args.clone(), None)
+        .await;
+    assert!(!direct.is_error && direct.text == "preview result");
+    for lease in [None, Some("other-session"), Some(session)] {
+        let answer = super::run_caller_gui_tool(&tab, lease, name, args.clone())
+            .await
+            .unwrap();
+        assert_eq!(answer.is_error, lease != Some(session));
+        assert_eq!(answer.text == "preview result", lease == Some(session));
+    }
     // The MCP catalog lists one name. The socket accepts either only on the session's own lease.
     let ui: Vec<_> = super::available_host_tools()
         .into_iter()
