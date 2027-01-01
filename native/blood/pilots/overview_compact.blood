@@ -1,0 +1,54 @@
+namespace pilots.overview_compact
+
+@derive(std.Json)
+struct Input {
+    backend: pilots.overview_gemini.Backend,
+    windows: Vec<pilots.usage_window.Window>,
+    primary: Option<str>,
+}
+
+fn compact(q: Input) -> Vec<str> {
+    let scoped = pilots.overview_gemini.select(pilots.overview_gemini.Input {
+        backend: q.backend.clone(), windows: q.windows.clone(),
+    })
+    let windows = scoped ?? q.windows.clone()
+    let measured = Vec.new<str>()
+    let weekly = Vec.new<str>()
+    let pools = Vec.new<str>()
+    let grouped = false
+    for w in windows {
+        if w.used is .None { continue }
+        measured.push(w.id.clone())
+        let named = !(w.group ?? "").is_empty()
+        if named { grouped = true }
+        if w.kind == "weekly" {
+            weekly.push(w.id.clone())
+            if named { pools.push(w.id.clone()) }
+        }
+    }
+    if measured.is_empty() { return [] }
+    if grouped {
+        if pools.is_empty() { return measured }
+        return pools
+    }
+    if !weekly.is_empty() { return [weekly[0].clone()] }
+    let entry = pilots.usage_window.Entry { primary: q.primary.clone(), windows: q.windows.clone() }
+    let .Some(i) = pilots.usage_window.choose(entry).index else { return [] }
+    [q.windows[i].id.clone()]
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Vec<str>>(compact)?
+}
+
+test "weekly outranks the designated primary" {
+    let ids = compact(Input { backend: pilots.overview_gemini.Backend { kind: "omp" }, primary: .Some("a"), windows: [
+        pilots.usage_window.Window { id: "a", used: .Some(0.8) },
+        pilots.usage_window.Window { id: "b", used: .Some(0.0), kind: "weekly" },
+    ] })
+    assert ids == ["b"]
+}
+test "no measurement hides even a designated window" {
+    assert compact(Input { backend: pilots.overview_gemini.Backend { kind: "omp" }, primary: .Some("a"),
+        windows: [pilots.usage_window.Window { id: "a" }] }).is_empty()
+}

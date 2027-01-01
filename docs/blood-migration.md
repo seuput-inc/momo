@@ -1366,3 +1366,17 @@ with [usage-display.ts](../src/renderer/components/usage/usage-display.ts).
 | overview_reset | resetCompact | 121 | 31.09 | retain expired countdown |
 | overview_pools | windowPools | 442 | 32.89 | invert group equality |
 | overview_gemini | geminiPool | 1,326 | 33.06 | reverse measured fallback |
+| overview_compact | compactWindows after geminiPool | 1,326 | 29.16 | prefer daily over weekly |
+
+Synthetic fixtures compare finite shares near rounding boundaries, reset
+times around unit changes, and ordered window IDs across three backends.
+Group matching uses ASCII case folding. The cases distinguish unnamed
+pools from empty group names and status-only windows from zero usage.
+No live accounts, provider requests or native surfaces are involved.
+
+Five heavy jobs were waiting at startup with 11.7 GB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 3,822 | 237 | 242,649 |

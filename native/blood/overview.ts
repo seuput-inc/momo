@@ -3,7 +3,7 @@ import { usageEntry } from "./usage";
 import type { Compare } from "./verify";
 
 export async function verifyOverview(compare: Compare) {
-	const { geminiPool, percentText, resetCompact, windowPools } = await import(
+	const { compactWindows, geminiPool, percentText, resetCompact, windowPools } = await import(
 		"../../src/renderer/components/usage/usage-display"
 	);
 	const shares = new Set([0, -1, 1, 1.25, 10]);
@@ -49,5 +49,13 @@ export async function verifyOverview(compare: Compare) {
 	compare("overview_gemini", poolCases, input => {
 		const pool = geminiPool({ ...base, ...input });
 		return pool ? ids(pool) : null;
+	});
+	const compactCases = poolCases.map((input, i) => ({
+		...input,
+		primary: [null, "0", "1", "2", "3", "missing"][Math.floor(i / backends.length) % 6],
+	}));
+	compare("overview_compact", compactCases, ({ backend, windows, primary }) => {
+		const entry = { ...base, backend, windows, primary: primary ?? undefined };
+		return ids(compactWindows(entry, geminiPool(entry)));
 	});
 }
