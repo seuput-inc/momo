@@ -1314,3 +1314,4 @@ with [split-layout.ts](../src/shared/split-layout.ts).
 | split_without | withoutSplitTab | 1,008 | 35.92 | retain only the removed tab |
 | split_owner | rememberedSplitOf | 281 | 40.71 | reverse tab membership |
 | split_forget | forgetSplitTab | 281 | 60.30 | remove from unrelated splits |
+| split_remember | rememberSplit | 351 | 35.70 | ignore previous tab owners |

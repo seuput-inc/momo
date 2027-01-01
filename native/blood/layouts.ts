@@ -8,6 +8,7 @@ import {
 	mapSplitTabs,
 	placeSplitLeaf,
 	rememberedSplitOf,
+	rememberSplit,
 	type SplitLayout,
 	type SplitLeaf,
 	type SplitNode,
@@ -289,4 +290,23 @@ export function verifyLayouts(compare: Compare) {
 		return found ? pack(found) : null;
 	});
 	compare("split_forget", packed, ({ tab }, i) => forgetSplitTab(lookups[i].splits, tab).map(pack));
+	const additions = shelves.flatMap((splits, i) => {
+		const fresh = layout(300 + i);
+		const candidates = [fresh, ...splits];
+		if (splits.length) {
+			const [a, b, c] = splits.map(s => splitTabIds(s)[0]);
+			candidates.push({
+				axis: "rows",
+				ratio: 0.25,
+				first: { tabId: a },
+				second: { axis: "columns", ratio: 0.5, first: { tabId: b }, second: { tabId: c } },
+			});
+		}
+		return candidates.map(next => ({ splits, next }));
+	});
+	compare(
+		"split_remember",
+		additions.map(({ splits, next }) => ({ splits: splits.map(pack), next: pack(next) })),
+		(_, i) => rememberSplit(additions[i].splits, additions[i].next).map(pack),
+	);
 }
