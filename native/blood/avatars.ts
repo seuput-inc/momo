@@ -1,4 +1,4 @@
-import { hashSeed } from "../../src/renderer/lib/bot-face";
+import { hashSeed, seededStream } from "../../src/renderer/lib/bot-face";
 import type { Compare } from "./verify";
 
 export function verifyAvatars(compare: Compare) {
@@ -16,4 +16,11 @@ export function verifyAvatars(compare: Compare) {
 		...Array.from({ length: 256 }, (_, i) => "bot-" + i + "-" + String.fromCodePoint(0x1f300 + i)),
 	];
 	compare("avatar_seed", seeds, hashSeed);
+
+	// Recover every unsigned word exactly, before any floating point formatting.
+	const streams = seeds.flatMap(id => [0, 1, 9, 14, 32].map(count => ({ id, count })));
+	compare("avatar_stream", streams, ({ id, count }) => {
+		const sample = seededStream(id);
+		return Array.from({ length: count }, () => sample() * 2 ** 32);
+	});
 }
