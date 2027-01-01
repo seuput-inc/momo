@@ -605,6 +605,49 @@ fn eligible(node: &Value, project: &str) -> bool {
     projects.peek().is_none() || projects.any(|s| s.strip_prefix("project/") == Some(project))
 }
 
+// A native item ID is six random bytes. Decimal runs in its hex spelling can
+// resemble phone numbers in a local attestation. Keep the exact identity for
+// lookups, and keep reading older string proofs without guessing separators.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "StoredItem", into = "StoredItem")]
+pub(super) struct ProofItem(pub(super) String);
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum StoredItem {
+    Legacy(String),
+    Native([u8; 6]),
+}
+
+impl From<StoredItem> for ProofItem {
+    fn from(item: StoredItem) -> Self {
+        Self(match item {
+            StoredItem::Legacy(id) => id,
+            StoredItem::Native(bytes) => format!("item-{}", momo_base::hex(&bytes)),
+        })
+    }
+}
+
+impl From<ProofItem> for StoredItem {
+    fn from(ProofItem(id): ProofItem) -> Self {
+        if let Some(hex) = id.strip_prefix("item-")
+            && hex.len() == 12
+            && hex
+                .bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+            && hex
+                .as_bytes()
+                .windows(9)
+                .any(|w| w.iter().all(u8::is_ascii_digit))
+        {
+            return Self::Native(std::array::from_fn(|i| {
+                u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).expect("hex item ID")
+            }));
+        }
+        Self::Legacy(id)
+    }
+}
+
 /// Group host-generated digests so opaque IDs never resemble an unbroken
 /// credential or a phone number. Never transform submitted text this way.
 pub(in crate::agentctl::service) fn digest_label(hex: &str) -> String {

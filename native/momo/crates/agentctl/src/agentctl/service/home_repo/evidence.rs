@@ -1,6 +1,8 @@
 //! Model citations are claims. Only the native host can attach evidence to
 //! the local submission. Check it again on each commit and publish fence.
-use super::{AgentControl, ControlTab, HomeAccess, HomeTurn, ResumeHandle, capabilities, window};
+use super::{
+    AgentControl, ControlTab, HomeAccess, HomeTurn, ProofItem, ResumeHandle, capabilities, window,
+};
 use crate::agentctl::service::{
     text::{check_invocation, verifies_work},
     work::skills,
@@ -17,7 +19,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Attestation {
-    worker: Option<(String, u64)>,
+    worker: Option<(ProofItem, u64)>,
     web: Option<(i64, String)>,
     /// One-way local identifiers allow a privacy change to veto a queued
     /// submission after the originating tab has closed. Never persist a path.
@@ -315,7 +317,7 @@ pub(super) fn valid(control: &AgentControl, submission: &Submission) -> bool {
     if submission.proposal.observation() != matches!(attestation.proof, Proof::Observation { .. }) {
         return false;
     }
-    if let Some((id, generation)) = &attestation.worker
+    if let Some((ProofItem(id), generation)) = &attestation.worker
         && !control.items().get(id).is_some_and(|item| {
             item.status != "canceled"
                 && item
@@ -390,6 +392,12 @@ pub(super) fn valid(control: &AgentControl, submission: &Submission) -> bool {
 }
 
 impl HomeAccess {
+    fn worker_pin(&self) -> Option<(ProofItem, u64)> {
+        self.assignment
+            .clone()
+            .map(|(id, generation)| (ProofItem(id), generation))
+    }
+
     /// A direct proposal can precede the final report. Upgrade it only
     /// when every cited run is in the worker's verified completion.
     async fn seal_report(&self, proof: skills::Proof, passes: Vec<String>) -> Result<()> {
@@ -402,10 +410,11 @@ impl HomeAccess {
         let ctx = self.clone();
         tokio::task::spawn_blocking(move || {
             let source = format!("host-{}", super::digest_label(&ctx.owner));
+            let worker = ctx.worker_pin();
             ctx.home
                 .seal_queued(&ctx.binding, &source, &ctx.write, |raw| {
                     let mut attestation = serde_json::from_str::<Attestation>(raw).ok()?;
-                    if attestation.worker != ctx.assignment {
+                    if attestation.worker != worker {
                         return None;
                     }
                     match &attestation.proof {
@@ -503,7 +512,7 @@ impl HomeAccess {
                 proof.unwrap_or_else(|| Proof::Recovery(super::digest_label(&key)))
             };
             submission.proof = serde_json::to_string(&Attestation {
-                worker: self.assignment.clone(),
+                worker: self.worker_pin(),
                 web,
                 visibility,
                 execution: run.filter(|r| !r.is_empty()).map(execution),

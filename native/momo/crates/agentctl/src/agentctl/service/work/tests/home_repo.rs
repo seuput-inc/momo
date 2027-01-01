@@ -279,7 +279,12 @@ async fn exercise(scenario: Scenario) {
         assert!(!verified.is_error, "{}", verified.text);
         let inbox = fixture.read(json!({"op":"inbox"})).await.unwrap();
         let rows = inbox["receipts"].as_array().unwrap();
-        assert_eq!(rows.len(), 1, "{inbox}");
+        assert_eq!(
+            rows.len(),
+            1,
+            "{inbox}, pipeline: {}",
+            fixture.read(json!({"op":"status"})).await.unwrap()["snapshot"]["automation"]["pipeline"]
+        );
         assert_eq!(rows[0]["proposal"]["kind"], "lesson");
         assert!(
             rows[0]["proposal"]["resolution"]

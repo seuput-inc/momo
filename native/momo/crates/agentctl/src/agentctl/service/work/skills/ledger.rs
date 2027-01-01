@@ -7,7 +7,7 @@ use crate::agentctl::journal::{
     items::{EvidenceSource, EvidenceStatus, ItemRecord},
     session_fates::FateState,
 };
-use crate::agentctl::service::home_repo::digest_label;
+use crate::agentctl::service::home_repo::{ProofItem, digest_label};
 use momo_services::home_repo::curator::Proposal;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -17,7 +17,7 @@ pub(super) struct Cursor(BTreeMap<String, usize>);
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(in crate::agentctl::service) struct Proof {
-    item: String,
+    item: ProofItem,
     index: usize,
     pub(super) report: String,
     /// Present only for a report that passed the home admission check.
@@ -60,7 +60,7 @@ impl Proof {
     }
 
     fn checked_item(&self, control: &AgentControl) -> Option<CheckedReport> {
-        let mut item = control.items().get(&self.item).cloned()?;
+        let mut item = control.items().get(&self.item.0).cloned()?;
         let report = item.evidence.get(self.index)?.report.clone();
         if item.evidence.last()?.report != report {
             return None;
@@ -123,7 +123,7 @@ impl Proof {
         let Some(snapshot) = &self.verified else {
             return self.checked_item(control).is_some();
         };
-        let Some(item) = control.items().get(&self.item).cloned() else {
+        let Some(item) = control.items().get(&self.item.0).cloned() else {
             return false;
         };
         let state = control.host.state();
@@ -157,7 +157,7 @@ impl Proof {
     }
 
     pub(super) fn status(&self, control: &AgentControl) -> EvidenceStatus {
-        let item = control.items().get(&self.item).cloned();
+        let item = control.items().get(&self.item.0).cloned();
         let Some(item) = item else {
             return EvidenceStatus::Stale;
         };
@@ -289,7 +289,7 @@ impl Cursor {
                         && (item.work.is_some() || live == Some(report)))
                 {
                     proofs.push(Proof {
-                        item: id.clone(),
+                        item: ProofItem(id.clone()),
                         index,
                         report: sha256_hex(report.as_bytes()),
                         verified: None,
