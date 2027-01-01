@@ -68,6 +68,7 @@ function quietApi(given: Record<string, unknown>): unknown {
 
 let root: Root | null = null;
 let sent: PreviewRequest[] = [];
+let prepare: Promise<Partial<PreviewState>>;
 let pushState: ((state: Partial<PreviewState>) => void) | null = null;
 /** What the shell answers every command with while set (this computer has no browser Preview can run). */
 let refusal: string | null = null;
@@ -76,6 +77,7 @@ let hostPort = vi.fn(async (_tab: string, port: number) => `http://localhost:${p
 
 beforeEach(() => {
 	sent = [];
+	prepare = Promise.resolve({ agentPermit: 42 });
 	refusal = null;
 	opened = [];
 	const preview = {
@@ -83,6 +85,7 @@ beforeEach(() => {
 		command: vi.fn(async (request: PreviewRequest) => {
 			sent.push(request);
 			if (refusal) throw new Error(refusal);
+			return request.action === "agentPrepare" ? prepare : undefined;
 		}),
 		onState: vi.fn((callback: (state: Partial<PreviewState>) => void) => {
 			pushState = callback;
@@ -226,7 +229,23 @@ describe("Preview agent consent", () => {
 	}
 	it("grants only the chosen page on a backend without a stock relay", async () => {
 		await allow(Promise.resolve({ native: true }));
-		expect(sent).toContainEqual({ action: "agentStart", tabId: "chat", pageId: "page-a", native: true });
+		expect(sent).toContainEqual({ action: "agentPrepare", tabId: "chat", pageId: "page-a" });
+		expect(sent).toContainEqual({ action: "agentStart", tabId: "chat", pageId: "page-a", permit: 42, native: true });
+	});
+	it("does not start without an explicit permit from the shell", async () => {
+		prepare = Promise.resolve({});
+		await allow(Promise.resolve({ native: true }));
+		expect(sent.some(r => r.action === "agentStart")).toBe(false);
+	});
+	it("ignores a permit that arrives after the person takes over", async () => {
+		const { promise, resolve } = Promise.withResolvers<Partial<PreviewState>>();
+		prepare = promise;
+		await allow(Promise.resolve({ native: true }));
+		expect(sent).toContainEqual({ action: "agentPrepare", tabId: "chat", pageId: "page-a" });
+		await act(async () => document.querySelector<HTMLElement>('[aria-label="Take over"]')?.click());
+		expect(sent).toContainEqual({ action: "agentStop" });
+		await act(async () => resolve({ agentPermit: 73 }));
+		expect(sent.some(r => r.action === "agentStart")).toBe(false);
 	});
 	it("lets the agent open a blank page when Preview has no tabs", async () => {
 		await allow(Promise.resolve({ url: "http://127.0.0.1:9", token: "test" }), "");
@@ -234,6 +253,7 @@ describe("Preview agent consent", () => {
 			action: "agentStart",
 			tabId: "chat",
 			pageId: "",
+			permit: 42,
 			url: "http://127.0.0.1:9",
 			token: "test",
 		});

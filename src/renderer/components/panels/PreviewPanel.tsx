@@ -133,7 +133,12 @@ async function startAgentRelay(
 	// The person may have switched pages or taken over while the backend started.
 	// The old attempt must neither start the page nor stop a later grant.
 	if (!current()) return;
-	const grant = { action: "agentStart", tabId, pageId, ...(reconnect ? { reconnect: true as const } : {}) } as const;
+	const target = { tabId, pageId, ...(reconnect ? { reconnect: true as const } : {}) };
+	// If stop reaches the shell before start, it revokes this permit there too.
+	const { agentPermit: permit } = await window.omp.preview.command({ action: "agentPrepare", ...target });
+	if (!current()) return;
+	if (typeof permit !== "number" || !Number.isSafeInteger(permit)) throw new Error("Missing Preview permit");
+	const grant = { action: "agentStart", ...target, permit } as const;
 	if (relay?.native === true) {
 		await window.omp.preview.command({ ...grant, native: true });
 		return;

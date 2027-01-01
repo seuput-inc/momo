@@ -132,6 +132,8 @@ export interface PreviewTab {
 export const PREVIEW_TAB_LIMIT = 10;
 /** The shown tab's page, plus the strip (`tabs`, `activeTab`; empty before the first page exists). */
 export interface PreviewState {
+	/** Returned only by agentPrepare. A takeover invalidates this single-use permit. */
+	agentPermit?: number;
 	url: string;
 	title: string;
 	loading: boolean;
@@ -220,15 +222,16 @@ export interface PreviewAuthPrompt {
 	/** What the server calls the protected area; "" when it named none. */
 	realm: string;
 }
+type PreviewAgentTarget = { tabId: string; pageId: string; reconnect?: true };
 export type PreviewRequest =
 	/** `dpr`: a web viewer's device pixel ratio (its frames are capped at 2); an Electron window never sends it. */
 	| { action: "layout"; bounds: PreviewBounds; visible: boolean; dpr?: number }
 	| { action: "load"; url: string }
-	/** Share the selected page ("" requests a first blank page). Native agents need no stock socket. */
-	| ({ action: "agentStart"; tabId: string; pageId: string; reconnect?: true } & (
-			| { native: true }
-			| { url: string; token: string }
-	  ))
+	/** Reserve the selected page ("" requests a first blank page) without granting control. */
+	| ({ action: "agentPrepare" } & PreviewAgentTarget)
+	/** Share only the prepared page. Native agents need no stock socket. */
+	| ({ action: "agentStart"; permit: number } & PreviewAgentTarget &
+			({ native: true } | { url: string; token: string }))
 	/** Take the page back: the agent's connection closes and its debugger detaches. */
 	| { action: "agentStop" }
 	| { action: "zoom"; zoom: number }
