@@ -1920,3 +1920,14 @@ One of two heavy slots was occupied with 12 jobs waiting and 12 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 4,588 | 337 | 460,166 |
+
+## Milestone 69
+
+[Route fixtures](../native/blood/routes.ts) use the shared provider alias table
+and synthetic accounts to compare [provider grouping](../src/shared/account-provider.ts)
+and [model keys](../src/shared/accounts.ts). Each mutation changes one line in
+a disposable copy before the original passes.
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
+| --- | --- | ---: | ---: | --- | ---: |
+| route_provider | accountProviderKey and accountListProvider | 310 | 50.14 | group the raw Antigravity id | 34 |

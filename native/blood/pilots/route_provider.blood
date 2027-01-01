@@ -1,0 +1,46 @@
+namespace pilots.route_provider
+
+@derive(std.Json)
+pub struct Backend { kind: str, provider: str = "" }
+
+@derive(std.Json)
+struct Query { backend: Backend, provider: Option<str>, aliases: Map<str, str> }
+
+@derive(std.Json)
+pub struct Provider { key: str, company: str }
+
+fn claudeKey(key: str) -> bool {
+    if key == "anthropic-api-key" { return true }
+    let prefix = "anthropic-api-key-"
+    if !key.starts_with(prefix) || key.len() == prefix.len() { return false }
+    for i in prefix.len()..key.len() {
+        if !std.text.is_ascii_digit(key.byte(i)) { return false }
+    }
+    true
+}
+
+pub fn resolve(backend: Backend, provider: Option<str>, aliases: Map<str, str>) -> Provider {
+    let id = if backend.kind != "omp" { backend.provider.clone() }
+        else if provider is .Some(name) && !name.is_empty() { name.clone() }
+        else { "omp" }
+    let key = (aliases.lookup(id) ?? id).clone()
+    let company = if key == "antigravity-cli" { "google" }
+        else if claudeKey(key) { "anthropic" }
+        else { key.clone() }
+    Provider { key: move key, company: move company }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, Provider>({ q => resolve(q.backend, q.provider, q.aliases) })?
+}
+
+test "numbered provider labels accept only ASCII digits" {
+    assert claudeKey("anthropic-api-key-02") && !claudeKey("anthropic-api-key-") && !claudeKey("anthropic-api-key-２")
+}
+test "a native backend keeps its identity when grouped" {
+    let backend = Backend { kind: "provider_cli", provider: "antigravity" }
+    let aliases = Map.new<str, str>()
+    aliases.insert("antigravity", "antigravity-cli")
+    let v = resolve(backend, .Some("other"), aliases)
+    assert v.key == "antigravity-cli" && v.company == "google"
+}
