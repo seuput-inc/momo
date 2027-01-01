@@ -1606,3 +1606,17 @@ in [bot-view.ts](../src/renderer/components/bots/bot-view.ts).
 | worker_target | workTarget | 2,023 | 35.73 | invert reviewer test |
 | worker_live | itemLive | 2,522 | 36.28 | replace waiting with queued |
 | worker_done | itemWorkerDone | 1,440 | 39.57 | invert completion report |
+| worker_listed | listedItemWork | 2,596 | 384.80 | invert review verdict |
+
+Synthetic item details cover all six statuses, startup flags, linked
+sessions, completion events and competing worker and reviewer states.
+The list pilot uses default activity and an explicit review flag or no
+verdict. It excludes historical evidence lookup and caller-supplied phase
+overrides. No live sessions were opened.
+
+One of two heavy slots was in use with 19 jobs waiting and 16 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 8,744 | 282 | 299,027 |

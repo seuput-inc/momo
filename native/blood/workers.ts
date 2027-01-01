@@ -1,4 +1,10 @@
-import { itemLive, itemWorkerDone, workerMark, workTarget } from "../../src/renderer/components/bots/bot-view";
+import {
+	itemLive,
+	itemWorkerDone,
+	listedItemWork,
+	workerMark,
+	workTarget,
+} from "../../src/renderer/components/bots/bot-view";
 import {
 	type BotWorker,
 	ITEM_LINK_KINDS,
@@ -120,4 +126,18 @@ export function verifyWorkers(compare: Compare) {
 		};
 	}
 	compare("worker_done", items.map(completion), (_, i) => itemWorkerDone(items[i]));
+	const listed = items.map((item, i) => ({ item, pair: pairs[(i * 31) % pairs.length] }));
+	for (const pair of pairs)
+		for (const reviewPassed of flags)
+			for (const workerDone of flags) listed.push({ item: { ...base, reviewPassed, workerDone }, pair });
+	compare(
+		"worker_listed",
+		listed.map(({ item, pair }) => ({
+			item: completion(item),
+			passed: !!item.reviewPassed,
+			worker: pack(pair.worker),
+			reviewer: pack(pair.reviewer),
+		})),
+		(_, i) => listedItemWork(listed[i].item, listed[i].pair) ?? null,
+	);
 }

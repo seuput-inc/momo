@@ -1,0 +1,47 @@
+namespace pilots.worker_listed
+
+@derive(std.Json)
+struct Row {
+    item: pilots.worker_done.Item, passed: bool,
+    worker: Option<pilots.worker_mark.Worker> = .None,
+    reviewer: Option<pilots.worker_mark.Worker> = .None,
+}
+
+fn pending(mark: Option<str>) -> bool {
+    mark == .Some("starting") || mark == .Some("queued")
+}
+
+fn listed(q: Row) -> Option<str> {
+    let mark = pilots.worker_mark.mark(q.worker)
+    if q.item.status != "working" {
+        if q.item.status != "planned" && q.item.status != "waiting" { return .None }
+        if !q.item.startup.is_empty() { return .Some(q.item.startup.clone()) }
+        return if pending(mark) { mark } else { .None }
+    }
+    if pending(mark) || mark == .Some("reviewing") { return mark }
+    if mark == .Some("working") { return .Some("running") }
+    let other = pilots.worker_mark.mark(q.reviewer)
+    if pending(other) { return other }
+    if q.reviewer is .Some(r) && r.state == "working" { return .Some("reviewing") }
+    if !q.item.startup.is_empty() { return .Some(q.item.startup.clone()) }
+    if pilots.worker_live.active(q.item.activity) { return .Some("running") }
+    if mark == .Some("review") || pilots.worker_done.done(q.item) {
+        return if q.passed { .Some("merge") } else { .Some("review") }
+    }
+    .None
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Row, Option<str>>(listed)?
+}
+
+test "passed report" {
+    let a = pilots.worker_live.Activity { live: false, links: [] }
+    let item = pilots.worker_done.Item { status: "working", activity: a, reported: true, events: [] }
+    assert listed(Row { item: item, passed: true }) == .Some("merge")
+}
+test "planned startup" {
+    let a = pilots.worker_live.Activity { live: false, links: [] }
+    let item = pilots.worker_done.Item { status: "planned", startup: "queued", activity: a, reported: false, events: [] }
+    assert listed(Row { item: item, passed: false }) == .Some("queued")
+}
