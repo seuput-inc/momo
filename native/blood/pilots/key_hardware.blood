@@ -1,0 +1,38 @@
+namespace pilots.key_hardware
+
+@derive(std.Json)
+pub struct Event {
+    key: str, code: str = "", shiftKey: bool = false, ctrlKey: bool = false,
+    metaKey: bool = false, altKey: bool = false,
+}
+
+pub fn function_key(key: str) -> bool {
+    if !key.starts_with("F") || key.len() < 2 || key.len() > 3 { return false }
+    for i in 1..key.len() {
+        if key.byte(i) < 48 || key.byte(i) > 57 { return false }
+    }
+    true
+}
+
+pub fn hardware(e: Event) -> bool {
+    match e.key {
+        "Shift" | "Control" | "Alt" | "Meta" | "CapsLock" | "AltGraph" |
+        "Fn" | "Unidentified" | "Process" | "Dead" => false,
+        "Escape" | "Tab" | "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" |
+        "Home" | "End" | "PageUp" | "PageDown" | "Insert" | "Delete" => true,
+        _ => function_key(e.key) || e.ctrlKey || e.metaKey || e.altKey ||
+            (e.shiftKey && std.utf16.utf8_to_utf16(e.key).len() > 1),
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Event, bool>(hardware)?
+}
+
+test "ignore composition signals even with control" {
+    assert !hardware(Event { key: "Process", ctrlKey: true })
+}
+test "plain Enter is inconclusive" {
+    assert !hardware(Event { key: "Enter" })
+    assert hardware(Event { key: "Enter", shiftKey: true })
+}

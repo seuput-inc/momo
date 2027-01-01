@@ -1274,3 +1274,13 @@ Seven heavy jobs were waiting at startup with about 13 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 2,258 | 217 | 217,522 |
+
+## Milestone 45
+
+[Keyboard fixtures](../native/blood/keystrokes.ts) use synthetic events to compare
+[hardware detection](../src/renderer/lib/hardware-keyboard.ts),
+[IME handling](../src/renderer/lib/ime.ts) and [keymap helpers](../src/renderer/lib/keymap.ts).
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| key_hardware | isHardwareKey | 2,208 | 29.80 | reject two-digit function keys |
