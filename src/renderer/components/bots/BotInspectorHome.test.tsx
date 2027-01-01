@@ -2171,7 +2171,7 @@ describe("the bot Home's items in progress (#79)", () => {
 		{ device: "paired-host", sheet: false },
 		{ device: undefined, sheet: true },
 	])(
-		"keeps a branchless worker in progress after a done report without review (%o)",
+		"keeps a branchless worker in progress after a done report until review is explicitly requested (%o)",
 		async ({ device, sheet }) => {
 			const owner: Bot = { ...bot, device, workers: [{ ...runner, branch: null, state: "idle" }] };
 			const idle = { ...linked, links: [{ kind: "session", ref: runner.session, state: "done" }] } satisfies Item;
