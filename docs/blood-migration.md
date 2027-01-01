@@ -1579,3 +1579,4 @@ against [bot-view.ts](../src/renderer/components/bots/bot-view.ts).
 | bot_drag | reorderKeys | 1,188 | 34.69 | skip every other row |
 | bot_keep | keepUnshownOrder | 1,120 | 55.74 | require both key forms |
 | bot_faces | foldedFaces | 544 | 59.14 | require both failure and attention |
+| bot_sort | sortBots | 816 | 70.96 | reverse recency |

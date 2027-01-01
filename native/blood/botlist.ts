@@ -1,9 +1,11 @@
 import {
+	BOT_SORTS,
 	type BotFacts,
 	botOrderKey,
 	foldedFaces,
 	keepUnshownOrder,
 	reorderKeys,
+	sortBots,
 } from "../../src/renderer/components/bots/bot-view";
 import type { Bot } from "../../src/shared/bots";
 import type { Compare } from "./verify";
@@ -84,5 +86,36 @@ export function verifyBotList(compare: Compare) {
 			}),
 		),
 		(_, i) => foldedFaces(rosters[i].shown, rosters[i].map).map(botOrderKey),
+	);
+	const collator = new Intl.Collator(undefined, { sensitivity: "base" });
+	const orders = [[], keys, keys.toReversed(), refs.map(r => r.id), ["a", "b", keys[1]], ["missing", "a", "a"]];
+	const sorts = Array.from({ length: 17 }, (_, seed) => facts(seed)).flatMap(map =>
+		orders.flatMap(order => BOT_SORTS.flatMap(mode => [true, false].map(hide => ({ map, order, mode, hide })))),
+	);
+	compare(
+		"bot_sort",
+		sorts.map(({ map, order, mode, hide }) => ({
+			order,
+			mode,
+			hide,
+			rows: bots.map(b => {
+				const key = botOrderKey(b);
+				const f = map.get(key);
+				return {
+					key,
+					id: b.id,
+					paused: b.paused,
+					created: Date.parse(b.createdAt),
+					recent: Date.parse(f?.latest ?? b.createdAt),
+					needs: !!f?.needsYou,
+					nameRank: bots.filter(other => collator.compare(other.name, b.name) < 0).length,
+					keyRank: keys.filter(other => other.localeCompare(key) < 0).length,
+				};
+			}),
+		})),
+		(_, i) => {
+			const { map, order, mode, hide } = sorts[i];
+			return sortBots(bots, mode, order, map, hide).map(botOrderKey);
+		},
 	);
 }
