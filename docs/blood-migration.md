@@ -1176,3 +1176,4 @@ zero to four decimal places. The time duration pilot now uses the same helper.
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | decimal_fixed | Number.toFixed | 795 | 32.55 | change decimal factor |
+| decimal_percent | formatPercent | 800 | 44.96 | force zero digits |
