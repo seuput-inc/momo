@@ -1,5 +1,10 @@
 import { ipcBackendKey, ipcBackendsEqual } from "../../src/shared/account-channels";
-import { type AccountModelDescriptor, type RegisteredAccount, withServableModels } from "../../src/shared/accounts";
+import {
+	type AccountModelDescriptor,
+	enabledAccounts,
+	type RegisteredAccount,
+	withServableModels,
+} from "../../src/shared/accounts";
 import gated from "../momo/crates/agent/src/accounts/omp-registration-gated.json";
 import { backends, registered } from "./routes";
 import type { Compare } from "./verify";
@@ -46,6 +51,34 @@ export function verifyRegistry(compare: Compare) {
 			const original = account(row);
 			const next = withServableModels(original);
 			return { models: next.cachedModels, changed: next !== original };
+		},
+	);
+	const stock = { kind: "omp" } as const;
+	const cli = { kind: "provider_cli", provider: "codex" } as const;
+	const api = { kind: "direct_api", provider: "open_ai" } as const;
+	const roster: Row[] = [
+		{ id: "first", backend: stock, enabled: true, cachedModels: [...legacy, ...models.slice(1, 4)] },
+		{ id: "second", backend: cli, enabled: true, cachedModels: legacy },
+		{ id: "third", backend: api, enabled: true, cachedModels: [models[0]] },
+		{ id: "fourth", backend: stock, enabled: true, cachedModels: [], ompProviders: [] },
+	];
+	const batches: Row[][] = [
+		[],
+		...registrations.flatMap(ompProviders =>
+			Array.from({ length: 1 << roster.length }, (_, mask) =>
+				roster.map((row, i) => ({ ...row, enabled: Boolean(mask & (1 << i)), ...(i === 0 && { ompProviders }) })),
+			),
+		),
+	];
+	compare(
+		"registry_enabled",
+		batches.map(accounts => ({ accounts, gated })),
+		({ accounts }) => {
+			const originals = accounts.map(account);
+			return enabledAccounts(originals).map(row => ({
+				id: row.id,
+				result: { models: row.cachedModels, changed: !originals.includes(row) },
+			}));
 		},
 	);
 }
