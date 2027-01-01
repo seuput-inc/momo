@@ -7882,6 +7882,12 @@ export const en: Record<string, string> = {
 	"settings.agent.suggestions": "Suggestions",
 	"settings.agent.automation": "Smart automation",
 	"settings.gui.judgeAssist": "Use the judge model for small decisions",
+	"settings.gui.directSummaryModel": "Context summary model",
+	"settings.gui.directSummaryModel.current": "Current chat model",
+	"settings.gui.directSummaryModel.hint":
+		"Direct API chats use this model for summaries only when the provider matches. The chat keeps its account. MOMO_DIRECT_SUMMARY_MODEL takes precedence.",
+	"settings.gui.directSummaryModel.search": "Search or enter provider/model",
+	"settings.gui.directSummaryModel.invalid": "Enter a Direct API model as provider/model or provider:model.",
 	"settings.gui.pstack": "pstack engineering mode",
 	"settings.gui.ecc": "ECC language and framework skills",
 	"settings.gui.defaultBrowser": "Default browser",

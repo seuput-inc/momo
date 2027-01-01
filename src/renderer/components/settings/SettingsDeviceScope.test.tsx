@@ -15,6 +15,7 @@ import { createOmpApi } from "../../../shared/omp-api";
 import { emptyOrchestrationConfig } from "../../../shared/orchestration";
 import { resetShellModeForTests } from "../../hooks/use-shell-mode";
 import { I18nProvider } from "../../lib/i18n";
+import { useAccountsStore } from "../../stores/accounts";
 import { useRemoteStore } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
 import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
@@ -127,6 +128,17 @@ function query(selector: string) {
 	return document.querySelector(selector);
 }
 
+async function submitModelSearch(value: string) {
+	const search = query('[role="listbox"]')?.parentElement?.querySelector("input") as unknown as Record<
+		string,
+		unknown
+	>;
+	const key = Object.keys(search).find(key => key.startsWith("__reactProps$"))!;
+	const props = () => search[key] as { onChange(event: object): void; onKeyDown(event: object): void };
+	await act(async () => props().onChange({ target: { value } }));
+	await act(async () => props().onKeyDown({ key: "Enter", preventDefault() {} }));
+}
+
 function navTag(section: string): boolean {
 	return query(`[data-settings-nav="${section}"] [data-this-device-tag]`) !== null;
 }
@@ -146,6 +158,75 @@ afterEach(async () => {
 });
 
 describe("Settings without an omp bridge", () => {
+	it("keeps malformed custom summary models editable and preserves the saved selector until a valid choice", async () => {
+		focusTab(undefined);
+		const get = vi.mocked(window.omp.prefs.get);
+		const set = vi.mocked(window.omp.prefs.set);
+		get.mockImplementation(async key => (key === "directSummaryModel" ? "OpenAI:small" : undefined));
+		set.mockClear();
+		try {
+			await openSettings("agent");
+			const trigger = query('#setting-gui-directSummaryModel [aria-haspopup="listbox"]') as HTMLButtonElement;
+			expect(trigger.textContent).toContain("openai/small");
+			await act(async () => trigger.click());
+			for (const invalid of ["unknown/model", "openai/", "openai/@default", "google//name", "openrouter:a b"]) {
+				await submitModelSearch(invalid);
+				expect(query('[role="alert"]')?.textContent).toContain("provider/model");
+				expect(trigger.getAttribute("aria-expanded")).toBe("true");
+				expect(set).not.toHaveBeenCalled();
+			}
+			await submitModelSearch(" OpenRouter:vendor/model:free ");
+			expect(set).toHaveBeenCalledExactlyOnceWith("directSummaryModel", "openrouter/vendor/model:free");
+			expect(trigger.textContent).toContain("openrouter/vendor/model:free");
+		} finally {
+			get.mockImplementation(async () => undefined);
+		}
+	});
+
+	it("saves and clears a registered Direct API summary model without loading a stock catalog", async () => {
+		focusTab(undefined);
+		const account = {
+			enabled: true,
+			backend: { kind: "direct_api", provider: "open_router" },
+			cachedModels: [{ id: "vendor/summary:free", name: "Summary", provider: "vendor" }],
+		};
+		const list = vi.fn(async () => ({
+			revision: 1,
+			accounts: [
+				account,
+				{ ...account, enabled: false, backend: { kind: "direct_api", provider: "google" } },
+				{ ...account, backend: { kind: "provider_cli", provider: "codex" } },
+			],
+		}));
+		Reflect.set(window.omp, "accounts", { list });
+		try {
+			await openSettings("agent");
+			const trigger = query('#setting-gui-directSummaryModel [aria-haspopup="listbox"]') as HTMLButtonElement;
+			expect(trigger?.textContent).toContain("Current chat model");
+			expect(window.omp.prefs.get).toHaveBeenCalledWith("directSummaryModel");
+			await act(async () => trigger.click());
+			const selector = "openrouter/vendor/summary:free";
+			const options = document.querySelectorAll('[role="option"]');
+			expect(options).toHaveLength(1);
+			expect(options[0].getAttribute("title")).toContain(selector);
+			await act(async () => (options[0] as HTMLButtonElement).click());
+			expect(window.omp.prefs.set).toHaveBeenLastCalledWith("directSummaryModel", selector);
+			await act(async () => trigger.click());
+			const clear = [...document.querySelectorAll('[role="option"]')].find(row =>
+				row.textContent?.includes("Current chat model"),
+			);
+			await act(async () => (clear as HTMLButtonElement).click());
+			expect(window.omp.prefs.set).toHaveBeenLastCalledWith("directSummaryModel", "");
+			expect(trigger.textContent).toContain("Current chat model");
+			await act(async () => trigger.click());
+			await submitModelSearch("openrouter/vendor/summary");
+			expect(window.omp.prefs.set).toHaveBeenLastCalledWith("directSummaryModel", "openrouter/vendor/summary");
+		} finally {
+			Reflect.deleteProperty(window.omp, "accounts");
+			await act(async () => useAccountsStore.getState().reset());
+		}
+	});
+
 	it.each([
 		{ kind: "provider_cli", provider: "codex" },
 		{ kind: "provider_cli", provider: "claude_code" },

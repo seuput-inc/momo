@@ -179,7 +179,10 @@ interface ModelValueSelectBaseProps {
 	value: string;
 	disabled?: boolean;
 	onCommit: (value: string) => void;
+	/** Keep a rejected custom selection open for correction, preserving the saved value. */
+	parseValue?: (input: string) => { value: string } | { error: string };
 	placeholder?: string;
+	searchPlaceholder?: string;
 	noun?: string;
 	ariaLabel?: string;
 	labelSuffix?: string;
@@ -204,7 +207,9 @@ export function ModelValueSelect({
 	value,
 	disabled,
 	onCommit,
+	parseValue,
 	placeholder,
+	searchPlaceholder,
 	groups,
 	allowCustom,
 	noun: nounOverride,
@@ -221,6 +226,7 @@ export function ModelValueSelect({
 	const refreshProviders = useModelStore(state => state.refreshProviders);
 	const storeModels = useModelStore(state => state.availableModels);
 	const [query, setQuery] = useState("");
+	const [inputError, setInputError] = useState<string>();
 	const [fetched, setFetched] = useState<readonly ModelValueGroup[]>([]);
 	const [fetchState, setFetchState] = useState<FetchState>("idle");
 	const [fetchError, setFetchError] = useState<string | null>(null);
@@ -368,13 +374,20 @@ export function ModelValueSelect({
 		const rect = triggerRef.current?.getBoundingClientRect();
 		if (rect) setPlacement(panelPlacement(rect));
 		setQuery("");
+		setInputError(undefined);
 	};
 
 	const choose = (next: string) => {
+		const parsed = parseValue?.(next) ?? { value: next };
+		if ("error" in parsed) {
+			setInputError(parsed.error);
+			searchRef.current?.focus();
+			return;
+		}
 		setPlacement(null);
 		setQuery("");
 		triggerRef.current?.focus();
-		if (next !== value) onCommit(next);
+		if (parsed.value !== value) onCommit(parsed.value);
 	};
 
 	// An existing selection may name a different route to the same model. Keep that value on its one row.
@@ -481,6 +494,11 @@ export function ModelValueSelect({
 	const onSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
 		if (event.key !== "Enter" || isImeKeyEvent(event) || trimmedQuery === "" || !ready) return;
 		event.preventDefault();
+		// A typed provider/model can be a prefix of a different route, e.g. vendor/model:free.
+		if (allowCustom && parseValue && kind === "model" && (trimmedQuery.includes("/") || trimmedQuery.includes(":"))) {
+			choose(trimmedQuery);
+			return;
+		}
 		const first = filteredGroups.flatMap(group => group.options).find(option => option.disabled !== true);
 		if (first) choose(first.value);
 		else if (queryIsCustom) choose(trimmedQuery);
@@ -559,15 +577,24 @@ export function ModelValueSelect({
 					<div className="flex items-center gap-2 border-b border-(--sc-line) px-2.5 py-2">
 						<Search aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
 						<input
+							aria-invalid={inputError ? true : undefined}
 							aria-label={t("modelValue.searchAria", { noun })}
 							className="min-w-0 flex-1 bg-transparent text-sc-md text-(--sc-text) outline-none placeholder:text-(--sc-text-subtle)"
-							onChange={event => setQuery(event.target.value)}
+							onChange={event => {
+								setInputError(undefined);
+								setQuery(event.target.value);
+							}}
 							onKeyDown={onSearchKeyDown}
-							placeholder={t("modelValue.searchPlaceholder", { noun })}
+							placeholder={searchPlaceholder ?? t("modelValue.searchPlaceholder", { noun })}
 							ref={searchRef}
 							value={query}
 						/>
 					</div>
+					{inputError && (
+						<p role="alert" className="px-2.5 py-1 text-sc-sm text-(--sc-danger)">
+							{inputError}
+						</p>
+					)}
 					{notice !== undefined && (
 						<p
 							className="border-b border-(--sc-line) px-2.5 py-1.5 text-sc-md text-(--sc-warning)"

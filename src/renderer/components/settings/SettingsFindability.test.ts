@@ -38,6 +38,10 @@ const CASES: readonly [query: string, target: string][] = [
 ];
 
 describe("settings findability", () => {
+	it.each(["context summary model", "컨텍스트 요약 모델"])("finds the Direct API summary picker for %s", query => {
+		expect(top(query)[0]).toMatchObject({ target: "agent", rowId: "setting-gui-directSummaryModel" });
+	});
+
 	it.each(["home repo curator", "홈 레포 사서", "사서 모델"])("finds the curator picker for %s", query => {
 		expect(top(query)[0]).toMatchObject({
 			target: "orchestration:curator",

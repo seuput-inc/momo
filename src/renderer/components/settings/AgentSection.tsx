@@ -12,6 +12,7 @@ import { AutoTitleRow } from "./AutoTitleRow";
 import { CompactionLimitsSection } from "./CompactionLimitsSection";
 import { ComputerUseRow } from "./ComputerUseRow";
 import { DefaultBrowserRow } from "./DefaultBrowserRow";
+import { DirectSummaryModelRow } from "./DirectSummaryModelRow";
 import { IdleStopRow } from "./IdleStopRow";
 import { JudgeAssistRow } from "./JudgeAssistRow";
 import { NextPromptRow } from "./NextPromptRow";
@@ -192,6 +193,7 @@ export function AgentSection() {
 			</SettingsSection>
 			<SettingsSection id="settings-agent-automation" scope="app" title={t("settings.agent.automation")}>
 				<JudgeAssistRow />
+				<DirectSummaryModelRow />
 				<PrefSwitchRow fallback id="setting-gui-pstack" label={t("settings.gui.pstack")} prefKey={PSTACK_PREF} />
 				<PrefSwitchRow fallback id="setting-gui-ecc" label={t("settings.gui.ecc")} prefKey={ECC_PREF} />
 				<DefaultBrowserRow />
