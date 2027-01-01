@@ -1148,3 +1148,4 @@ localization. The compact and localized span pilots share whole seconds.
 | --- | --- | ---: | ---: | --- |
 | time_span | formatSpan | 279 | 27.40 | lower day threshold |
 | time_elapsed | formatElapsed | 279 | 30.98 | extend minutes through one hour |
+| time_duration | formatDuration | 2,056 | 32.65 | shift second rounding boundary |

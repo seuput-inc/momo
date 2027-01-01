@@ -19,6 +19,7 @@ export async function verifyFormats(compare: Compare) {
 		const {
 			formatSpan,
 			formatElapsed,
+			formatDuration,
 			formatSpanCompact,
 			headLines,
 			basename,
@@ -61,6 +62,13 @@ export async function verifyFormats(compare: Compare) {
 		compare("compact_span", durations, formatSpanCompact);
 		compare("time_span", durations, formatSpan);
 		compare("time_elapsed", durations, formatElapsed);
+		const rounding = Array.from({ length: 590 }, (_, i) => 1050 + 100 * i).flatMap(ms => [
+			ms - 0.001,
+			ms,
+			ms + 0.001,
+		]);
+		const intervals = [...durations, ...rounding, -1.5, -0.5, 0.5, 999.5, 119499.99, 119500, Number.MAX_SAFE_INTEGER];
+		compare("time_duration", intervals, formatDuration);
 
 		compare("play_time", [...durations, 359999499, 359999500, Number.MAX_SAFE_INTEGER], formatPlayTime);
 

@@ -1,0 +1,32 @@
+namespace pilots.time_duration
+
+// In [1, 60) every binary64 second value is an integer multiple of 2^-52.
+// Round that exact value once, as toFixed(1) does even near a decimal tie.
+fn decimal(seconds: f64) -> str {
+    let scale: u64 = 4503599627370496
+    let units = (seconds * scale.to_f64()).to_u64()
+    let tenths = (units * 10 + scale / 2) / scale
+    "${tenths / 10}.${tenths % 10}"
+}
+
+pub fn duration(ms: f64) -> str {
+    if ms < 1000.0 {
+        let count = pilots.js_number.rounded(ms).to_i64()
+        return "time.millisecondsShort count=$count"
+    }
+    if ms < 60000.0 { return "time.secondsDecimalShort count=${decimal(ms / 1000.0)}" }
+    let total = (ms.floor().to_u64() + 500) / 1000
+    pilots.time_elapsed.minutes_seconds(total)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<f64, str>(duration)?
+}
+
+test "1.15 seconds sits just below the decimal tie" {
+    assert duration(1150.0) == "time.secondsDecimalShort count=1.1"
+}
+
+test "rounding carries into the next minute" {
+    assert duration(119500.0) == "time.minutesSecondsShort minutes=2 seconds=0"
+}
