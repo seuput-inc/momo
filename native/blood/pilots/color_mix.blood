@@ -1,9 +1,9 @@
 namespace pilots.color_mix
 
 @derive(std.Json)
-struct Blend { a: str, b: str, t: f64 }
+pub struct Blend { a: str, b: str, t: f64 }
 
-fn mix(input: Blend) -> pilots.color_hex.Output {
+pub fn mix(input: Blend) -> pilots.color_hex.Output {
     let .Some(a) = pilots.color_parse.parse(input.a) else { return pilots.color_hex.rejected(input.a) }
     let .Some(b) = pilots.color_parse.parse(input.b) else { return pilots.color_hex.rejected(input.b) }
     let rgb = pilots.color_parse.Rgb {

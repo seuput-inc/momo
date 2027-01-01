@@ -1,0 +1,34 @@
+namespace pilots.palette_ansi
+
+@derive(std.Json)
+pub struct Terminal { ansi: Vec<str>, ansiBright: Option<Vec<str>> = .None, text: str }
+
+pub fn blend(a: str, b: str, weight: f64) -> Option<str> {
+    pilots.color_mix.mix(pilots.color_mix.Blend { a: a.clone(), b: b.clone(), t: weight }).value
+}
+
+pub fn row(p: Terminal) -> Option<Vec<str>> {
+    let colors = p.ansi.clone()
+    if p.ansiBright is .Some(bright) {
+        for color in bright { colors.push(color.clone()) }
+    } else {
+        for color in p.ansi {
+            let .Some(tint) = blend(color, p.text, 0.22) else { return .None }
+            colors.push(move tint)
+        }
+    }
+    .Some(move colors)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Terminal, Option<Vec<str>>>(row)?
+}
+
+test "provided bright colors stay unchanged" {
+    let p = Terminal { ansi: ["#000"], ansiBright: .Some(["#ABC"]), text: "#fff" }
+    assert row(p) == .Some(["#000", "#ABC"])
+}
+test "derive missing bright colors in source order" {
+    let p = Terminal { ansi: ["#000", "#fff"], text: "#fff" }
+    assert row(p) == .Some(["#000", "#fff", "#383838", "#ffffff"])
+}

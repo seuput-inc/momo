@@ -1863,3 +1863,13 @@ One of two heavy slots was in use with 14 jobs waiting and 13 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 8,180 | 327 | 451,216 |
+
+## Milestone 67
+
+[Palette fixtures](../native/blood/palettes.ts) compare the ten bundled palettes
+and variations with the pure [theme builder](../src/renderer/lib/theme-builder.ts).
+Each one-line mutation runs in a disposable copy before the original passes.
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
+| --- | --- | ---: | ---: | --- | ---: |
+| palette_ansi | ansiRow | 2,600 | 214.11 | lower the text blend to 21% | 2,594 |
