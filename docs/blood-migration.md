@@ -2069,3 +2069,14 @@ One of two heavy slots was in use with 15 jobs waiting and 9.0 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 2,170 | 362 | 473,145 |
+
+## Milestone 74
+
+[Restart fixtures](../native/blood/restarts.ts) compare synthetic transcript
+evidence with [Momo's restart helpers](../src/shared/restart-cuts.ts). Each
+incremental check measures one disposable edit before comparing the changed
+binary and the original with TypeScript.
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
+| --- | --- | ---: | ---: | --- | ---: |
+| cut_empty | endedWithoutMessage | 2,803 | 39.06 | change the no-output placeholder | 153 |
