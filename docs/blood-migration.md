@@ -1962,3 +1962,19 @@ Each mutation changes one line in a disposable copy before the original passes.
 | pool_read | roleModels | 63 | 65.84 | read alternates from a different role | 42 |
 | pool_write | withRoleModels | 420 | 72.83 | repeat the primary in the alternate list | 350 |
 | pool_fallback | pruneAccountFromOrchestration fallback chains | 288 | 70.03 | retain only empty role chains | 288 |
+| pool_prune | pruneAccountFromOrchestration role and fallback changes | 768 | 80.72 | report only unchanged pools | 768 |
+
+The reference key also serves the missing-account path in route_role. Pool
+edits use indices into a table of synthetic references so speed, effort and
+provider fields stay attached to the original objects. Tests cover all seven
+roles, absent and null primaries, repeated models, empty and unknown chains,
+and promotion of surviving alternates. The comparison covers the role fields,
+fallback policy and ordered cleared roles. Unrelated rotation preferences and
+persistence are outside these pilots.
+
+One of two heavy slots was occupied with 12 jobs waiting and 12 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 1,899 | 347 | 464,806 |

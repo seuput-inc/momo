@@ -1,0 +1,51 @@
+namespace pilots.pool_prune
+
+@derive(std.Json)
+struct Request {
+    state: pilots.pool_read.State, fallback: pilots.pool_fallback.Fallback, filter: pilots.pool_fallback.Filter,
+}
+
+@derive(std.Json)
+struct Result {
+    state: pilots.pool_read.State, fallback: pilots.pool_fallback.Fallback, clearedRoles: Vec<str>,
+}
+
+fn clear(mut state: pilots.pool_read.State, filter: pilots.pool_fallback.Filter) -> Vec<str> {
+    let changed = Vec.new<str>()
+    for role in ["defaultCoordinator", "worker", "review", "fastHelper", "design", "image", "curator"] {
+        let models = pilots.pool_read.models(state, role)
+        let kept = pilots.pool_fallback.keep(models, filter)
+        if kept.len() != models.len() {
+            pilots.pool_write.assign(mut state, role, kept)
+            changed.push(role.clone())
+        }
+    }
+    changed
+}
+
+fn prune(q: Request) -> Result {
+    let state = q.state.clone()
+    let cleared = clear(mut state, q.filter)
+    Result {
+        state: move state, fallback: pilots.pool_fallback.prune(q.fallback, q.filter), clearedRoles: move cleared,
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Request, Result>(prune)?
+}
+
+test "promote the first survivor and report alternate-only changes in role order" {
+    let state = pilots.pool_read.State { primary: Map.new<str, Option<u64>>() }
+    pilots.pool_write.assign(mut state, "curator", [0, 1, 2])
+    pilots.pool_write.assign(mut state, "review", [1, 0])
+    let filter = pilots.pool_fallback.Filter { owners: ["a", "b", "c"], accountId: "a" }
+    assert clear(mut state, filter) == ["review", "curator"]
+    assert pilots.pool_read.models(state, "curator") == [1, 2]
+    assert pilots.pool_read.models(state, "review") == [1]
+}
+test "unaffected roles keep missing fields" {
+    let state = pilots.pool_read.State { primary: Map.new<str, Option<u64>>() }
+    let changed = clear(mut state, pilots.pool_fallback.Filter { owners: [], accountId: "none" })
+    assert changed.is_empty() && state.primary.lookup("worker") is .None
+}

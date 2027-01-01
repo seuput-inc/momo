@@ -104,4 +104,21 @@ export function verifyPools(compare: Compare) {
 				pruneAccountFromOrchestration({ fallback: pruning[i].fallback }, filter.accountId).config.fallback,
 			),
 	);
+	const snapshots = [...configs, ...single.map(row => row.config)].flatMap(config => [
+		config,
+		...policies.filter((_, i) => i % 7 === 0).map(fallback => ({ ...config, fallback })),
+	]);
+	const edits = snapshots.flatMap(config => filters.map(filter => ({ config, filter })));
+	const snapshot = (config: OrchestrationConfig) => ({
+		state: state(config),
+		fallback: fallbackState(config.fallback),
+	});
+	compare(
+		"pool_prune",
+		edits.map(({ config, filter }) => ({ ...snapshot(config), filter })),
+		({ filter }, i) => {
+			const { config, clearedRoles } = pruneAccountFromOrchestration(edits[i].config, filter.accountId);
+			return { ...snapshot(config), clearedRoles };
+		},
+	);
 }
