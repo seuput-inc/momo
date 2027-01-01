@@ -1125,3 +1125,15 @@ whitespace collapsing with one_line while keeping their own trimming rules.
 | html_escape | escapeHtml | 755 | 23.60 | change ampersand entity |
 | regex_escape | escapeRegExp | 755 | 27.96 | omit question mark |
 | short_path | shortenPath | 1,040 | 31.35 | lower truncation threshold |
+| byte_size | formatBytes | 259 | 30.12 | delay the first KB value |
+
+The path pilot compares UTF-16 units even when a cut splits a surrogate
+pair. Byte counts are nonnegative safe integers. They include exact half
+tenths and neighbors of the KB, MB and GB display thresholds.
+
+Eight heavy jobs were waiting with 14 GiB free at startup. Rust checks remain pending.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 3,519 | 192 | 157,519 |

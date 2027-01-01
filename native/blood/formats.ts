@@ -19,6 +19,7 @@ export async function verifyFormats(compare: Compare) {
 			basename,
 			dirname,
 			formatPlayTime,
+			formatBytes,
 			oneLine,
 			escapeHtml,
 			escapeRegExp,
@@ -38,6 +39,16 @@ export async function verifyFormats(compare: Compare) {
 		const escapes = literals.flatMap(c => [c, c + c, "a" + c + "🍑" + c, "<&" + c + '>"', "^" + c + "$"]);
 		compare("html_escape", escapes, escapeHtml);
 		compare("regex_escape", escapes, escapeRegExp);
+
+		const sizes = new Set([0, 1, 998, 999, 1000, 1001, Number.MAX_SAFE_INTEGER]);
+		for (const unit of [1024, 1024 ** 2, 1024 ** 3]) {
+			for (const multiplier of [1, 1.05, 1.15, 1.25, 1.75, 2, 999.9, 999.95, 1000, 1024]) {
+				const boundary = Math.floor(unit * multiplier);
+				for (let offset = -4; offset <= 4; offset++) sizes.add(boundary + offset);
+			}
+		}
+		compare("byte_size", [...sizes], formatBytes);
+
 		const durations = [-1, 0, 1, 59, 60, 61, 3599, 3600, 3660, 86399, 86400, 90000, 172800, 604800, 1209600].flatMap(
 			s => [-501, -500, -1, 0, 499.99, 500, 501, 999, 1000].map(offset => s * 1000 + offset),
 		);
@@ -86,7 +97,6 @@ export async function verifyFormats(compare: Compare) {
 			previews.push({ text: "a".repeat(19999) + tail, max: 2 });
 		compare("head_lines", previews, ({ text, max }) => {
 			const { head, omitted } = headLines(text, max);
-
 			return { head: units(head), omitted };
 		});
 

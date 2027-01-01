@@ -1,0 +1,25 @@
+namespace pilots.byte_size
+
+// Integer byte counts up to JS MAX_SAFE_INTEGER fit the scaled arithmetic.
+// 999.95 units is the first value that would round to 1000.0.
+fn scaled(bytes: u64, unit: u64, suffix: str) -> str {
+    let tenths = (bytes * 10 + unit / 2) / unit
+    "${tenths / 10}.${tenths % 10} $suffix"
+}
+
+fn display(bytes: u64) -> str {
+    if bytes * 20 >= 19999 * 1048576 { return scaled(bytes, 1073741824, "GB") }
+    if bytes * 20 >= 19999 * 1024 { return scaled(bytes, 1048576, "MB") }
+    if bytes >= 1000 { return scaled(bytes, 1024, "KB") }
+    "$bytes B"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<u64, str>(display)?
+}
+
+test "round exact half tenths upward" { assert display(1280) == "1.3 KB" }
+
+test "promote before the displayed value overflows" {
+    assert display(1023948) == "999.9 KB" && display(1023949) == "1.0 MB"
+}
