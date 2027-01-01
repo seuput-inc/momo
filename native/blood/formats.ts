@@ -20,6 +20,7 @@ export async function verifyFormats(compare: Compare) {
 			formatSpan,
 			formatElapsed,
 			formatDuration,
+			durationBetween,
 			formatSpanCompact,
 			headLines,
 			basename,
@@ -69,6 +70,11 @@ export async function verifyFormats(compare: Compare) {
 		]);
 		const intervals = [...durations, ...rounding, -1.5, -0.5, 0.5, 999.5, 119499.99, 119500, Number.MAX_SAFE_INTEGER];
 		compare("time_duration", intervals, formatDuration);
+		const timestamps = [-1000, 0, 1, 1700000000000];
+		const pairs = timestamps.flatMap(end =>
+			[null, ...durations, 1150, 119500].map(delta => ({ start: delta === null ? null : end - delta, end })),
+		);
+		compare("time_between", pairs, ({ start, end }) => durationBetween(start, end));
 
 		compare("play_time", [...durations, 359999499, 359999500, Number.MAX_SAFE_INTEGER], formatPlayTime);
 
