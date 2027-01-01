@@ -110,7 +110,7 @@ it("keeps the bot section in sync with the native sidecar fixtures", () => {
 	expect(other.startsWith(`${common}\n\nYou are the bot "Ben"`)).toBe(true);
 });
 
-it("requires durable fixes in both bot and worker instructions", async () => {
+it("requires durable fixes and one board per assignment in bot and worker instructions", async () => {
 	const prompts = [botSection({ ...cases.planned.context.bot, firstRun: false }, null)];
 	for (const fields of [{ worktree: true }, { worktree: false }, { worktree: false, bot: true }]) {
 		const worker = chat([]);
@@ -119,6 +119,8 @@ it("requires durable fixes in both bot and worker instructions", async () => {
 	}
 	for (const prompt of prompts) {
 		expect(prompt).toContain("Fix root causes to prevent recurrence. Avoid temporary workarounds.");
+		expect(prompt).toContain("only on the assigned bot's board");
+		expect(prompt).toMatch(/never mirror/i);
 	}
 });
 
