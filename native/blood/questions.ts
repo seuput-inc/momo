@@ -1,4 +1,5 @@
-import { historyAnswer, historyQuestion, splitAnswer } from "../../src/renderer/lib/question-history";
+import { questionLine } from "../../src/renderer/components/bots/items/item-model";
+import { historyAnswer, historyQuestion, readEnded, splitAnswer } from "../../src/renderer/lib/question-history";
 import type { EndedQuestion } from "../../src/shared/items-v2";
 import type { Compare } from "./verify";
 
@@ -57,4 +58,31 @@ export function verifyQuestions(compare: Compare) {
 		),
 	);
 	compare("question_title", prompts, row => historyQuestion(row, translate));
+	const outcomes: EndedQuestion["outcome"][] = ["answered", "self_decided", "expired", "withdrawn", "canceled"];
+	const detailed: EndedQuestion[] = [];
+	const decisions = ["**Q**", "다음", "Q"].map(question => ({ question, options: ["A", "A, B", "B"] }));
+	for (const outcome of outcomes)
+		for (const count of [0, 1, 2, 3])
+			for (const answer of [
+				undefined,
+				"A, B, note",
+				"Q → A\n다음 → B",
+				"intro\nQ → A\nmore\n다음 → B\nQ → A, B",
+				"다음 → B\nQ → A",
+				"Q → \nQ → B",
+			])
+				for (const answers of [undefined, [], ["B"], ["A, B, note", "B", "A"]])
+					detailed.push({
+						...sources[0],
+						outcome,
+						answer,
+						answers,
+						question: { ...base.question, decisions: decisions.slice(0, count) },
+					});
+	for (const row of sources) for (const confirmed of [true, false]) detailed.push({ ...row, confirmed });
+	compare(
+		"question_detail",
+		detailed.map(row => ({ ...row, heads: row.question.decisions?.map(d => questionLine(d.question)) ?? [] })),
+		row => readEnded(row, translate),
+	);
 }

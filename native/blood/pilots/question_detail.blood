@@ -1,0 +1,83 @@
+namespace pilots.question_detail
+
+@derive(std.Json)
+struct Decision { question: str, options: Vec<str> }
+
+@derive(std.Json)
+struct Question { options: Vec<str>, decisions: Vec<Decision> = [] }
+
+@derive(std.Json)
+struct Input {
+    source: str, confirmed: Option<bool> = .None, outcome: str,
+    question: Question, heads: Vec<str>, answer: str = "", answers: Option<Vec<str>> = .None,
+}
+
+@derive(std.Json)
+struct Choice { label: str, picked: bool }
+
+@derive(std.Json)
+struct Shown { question: str = "", options: Vec<Choice>, words: str = "" }
+
+@derive(std.Json)
+struct Result { decisions: Vec<Shown>, words: str = "" }
+
+struct Parts { each: Vec<str>, rest: str = "" }
+
+fn lines(heads: Vec<str>, answer: str) -> Parts {
+    let each = Vec.new<str>()
+    for i in 0..heads.len() { each.push("") }
+    let before = Vec.new<str>()
+    let next: u64 = 0
+    for line in answer.split("\n") {
+        let found = for i in next..heads.len() {
+            let prefix = "${heads[i]} → "
+            if line.starts_with(prefix) {
+                each[i] = line[prefix.len()..line.len()].clone()
+                next = i + 1
+                break true
+            }
+        } else { false }
+        if found { continue }
+        if next == 0 { before.push(line.clone()) }
+        else { each[next - 1].push("\n"); each[next - 1].push(line) }
+    }
+    Parts { each: move each, rest: pilots.js_text.trim(std.text.join(before, "\n")) }
+}
+
+fn detail(q: Input) -> Result {
+    if q.confirmed is .Some(yes) {
+        let options: Vec<Choice> = [
+            Choice { label: pilots.question_answer.label(q.source, true), picked: yes },
+            Choice { label: pilots.question_answer.label(q.source, false), picked: !yes },
+        ]
+        return Result { decisions: [Shown { options: move options }] }
+    }
+    let decisions = q.question.decisions.clone()
+    if decisions.is_empty() { decisions.push(Decision { question: "", options: q.question.options.clone() }) }
+    let decided = q.outcome == "answered" || q.outcome == "self_decided"
+    let answer = if decided { q.answer.clone() } else { "" }
+    let parts = if q.answers is .Some(values) { Parts { each: values.clone() } }
+        else if decisions.len() > 1 { lines(q.heads, answer) }
+        else { Parts { each: [answer.clone()] } }
+    let result = Result { decisions: [], words: if decided { parts.rest.clone() } else { q.answer.clone() } }
+    for i in 0..decisions.len() {
+        let d = decisions[i]
+        let raw = if i < parts.each.len() { parts.each[i].clone() } else { "" }
+        let parsed = pilots.question_split.split(pilots.question_split.Input { options: d.options.clone(), answer: move raw })
+        let shown = Shown { question: d.question.clone(), options: [] }
+        for option in d.options {
+            shown.options.push(Choice { label: option.clone(), picked: parsed.picks.contains(option) })
+        }
+        if decided && decisions.len() == 1 { result.words = parsed.words.clone() }
+        else { shown.words = parsed.words.clone() }
+        result.decisions.push(move shown)
+    }
+    result
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Result>(detail)?
+}
+
+test "repeated headings advance" { assert lines(["Q", "Q"], "Q → A\nQ → B").each == ["A", "B"] }
+test "leading note stays separate" { assert lines(["Q"], " note \nQ → A").rest == "note" }
