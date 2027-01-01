@@ -1673,3 +1673,13 @@ Both heavy slots were in use with 18 jobs waiting and 16 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 2,107 | 292 | 365,049 |
+
+## Milestone 60
+
+[Host fixtures](../native/blood/hostcolors.ts) compare
+[device colors](../src/renderer/lib/device-color.ts) and
+[sidebar memory](../src/renderer/lib/sidebar-memory.ts).
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| device_choice | isDeviceColorChoice | 47 | 33.21 | change opt-out spelling |
