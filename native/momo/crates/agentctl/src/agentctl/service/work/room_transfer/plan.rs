@@ -94,8 +94,20 @@ impl Plan {
         Ok(())
     }
 
+    // Keep the original journal row in the signed-off snapshot for exact parking
+    // and rollback. Project only after checking omissions against the roster.
+    pub(super) fn current(&self, room: &RoomRecord) -> RoomRecord {
+        let mut current = room.clone();
+        for id in &room.members {
+            if !self.mapping.contains_key(id) {
+                current.drop_member(id);
+            }
+        }
+        current
+    }
+
     pub fn active(&self, room: &RoomRecord) -> (RoomRecord, BTreeMap<String, String>) {
-        let mut incoming = room.clone();
+        let mut incoming = self.current(room);
         incoming.members.retain(|id| !self.roles.contains_key(id));
         // The source thread remains in the immutable snapshot and in the
         // owner's history. Never send to an unrelated same-named session.
@@ -238,15 +250,56 @@ impl AgentControl {
         Ok(momo_base::sha256_hex(json!(rows).to_string().as_bytes()))
     }
 
+    pub(super) fn check_shared_source(&self, plan: &Plan, room: &serde_json::Value) -> R<()> {
+        let members: Vec<String> = super::decode(room["members"].clone())?;
+        let Some(roster) = room["roster"].as_array() else {
+            return plan.check(&members);
+        };
+        self.check_transfer_members(plan, &members, roster)
+    }
+
+    // The owner's roster includes third computers the receiver may not know.
+    // Check exact ids on this computer and all cached hosts, even offline.
+    pub(super) fn check_transfer_members(
+        &self,
+        plan: &Plan,
+        members: &[String],
+        roster: &[serde_json::Value],
+    ) -> R<()> {
+        if members.len() <= plan.mapping.len()
+            || members.len() > crate::agentctl::journal::rooms::MEMBERS_MAX
+        {
+            return plan.check(members);
+        }
+        let mut current = members.to_vec();
+        let local = self
+            .bots()
+            .linked()
+            .ok_or_else(|| Fail::other("Cannot verify the local bot registry."))?
+            .map(|bot| bot.id.clone())
+            .collect::<BTreeSet<_>>();
+        let across = self.across();
+        current.retain(|id| {
+            // Mapped owners are verified by transfer_roster, including a sealed
+            // bot that no longer appears in the source feed during activation.
+            plan.mapping.contains_key(id)
+                || local.contains(id)
+                || roster.iter().any(|row| row["id"] == *id)
+                || across.copies.bot_rows().any(|(_, _, bot)| bot["id"] == *id)
+        });
+        plan.check(&current)
+    }
+
     pub(super) fn transfer_source(&self, plan: &Plan) -> R<RoomRecord> {
         let rooms = self.rooms();
         let room = rooms.export_room(&plan.id).map_err(Fail::other)?;
-        plan.check(&room.members)?;
         if rooms.all().iter().any(|other| {
             other.id != plan.id && plan.mapping.values().any(|id| other.members.contains(id))
         }) {
             return fail("A mapped bot belongs to another group on the source computer.");
         }
+        drop(rooms);
+        self.check_transfer_members(plan, &room.members, &[])?;
         Ok(room)
     }
 }

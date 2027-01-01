@@ -30,10 +30,18 @@ struct Snapshot {
 // Only the board and memory copies follow the handoff. Never rewrite the
 // historical identities or the membership plan with this projection.
 fn changes(plan: &Plan, room: &RoomRecord) -> R<BTreeMap<String, String>> {
+    let room = plan.current(room);
     plan.check(&room.members)?;
     let mut effective = plan.mapping.clone();
     effective.extend(plan.roles.clone());
-    moved(room, &effective).map_err(board_error)
+    moved(&room, &effective).map_err(board_error)
+}
+
+fn valid_home(row: &chats::ChatSummary) -> bool {
+    matches!(
+        (&row.home, row.home_reason),
+        (Some(_), None) | (None, Some(chats::HomeReason::NotSet))
+    )
 }
 
 fn decode_snapshot(bytes: &[u8]) -> R<Snapshot> {
@@ -48,10 +56,7 @@ fn decode_snapshot(bytes: &[u8]) -> R<Snapshot> {
                 && snapshot.history.is_none()
                 && !bundle.boards.is_null()
                 && crate::sessions::ownership::summary(&bundle.chats).is_ok_and(|map| {
-                    map.keys().eq(bundle.bots.keys())
-                        && map
-                            .values()
-                            .all(|row| row.home.is_some() && row.home_reason.is_none())
+                    map.keys().eq(bundle.bots.keys()) && map.values().all(valid_home)
                 }) => {}
         _ => return fail("Incomplete or mismatched bot ownership snapshot."),
     }
@@ -187,7 +192,7 @@ impl AgentControl {
             if !chats::summary(&chats)
                 .map_err(board_error)?
                 .values()
-                .all(|s| s.home.is_some() && s.home_reason.is_none())
+                .all(valid_home)
             {
                 return fail("Verify every moving bot's Home before continuing.");
             }
@@ -347,7 +352,7 @@ impl AgentControl {
     ) -> R<RoomTransfer> {
         let snapshot = decode_snapshot(bytes)?;
         let plan = &snapshot.plan;
-        plan.check(&snapshot.room.members)?;
+        self.check_transfer_members(plan, &snapshot.room.members, &[])?;
         if snapshot.room.id != plan.id
             || snapshot.room.open_turns(None).next().is_some()
             || self.destination(peer, plan, &snapshot.room.name)?.0 != expected

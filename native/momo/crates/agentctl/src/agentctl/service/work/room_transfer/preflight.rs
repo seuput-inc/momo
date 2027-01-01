@@ -181,8 +181,7 @@ impl AgentControl {
             .room(peer, &plan.id)
             .cloned()
             .ok_or_else(|| Fail::other("Refresh the source group."))?;
-        let members: Vec<String> = decode(room["members"].clone())?;
-        plan.check(&members)?;
+        self.check_shared_source(&plan, &room)?;
         let name = room["name"]
             .as_str()
             .filter(|_| room["name"] == payload["name"])

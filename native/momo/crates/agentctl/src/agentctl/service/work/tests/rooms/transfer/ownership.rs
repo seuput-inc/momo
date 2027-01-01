@@ -390,6 +390,26 @@ impl Move {
 }
 
 #[tokio::test]
+async fn ownership_preflight_and_activation_skip_only_a_former_member() {
+    let fixture = Move::new("").await;
+    let pair = &fixture.pair;
+    let source = &pair.win.control;
+    source.rooms().change(&pair.win.room, |room| {
+        room.members.push("former".into());
+    });
+    pair.mac.follows("to", "from", &pair.win).await;
+    let preview = source.room_transfer(fixture.request.clone()).await.unwrap();
+    let preview = &preview["roomTransfer"];
+    assert_eq!(preview["blockers"], json!([]), "{preview}");
+    let mut commit = fixture.request.clone();
+    commit["step"] = json!("commit");
+    commit["token"] = preview["token"].clone();
+    let moved = source.room_transfer(commit).await.unwrap();
+    assert_eq!(moved["roomTransfer"]["phase"], "moved", "{moved}");
+    fixture.assert_owner(true);
+}
+
+#[tokio::test]
 async fn same_ids_continue_after_restart_with_the_source_offline() {
     let mut fixture = Move::new("").await;
     let commit = fixture.confirm().await;
@@ -1130,4 +1150,92 @@ async fn conflicting_restore_same_name_then_partial_removal() {
 #[tokio::test]
 async fn conflicting_restore_new_membership_then_full_removal() {
     conflicting_restore(MOVING.len()).await;
+}
+
+#[tokio::test]
+async fn transfer_1415_preserves_monthly_journal() {
+    let fixture = Move::new("").await;
+    let pair = &fixture.pair;
+    let bot = &fixture.bots[0];
+    let rel = "memory/journal/2026-12.md";
+    let path = Path::new(&bot.folder).join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let bytes = "작업 완료\r\n".as_bytes();
+    fs::write(path, bytes).unwrap();
+    let moved = pair
+        .win
+        .control
+        .room_transfer(fixture.confirm().await)
+        .await
+        .unwrap();
+    assert_eq!(moved["roomTransfer"]["phase"], "moved", "{moved}");
+    let target = pair.mac.control.bot_by_id(&bot.id).unwrap();
+    assert_eq!(
+        fs::read(Path::new(&target.folder).join(rel)).unwrap(),
+        bytes
+    );
+}
+
+#[tokio::test]
+async fn transfer_1415_moves_group_chat_without_home() {
+    let fixture = Move::new("").await;
+    let pair = &fixture.pair;
+    let source = &pair.win.control;
+    let id = &pair.win.ids["Alpha"];
+    source
+        .bots()
+        .change(id, |bot| {
+            bot.home = None;
+            bot.home_handle = None;
+        })
+        .unwrap();
+    let preview = source.room_transfer(fixture.request.clone()).await.unwrap();
+    let preview = &preview["roomTransfer"];
+    assert_eq!(preview["blockers"], json!([]), "{preview}");
+    let row = preview["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["bot"] == *id)
+        .unwrap();
+    assert_eq!(row["homeReason"], "notSet");
+    let mut commit = fixture.request.clone();
+    commit["step"] = json!("commit");
+    commit["token"] = preview["token"].clone();
+    let moved = source.room_transfer(commit).await.unwrap();
+    assert_eq!(moved["roomTransfer"]["phase"], "moved", "{moved}");
+    let target = pair.mac.control.bot_by_id(id).unwrap();
+    assert!(target.home.is_none() && target.home_handle.is_none());
+    assert_eq!(target.room_chats.len(), 1);
+    assert_eq!(target.sessions.len(), 2);
+}
+
+#[tokio::test]
+async fn transfer_1415_blocks_missing_or_corrupt_recorded_home() {
+    let fixture = Move::new("").await;
+    let pair = &fixture.pair;
+    let journal = fixture.bots[0]
+        .home_handle
+        .as_ref()
+        .unwrap()
+        .journal_id()
+        .unwrap();
+    let path = JournalStore::new(pair.roots[0].0.join("agent-journals"))
+        .path_for(&journal)
+        .unwrap();
+    fs::remove_file(&path).unwrap();
+    for corrupt in [false, true] {
+        if corrupt {
+            fs::write(&path, b"broken\n").unwrap();
+        }
+        let answer = pair
+            .win
+            .control
+            .room_transfer(fixture.request.clone())
+            .await
+            .unwrap();
+        let preview = &answer["roomTransfer"];
+        assert!(!preview["blockers"].as_array().unwrap().is_empty());
+        assert!(preview["token"].as_str().unwrap_or_default().is_empty());
+    }
 }

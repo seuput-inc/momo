@@ -289,6 +289,40 @@ async function approve() {
 	await checked(2, true);
 	await click("Move group");
 }
+it("omits a deleted id only when the local group roster no longer lists it", async () => {
+	const roster = bots.filter(bot => room.members.includes(bot.id));
+	const legacy = { ...room, members: ["gone", ...room.members], roster };
+	useBotsStore.setState({ state: { ...state, rooms: [legacy, other] } });
+	await start();
+	expect(get("[data-match=gone]")).toBeNull();
+	expect(button("Preview move")?.hasAttribute("disabled")).toBe(false);
+	command.mockResolvedValueOnce(reply("preview"));
+	await click("Preview move");
+	expect(command.mock.calls[1][0]).toEqual({ action: "roomTransfer", step: "preview", ...expected });
+	const away = { id: "gone", name: "Courier", device: "away" };
+	await act(async () =>
+		useBotsStore.setState({ state: { ...state, rooms: [{ ...legacy, roster: [...roster, away] }, other] } }),
+	);
+	expect(get("[data-match=gone]")?.hasAttribute("disabled")).toBe(true);
+	expect(button("Preview move")?.hasAttribute("disabled")).toBe(true);
+	expect(button("Move group")).toBeUndefined();
+});
+
+it("keeps a cached offline member in the plan and requires the host to return", async () => {
+	const away = bot("b", "Forest", "away");
+	const remote = { device: "away", name: "Laptop", online: false, bots: [away], items: [] };
+	const cached = {
+		...state,
+		bots: bots.map(b => (b.id === away.id ? away : b)),
+		remote: [...state.remote, remote],
+	};
+	useBotsStore.setState({ state: cached });
+	await start();
+	expect(button("Preview move")?.hasAttribute("disabled")).toBe(true);
+	expect(get("[data-match=b]")).toBeTruthy();
+	expect(command).toHaveBeenCalledOnce();
+});
+
 it("commits just the exact preview once and keeps the result when the source disappears", async () => {
 	await start();
 	command.mockResolvedValueOnce(reply("preview"));
@@ -728,7 +762,7 @@ it("previews same-ID ownership and shows separate Home, group and inaccessible c
 	expect(document.body.textContent).toContain("Home · Antigravity");
 	expect(document.body.textContent).toContain("Group · Claude Code");
 	expect(document.body.textContent).toContain("Open · Unable to verify");
-	expect(document.body.textContent).toContain("Select a Home conversation");
+	expect(document.body.textContent).toContain("Unable to verify the Home conversation.");
 	expect(button("Move group")).toBeUndefined();
 });
 
@@ -796,7 +830,7 @@ it("localizes each board blocker on the open preview without changing names, lim
 	expect(get("input[type=checkbox]")).toBeNull();
 });
 
-it("shows every blocked file and distinguishes unverified Home from a missing selection", async () => {
+it("shows every blocked file and distinguishes unverified Home from a Home that was never created", async () => {
 	await start();
 	await change("[data-match=a]", "move");
 	await change("[data-match=c]", "move");
@@ -814,7 +848,7 @@ it("shows every blocked file and distinguishes unverified Home from a missing se
 	await click("Preview move");
 	for (const line of blockers) expect(document.body.textContent).toContain(line);
 	expect(document.body.textContent).toContain("Unable to verify the Home conversation.");
-	expect(document.body.textContent).toContain("Select a Home conversation");
+	expect(document.body.textContent).toContain("No Home conversation yet");
 	expect(button("Move group")).toBeUndefined();
 });
 
@@ -837,3 +871,42 @@ it("recognizes a sealed paused member only on a verified same-ID move", async ()
 	expect(button("Resume move")?.hasAttribute("disabled")).toBe(false);
 	expect(command).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+	{ homeReason: "notSet", recorded: false },
+	{ homeReason: "notSet", recorded: true },
+	{ homeReason: "unverified", recorded: true },
+	{ homeReason: undefined, recorded: false },
+])(
+	"checks Home status $homeReason when recorded=$recorded and no Home chat was returned",
+	async ({ homeReason, recorded }) => {
+		if (recorded) {
+			useBotsStore.setState({
+				state: { ...state, bots: bots.map(b => (b.id === "a" ? { ...b, home: "existing" } : b)) },
+			});
+		}
+		await start();
+		await change("[data-match=a]", "move");
+		await change("[data-match=c]", "move");
+		await change("[data-transfer-leader]", "a");
+		command.mockResolvedValueOnce({
+			roomTransfer: {
+				...reply("preview", "fresh").roomTransfer,
+				conversations: [
+					{ bot: "a", name: "River", chats: [], homeReason },
+					{ bot: "c", name: "Cloud", chats: [], homeReason: "notSet" },
+				],
+			},
+		});
+		await click("Preview move");
+		if (recorded || homeReason !== "notSet") {
+			expect(button("Move group")).toBeUndefined();
+			return;
+		}
+		expect(document.body.textContent).toContain("No Home conversation yet");
+		await checked(0, true);
+		command.mockResolvedValueOnce(reply("moved", "fresh"));
+		await click("Move group");
+		expect(command.mock.calls.at(-1)?.[0]).toMatchObject({ step: "commit", token: "fresh" });
+	},
+);

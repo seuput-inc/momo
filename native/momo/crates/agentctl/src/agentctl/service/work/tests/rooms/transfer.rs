@@ -81,6 +81,55 @@ impl Drop for Pair {
 }
 
 #[tokio::test]
+async fn transfer_skips_a_deleted_member_but_never_a_cached_offline_member() {
+    let pair = Pair::new().await;
+    let (_, file) = add_attachment(&pair).await;
+    let ctl = &pair.win.control;
+    ctl.rooms().change(&pair.win.room, |room| {
+        room.members.push("former".into());
+        room.reply_mode = "bot:former".into();
+        room.threads.insert("former".into(), "/old/chat".into());
+        room.post(RoomMessage {
+            id: "old".into(),
+            author: "former".into(),
+            text: "historical post".into(),
+            ..Default::default()
+        });
+    });
+    pair.mac.follows("to", "from", &pair.win).await;
+    let original = pair.win.record();
+    let request = pair.confirm().await;
+    assert_eq!(pair.win.record(), original);
+
+    let root = Scratch::new();
+    let away = computer(&root, &pair.link, "away", &["Sol"]).await;
+    let sol = &away.ids["Sol"];
+    pair.win.hears("away", &away, true);
+    pair.win.goes_offline("away");
+    ctl.rooms()
+        .change(&pair.win.room, |room| room.members.push(sol.clone()));
+    assert!(ctl.room_transfer(request).await.is_err());
+    let blocked = ctl.room_transfer(pair.request()).await.unwrap();
+    assert_eq!(blocked["roomTransfer"]["token"], "");
+    assert!(pair.win.record().members.contains(sol));
+    ctl.rooms()
+        .change(&pair.win.room, |room| room.drop_member(sol));
+
+    let moved = ctl.room_transfer(pair.confirm().await).await.unwrap();
+    assert_eq!(moved["roomTransfer"]["phase"], "moved", "{moved}");
+    let rooms = pair.mac.control.rooms();
+    let received = rooms.find(&pair.win.room).unwrap();
+    assert_eq!(received.members.len(), 3);
+    assert!(!received.threads.contains_key("former"));
+    assert_eq!(received.messages.last().unwrap().author, "former");
+    assert_eq!(received.messages.last().unwrap().text, "historical post");
+    assert_eq!(
+        std::fs::read(file.at(&rooms.files().unwrap()).unwrap()).unwrap(),
+        b"attachment"
+    );
+}
+
+#[tokio::test]
 async fn transfer_requires_explicit_pause_information_even_when_everyone_is_active() {
     let pair = Pair::new().await;
     let ctl = &pair.win.control;
@@ -694,7 +743,12 @@ async fn recovery_restores_swept_attachments_but_keeps_new_local_memory() {
     use std::fs;
     let mut pair = Pair::new().await;
     pair.reopen_source("request").await;
-    let (room, file) = add_attachment(&pair).await;
+    let (_, file) = add_attachment(&pair).await;
+    pair.win.control.rooms().change(&pair.win.room, |room| {
+        room.members.push("former".into());
+    });
+    pair.mac.follows("to", "from", &pair.win).await;
+    let room = pair.win.record();
     let path = file.at(&pair.win.control.rooms().files().unwrap()).unwrap();
     let memory = std::path::PathBuf::from(pair.win.control.bot_named("Ada").unwrap().folder)
         .join("MEMORY.md");
@@ -1667,6 +1721,9 @@ async fn seven_member_preview_lists_every_bad_file_before_contacting_the_receive
         std::fs::write(dir.join("SKILL.md"), "valid").unwrap();
         std::fs::write(dir.join("extra.txt"), "hidden fixture body").unwrap();
         std::fs::write(dir.join("more.txt"), "hidden fixture body").unwrap();
+        let journal = std::path::Path::new(&bot.folder).join("memory/journal");
+        std::fs::create_dir_all(&journal).unwrap();
+        std::fs::write(journal.join("extra.json"), "hidden fixture body").unwrap();
     }
     let before = pair.win.record();
     pair.link.lock().unwrap().clear();
@@ -1678,13 +1735,24 @@ async fn seven_member_preview_lists_every_bad_file_before_contacting_the_receive
     assert_eq!(
         issues
             .iter()
-            .filter(|s| s.as_str().unwrap().contains("Home conversation"))
+            .filter(|s| s.as_str().unwrap().contains("Unsupported memory file"))
             .count(),
         5
     );
     assert_eq!(preview["conversations"].as_array().unwrap().len(), 5);
+    assert!(
+        preview["conversations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["homeReason"] == "notSet")
+    );
     for name in &names[..5] {
-        for path in ["skills/sample/extra.txt", "skills/sample/more.txt"] {
+        for path in [
+            "skills/sample/extra.txt",
+            "skills/sample/more.txt",
+            "memory/journal/extra.json",
+        ] {
             assert!(
                 issues
                     .iter()
@@ -1802,7 +1870,7 @@ async fn seven_member_preview_separates_home_room_and_unverified_open_chats() {
         );
     }
     assert!(
-        preview["blockers"]
+        !preview["blockers"]
             .to_string()
             .contains("Gamma · Select and verify")
     );

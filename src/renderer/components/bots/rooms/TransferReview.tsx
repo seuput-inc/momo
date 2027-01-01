@@ -115,11 +115,11 @@ export function TransferReview({
 								<p className="font-medium">
 									{name} · {bot}
 								</p>
-								{homeReason === "unverified" ? (
-									<p>{t("bots.move.unverifiedHome")}</p>
+								{homeReason === "notSet" ? (
+									<p>{t("bots.move.missingHome")}</p>
 								) : (
-									(homeReason === "notSet" || !chats.some(chat => chat.kind === "home")) && (
-										<p>{t("bots.move.missingHome")}</p>
+									(homeReason === "unverified" || !chats.some(chat => chat.kind === "home")) && (
+										<p>{t("bots.move.unverifiedHome")}</p>
 									)
 								)}
 								<ul>

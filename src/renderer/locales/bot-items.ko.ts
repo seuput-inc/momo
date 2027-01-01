@@ -258,7 +258,7 @@ export const botItemsKo: Record<string, string> = {
 	"bots.move.project": "{path}에 대응하는 대상 기기의 등록 폴더",
 	"bots.move.disconnected": "중지 중에는 연결 안 됨",
 	"bots.move.unverifiedHome": "홈 대화를 확인할 수 없어요.",
-	"bots.move.missingHome": "이전하기 전에 홈 대화를 지정해 주세요.",
+	"bots.move.missingHome": "홈 대화 없음",
 	"bots.move.openChat": "열려 있음",
 	"bots.move.noAccess": "확인할 수 없음",
 	"bots.move.scheduleNotice": "원본 예약은 중지돼요. 이전 후 다시 등록해 주세요.",
