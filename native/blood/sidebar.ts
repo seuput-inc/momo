@@ -1,3 +1,4 @@
+import { deviceGroupKey } from "../../src/renderer/lib/sidebar-memory";
 import { RAIL_PINS, readSidebarPrefs, sidebarPatch } from "../../src/shared/sidebar-prefs";
 import type { Compare } from "./verify";
 
@@ -68,4 +69,11 @@ export function verifySidebar(compare: Compare) {
 		const next = sidebarPatch(state, { op: "set-session-order", list: q.list, order: q.order }).sessionOrder;
 		return Object.entries(next ?? {}).map(([list, order]) => ({ list, order }));
 	});
+	const devices = ["", "local", "host:1", "기기", "🚀", "a\nb", "a\r", "01", "__proto__"];
+	const folders = [...devices, "/", "/a", "/a/", "C:\\work", "//share", "한글", " x "];
+	compare(
+		"fold_group",
+		devices.flatMap(device => folders.map(cwd => ({ device, cwd }))),
+		({ device, cwd }) => deviceGroupKey(device, cwd),
+	);
 }

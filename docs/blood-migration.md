@@ -1647,3 +1647,12 @@ Both heavy slots were in use with 18 jobs waiting and 16 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 63,915 | 287 | 362,942 |
+
+## Milestone 59
+
+[Sidebar fixtures](../native/blood/sidebar.ts) exercise the pure helpers in
+[sidebar-memory.ts](../src/renderer/lib/sidebar-memory.ts).
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| fold_group | deviceGroupKey | 144 | 29.06 | replace LF with CR |
