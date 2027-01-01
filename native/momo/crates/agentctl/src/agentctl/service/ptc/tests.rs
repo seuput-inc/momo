@@ -23,6 +23,25 @@ fn parent(id: &str) -> CallId {
 }
 
 #[test]
+fn group_board_paths_follow_the_read_only_projection() {
+    for args in [
+        json!({"action":"list","scope":"group"}),
+        json!({"action":"show","room":"Launch","item":"item-a"}),
+    ] {
+        let check = |field: &str| {
+            desktop::args::parse(&json!({"tool":"momo_ptc","args":{
+                "steps":[{"id":"a","tool":"momo_item","args":args}],"select":[format!("a/{field}")]
+            }}))["ok"]
+                == true
+        };
+        assert!(check("members/0/availability"));
+        assert!(check("items/0/done_means"));
+        assert!(!check("items/0/worker"));
+        assert!(!check("items/0/session"));
+    }
+}
+
+#[test]
 fn strict_preflight_rejects_forged_authority_unknown_fields_and_cycles() {
     let parse =
         |args: Value| desktop::args::parse(&json!({"tool":"momo_ptc","args":args,"loose":true}));

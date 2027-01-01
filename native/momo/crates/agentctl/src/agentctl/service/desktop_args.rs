@@ -544,6 +544,26 @@ fn desktop_plan_open_stays_invalid_and_explains_both_supported_modes() {
 }
 
 #[test]
+fn group_board_selectors_are_the_same_in_strict_and_loose_calls() {
+    for loose in [true, false] {
+        let run = |args: Value| parse(&json!({"tool":"momo_item","args":args,"loose":loose}));
+        assert_eq!(run(json!({"action":"list","scope":"group"}))["ok"], true);
+        assert_eq!(
+            run(json!({"action":"show","room":" Team ","item":"3"}))["args"]["room"],
+            "Team"
+        );
+        for args in [
+            json!({"action":"list","scope":"all"}),
+            json!({"action":"list","room":" "}),
+            json!({"action":"list","scope":"group","bot":"other"}),
+            json!({"action":"list","scope":"group","device":"Desk"}),
+        ] {
+            assert_eq!(run(args)["ok"], false);
+        }
+    }
+}
+
+#[test]
 fn desktop_item_add_preserves_done_means_and_every_published_status() {
     use crate::agentctl::service::types::ItemArgs;
     let run = |args: Value| parse(&json!({"tool":"momo_item", "args":args, "loose":true}));

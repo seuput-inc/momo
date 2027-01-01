@@ -61,6 +61,8 @@ describe("a bot chat's Momo tool commands", () => {
 	it("accepts paired bot lists with the same device option as project lists", async () => {
 		for (const prefix of POLICY.cliPrefixes) {
 			for (const command of [
+				"bot item list --scope group --status waiting",
+				'bot item show item-1 --room "Ops team"',
 				"bot list --on 맥북",
 				"bot list --on Mini && ls /tmp",
 				'bot list --on "Mac Book" | head -40',
@@ -94,6 +96,8 @@ describe("a bot chat's Momo tool commands", () => {
 			`${bots} Mini > file`,
 			`${bots} Mini | head -40 >> file`,
 			"momo bot item list --on Mini",
+			"momo bot item show 1 --on Mini",
+			"momo bot item done 1 --room Team",
 			"momo bot work list --on Mini",
 			"momo bot pause Ada --on Mini",
 		])
