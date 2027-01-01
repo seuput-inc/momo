@@ -1,0 +1,37 @@
+namespace pilots.family_chip
+
+@derive(std.Json)
+struct Child { status: Option<str> = .None, state: Option<str> = .None, held: bool = false }
+
+@derive(std.Json)
+struct Input { items: Vec<Child>, roster: Vec<str>, hidden: bool }
+
+@derive(Copy, std.Json)
+struct Chip { counts: pilots.family_counts.Counts, shown: bool }
+
+fn chip(q: Input) -> Chip {
+    let children = Vec.new<str>()
+    for item in q.items {
+        if pilots.family_shown.visible(item.status, item.held) {
+            children.push(item.state.clone() ?? "idle")
+        }
+    }
+    let counts = pilots.family_counts.count(pilots.family_counts.Input {
+        roster: q.roster.clone(), children: move children, include: !q.hidden,
+    })
+    Chip { counts: counts, shown: counts.agents + counts.sessions > 0 }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Chip>(chip)?
+}
+
+test "hidden agents and closed work leave no chip" {
+    let done = Child { status: .Some("done") }
+    assert !chip(Input { items: [done], roster: ["running"], hidden: true }).shown
+}
+test "held session without a state still counts" {
+    let held = Child { status: .Some("done"), held: true }
+    let result = chip(Input { items: [held], roster: [], hidden: false })
+    assert result.shown && result.counts.sessions == 1 && result.counts.running == 0
+}

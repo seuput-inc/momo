@@ -1554,3 +1554,17 @@ counts with [sidebar-family.ts](../src/renderer/components/layout/sidebar/sideba
 | family_agent | subagentFamilyState and isFoldedSubagent | 54 | 51.34 | change stale casing |
 | family_shown | isShownOpened after openedChildStatus | 96 | 109.32 | require both conditions |
 | family_counts | familyCounts | 3,816 | 51.52 | count folded instead of visible agents |
+| family_chip | familyChipCounts and hasFamilyChip | 1,300 | 32.95 | invert hidden preference |
+
+Cases cover all 32 combinations of child facts, held and unheld tabs,
+folded agents, unknown statuses, repeated states and hidden rosters.
+Chip cases vary child status separately from display state and check both
+counts and visibility. These are synthetic records without live sessions
+or rendering.
+
+One of two heavy slots was in use with five jobs waiting and 7.5 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 5,298 | 272 | 285,591 |

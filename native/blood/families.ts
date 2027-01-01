@@ -1,6 +1,9 @@
 import {
+	type ChildStatus,
 	type FamilyState,
+	familyChipCounts,
 	familyCounts,
+	hasFamilyChip,
 	isFoldedSubagent,
 	isShownOpened,
 	openedChildStatus,
@@ -54,5 +57,19 @@ export function verifyFamilies(compare: Compare) {
 				children.map(state => ({ state })),
 				include,
 			),
+	);
+	const childStatuses: (ChildStatus | null)[] = [null, "done", "failed", "unmerged", "waiting", "running"];
+	const children = childStatuses.flatMap(status =>
+		[true, false, undefined].flatMap(held => [null, ...states].map(state => ({ status, state, held }))),
+	);
+	const samples = [[], ...children.map(c => [c]), children.slice(0, 5), children.slice(21, 42), children.slice(-4)];
+	const chipRosters = [[], ["completed", "restart-cut"], ["failed"], ["pending", "stale"], statuses];
+	compare(
+		"family_chip",
+		samples.flatMap(items => chipRosters.flatMap(roster => [false, true].map(hidden => ({ items, roster, hidden })))),
+		({ items, roster, hidden }) => ({
+			counts: familyChipCounts(agents(roster), items, hidden),
+			shown: hasFamilyChip(agents(roster), items, hidden),
+		}),
 	);
 }
