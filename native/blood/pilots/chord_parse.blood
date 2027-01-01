@@ -3,7 +3,7 @@ namespace pilots.chord_parse
 @derive(std.Json)
 pub struct Chord { ctrl: bool = false, alt: bool = false, shift: bool = false, meta: bool = false, key: str = "" }
 
-fn base(raw: str) -> str {
+pub fn base(raw: str) -> str {
     if std.utf16.utf8_to_utf16(raw).len() == 1 {
         let code = std.text.decode_char(raw, 0).c
         if code < 97 || code > 122 { return raw.clone() }

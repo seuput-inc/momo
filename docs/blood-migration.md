@@ -1287,3 +1287,19 @@ Seven heavy jobs were waiting at startup with about 13 GiB free.
 | key_newline | noteHardwareKey and composerEnterNewline | 772 | 29.94 | invert touch send preference |
 | key_ime | isImeKeyEvent | 2,808 | 27.32 | include the 40 ms boundary |
 | key_escape | onEscape | 2,808 | 30.39 | reverse IME ownership |
+| key_chord | eventToChord and chordFromEvent | 5,487 | 42.72 | exclude physical KeyZ |
+
+All 16 modifier masks are covered. Hardware detection accepts one or two
+function-key digits, while chord conversion recognizes only F1 through F12.
+The IME fixtures check native event precedence, legacy code 229 and the
+40 ms Enter cutoff. Escape comparisons include callback order. Fixtures
+reset the reference clock and keyboard state in the verifier process.
+They exclude live OS events, actual IME candidate windows, malformed UTF-16
+and inherited object property names.
+
+Five heavy jobs were waiting at startup with about 13 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 14,083 | 222 | 231,605 |

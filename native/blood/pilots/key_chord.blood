@@ -1,0 +1,60 @@
+namespace pilots.key_chord
+
+@derive(std.Json)
+struct Result { chord: Option<pilots.chord_parse.Chord>, lookup: Option<str> }
+
+fn physical(code: str) -> str {
+    if code.len() == 4 && code.starts_with("Key") && code.byte(3) >= 65 && code.byte(3) <= 90 {
+        return code[3..4].clone()
+    }
+    if code.len() == 6 && code.starts_with("Digit") && code.byte(5) >= 48 && code.byte(5) <= 57 {
+        return code[5..6].clone()
+    }
+    match code {
+        "Minus" => "-", "Equal" => "=", "BracketLeft" => "[", "BracketRight" => "]",
+        "Backslash" => "\\", "Semicolon" => ";", "Quote" => "'", "Backquote" => "`",
+        "Comma" => ",", "Period" => ".", "Slash" => "/", _ => "",
+    }
+}
+
+fn key(e: pilots.key_hardware.Event) -> str {
+    match e.key {
+        "Control" | "Shift" | "Alt" | "Meta" | "CapsLock" | "Fn" |
+        "NumLock" | "ScrollLock" | "Dead" => { return "" },
+        "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" | "Enter" | "Tab" |
+        "Escape" | "Backspace" | "Delete" | "PageUp" | "PageDown" => { return pilots.chord_parse.base(e.key) },
+        " " => { return "␣" },
+        _ => {},
+    }
+    if pilots.key_hardware.function_key(e.key) && pilots.chord_parse.base(e.key) == e.key {
+        return e.key.clone()
+    }
+    let mapped = physical(e.code)
+    if !mapped.is_empty() { return mapped }
+    if std.utf16.utf8_to_utf16(e.key).len() == 1 { return pilots.chord_parse.base(e.key) }
+    ""
+}
+
+fn convert(e: pilots.key_hardware.Event) -> Result {
+    let name = key(e)
+    if name.is_empty() || (!e.ctrlKey && !e.altKey && !e.metaKey) {
+        return Result { chord: .None, lookup: .None }
+    }
+    let c = pilots.chord_parse.Chord {
+        key: move name, ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey, shift: e.shiftKey,
+    }
+    let lookup = pilots.chord_serialize.serialize(c)
+    Result { chord: .Some(move c), lookup: .Some(move lookup) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.key_hardware.Event, Result>(convert)?
+}
+
+test "physical code wins over composed letter" {
+    assert convert(pilots.key_hardware.Event { key: "®", code: "KeyR", altKey: true }).lookup == .Some("⌥R")
+}
+test "special keys win over physical code" {
+    assert key(pilots.key_hardware.Event { key: "Enter", code: "KeyR" }) == "↵"
+    assert key(pilots.key_hardware.Event { key: "Dead", code: "KeyR" }) == ""
+}

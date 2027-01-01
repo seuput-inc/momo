@@ -6,7 +6,7 @@ import {
 	resetHardwareKeyboardForTests,
 } from "../../src/renderer/lib/hardware-keyboard";
 import { isImeKeyEvent, noteCompositionEnd } from "../../src/renderer/lib/ime";
-import { onEscape } from "../../src/renderer/lib/keymap";
+import { chordFromEvent, eventToChord, onEscape } from "../../src/renderer/lib/keymap";
 import type { Compare } from "./verify";
 
 export function verifyKeystrokes(compare: Compare) {
@@ -116,4 +116,28 @@ export function verifyKeystrokes(compare: Compare) {
 	} finally {
 		noteCompositionEnd({ timeStamp: Number.NEGATIVE_INFINITY });
 	}
+	const codes = [
+		"Keya",
+		"KeyAB",
+		"Digit",
+		"Digit10",
+		"Minus",
+		"Equal",
+		"BracketLeft",
+		"BracketRight",
+		"Backslash",
+		"Semicolon",
+		"Quote",
+		"Backquote",
+		"Comma",
+		"Period",
+		"Slash",
+		..."ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map(c => "Key" + c),
+		...Array.from({ length: 10 }, (_, i) => "Digit" + i),
+	];
+	const coded = events.flatMap(event => ["", "KeyR"].map(code => ({ ...event, code })));
+	for (const code of codes)
+		for (const key of ["®", "Dead", "Enter", "F12", "F13", "한", "🎵"])
+			for (const mods of [flags[2], flags[9], flags[15]]) coded.push({ ...mods, key, code });
+	compare("key_chord", coded, event => ({ chord: eventToChord(event), lookup: chordFromEvent(event) }));
 }
