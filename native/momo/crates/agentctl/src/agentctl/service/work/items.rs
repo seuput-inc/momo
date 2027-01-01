@@ -2354,8 +2354,11 @@ impl AgentControl {
                 {
                     return None;
                 }
-                let ended = matches!(item.status.as_str(), "done" | "waiting" | "canceled");
-                let idle_ok = ended && closing.is_none();
+                // A paused worker can resume with its assignment. Only a move
+                // may retire it while the host still lists an idle session.
+                let ended = matches!(item.status.as_str(), "done" | "canceled");
+                let idle_ok =
+                    closing.is_none() && (ended || (moving.is_some() && item.status == "waiting"));
                 if state.tabs.iter().any(|tab| {
                     matches_work(tab, work)
                         && closing.is_none_or(|(id, _)| tab.tab_id != id)

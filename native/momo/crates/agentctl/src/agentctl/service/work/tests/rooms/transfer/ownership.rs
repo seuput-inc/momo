@@ -8,7 +8,7 @@ use crate::agent::{
 };
 use crate::agentctl::journal::{
     bots::BotRecord,
-    items::{ItemQuestion, ItemRecord},
+    items::{ItemQuestion, ItemRecord, ItemWait},
     rooms::RoomFile,
 };
 use std::{fs, path::Path};
@@ -1454,10 +1454,58 @@ async fn transfer_1430_names_unreadable_home_without_disclosing_its_body_or_hand
 }
 
 #[tokio::test]
+async fn transfer_1430_sweep_preserves_paused_remote_assignment() {
+    let fixture = Move::new("").await;
+    let source = &fixture.pair.win.control;
+    let id = held_worker(&fixture, "waiting");
+    source
+        .items()
+        .change(&id, |row| {
+            row.wait = Some(ItemWait {
+                text: "일시정지".into(),
+                ..Default::default()
+            });
+        })
+        .unwrap()
+        .unwrap();
+    let paused = source.items().committed_get(&id).unwrap();
+    let idle = json!([{"tabId":"worker-tab","sessionPath":"private-session","status":"ready"}]);
+    for summaries in [idle.clone(), json!([])] {
+        paired_state(&fixture, summaries);
+        source.recover_released_workers().unwrap();
+        let after = source.items().committed_get(&id).unwrap();
+        assert_eq!(after.work, paused.work);
+        assert_eq!(after.wait, paused.wait);
+    }
+
+    // A close observed before the host drops the session needs both signals.
+    paired_state(&fixture, idle);
+    let session =
+        serde_json::from_value(json!({"device":"mini","path":"private-session"})).unwrap();
+    if let Some(job) = source.released("worker-tab", Some(&session)) {
+        job.await.unwrap();
+    }
+    source.recover_released_workers().unwrap();
+    assert_eq!(source.items().committed_get(&id).unwrap().work, paused.work);
+    paired_state(&fixture, json!([]));
+    source.recover_released_workers().unwrap();
+    assert!(
+        source
+            .items()
+            .committed_get(&id)
+            .unwrap()
+            .work
+            .unwrap()
+            .released
+    );
+}
+
+#[tokio::test]
 async fn transfer_1430_sweep_waits_for_idle_and_keeps_reservations() {
     let fixture = Move::new("").await;
     let source = &fixture.pair.win.control;
     let id = held_worker(&fixture, "waiting");
+    let moving = [fixture.bots[0].id.clone()].into();
     let released = || {
         source
             .items()
@@ -1476,6 +1524,7 @@ async fn transfer_1430_sweep_waits_for_idle_and_keeps_reservations() {
     ] {
         paired_state(&fixture, host);
         source.recover_released_workers().unwrap();
+        source.reconcile_remote_workers(None, Some(&moving));
         assert!(!released());
     }
     paired_state(
@@ -1483,6 +1532,8 @@ async fn transfer_1430_sweep_waits_for_idle_and_keeps_reservations() {
         json!([{"sessionPath":"private-session","status":"ready"}]),
     );
     source.recover_released_workers().unwrap();
+    assert!(!released());
+    source.reconcile_remote_workers(None, Some(&moving));
     assert!(released());
     source
         .items()
@@ -1496,5 +1547,6 @@ async fn transfer_1430_sweep_waits_for_idle_and_keeps_reservations() {
         .unwrap();
     paired_state(&fixture, json!([]));
     source.recover_released_workers().unwrap();
+    source.reconcile_remote_workers(None, Some(&moving));
     assert!(!released());
 }
