@@ -1340,3 +1340,4 @@ decisions with [usage-overview.ts](../src/shared/usage-overview.ts).
 | usage_sort | isUsageSort and nextUsageSort | 100 | 28.04 | change name branch to usage |
 | usage_failure | refreshFailureCode | 304 | 30.36 | retain separator in detail |
 | usage_permanent | isPermanentRefreshFailure | 304 | 22.47 | change case of no_quota |
+| usage_suppress | isSuppressedTransientFailure | 2,156 | 50.16 | invert permanent failure test |

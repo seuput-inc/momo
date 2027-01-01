@@ -1,10 +1,34 @@
 import {
 	isPermanentRefreshFailure,
+	isSuppressedTransientFailure,
 	isUsageSort,
 	nextUsageSort,
 	refreshFailureCode,
+	type UsageEntry,
+	type UsageEntryState,
 } from "../../src/shared/usage-overview";
 import type { Compare } from "./verify";
+
+export function usageEntry({
+	state,
+	windows,
+	primary,
+}: {
+	state: UsageEntryState;
+	windows: { id: string; used?: number }[];
+	primary?: string;
+}): UsageEntry {
+	return {
+		key: "demo",
+		accountId: "demo",
+		accountLabel: "",
+		backend: { kind: "omp" },
+		provider: "demo",
+		primary,
+		state,
+		windows: windows.map(w => ({ ...w, label: "", status: "ok", kind: "other" })),
+	};
+}
 
 export function verifyUsage(compare: Compare) {
 	const fields = [undefined, "", "usage", "name", "asc", "desc", "Usage", "ASC", " desc", "기타"];
@@ -30,4 +54,16 @@ export function verifyUsage(compare: Compare) {
 	);
 	compare("usage_failure", messages, refreshFailureCode);
 	compare("usage_permanent", messages, isPermanentRefreshFailure);
+	const states: UsageEntryState[] = [
+		{ state: "ok" },
+		{ state: "auth_expired" },
+		{ state: "unsupported" },
+		{ state: "no_data" },
+		...messages.map(message => ({ state: "refresh_failed" as const, message })),
+	];
+	const windows = [[], [undefined], [0], [1.25], [undefined, 0], [0.5, undefined], [undefined, undefined, 0.75]];
+	const entries = states.flatMap(state =>
+		windows.map(values => ({ state, windows: values.map((used, i) => ({ id: String(i), used })) })),
+	);
+	compare("usage_suppress", entries, row => isSuppressedTransientFailure(usageEntry(row)));
 }

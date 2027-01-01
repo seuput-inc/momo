@@ -41,7 +41,7 @@ import {
 	THEME_NAMES,
 	THEME_SETS,
 } from "../../src/shared/theme-names";
-import { hasMeasuredWindows, primaryWindow, type UsageEntry } from "../../src/shared/usage-overview";
+import { hasMeasuredWindows, primaryWindow } from "../../src/shared/usage-overview";
 import { compareVersions, isNewer, majorOf } from "../../src/shared/version";
 import { worktreeBranchPrefix } from "../../src/shared/worktree-branch";
 import { verifyAnswers } from "./answers";
@@ -77,7 +77,7 @@ import { verifySummaries } from "./summaries";
 import { verifyTabs } from "./tabs";
 import { verifyTerminal } from "./terminal";
 import { verifyTiming } from "./timing";
-import { verifyUsage } from "./usage";
+import { usageEntry, verifyUsage } from "./usage";
 
 const local = join(import.meta.dir, ".local");
 const scratch = process.env.MOMO_SCRATCH_DIR;
@@ -629,16 +629,7 @@ for (const primary of [null, "5h", "7d", "model", "missing"]) {
 	}
 }
 compare("usage_window", usageRows, ({ windows, primary }) => {
-	const entry: UsageEntry = {
-		key: "demo",
-		accountId: "demo",
-		accountLabel: "",
-		backend: { kind: "omp" },
-		provider: "demo",
-		state: { state: "ok" },
-		windows: windows.map(w => ({ ...w, label: "", status: "ok", kind: "other" })),
-		primary: primary ?? undefined,
-	};
+	const entry = usageEntry({ state: { state: "ok" }, windows, primary: primary ?? undefined });
 	const chosen = primaryWindow(entry);
 	return { index: chosen ? entry.windows.indexOf(chosen) : null, measured: hasMeasuredWindows(entry) };
 });

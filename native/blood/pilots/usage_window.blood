@@ -1,15 +1,15 @@
 namespace pilots.usage_window
 
 @derive(std.Json)
-struct Window { id: str, used: Option<f64> = .None }
+pub struct Window { id: str, used: Option<f64> = .None }
 
 @derive(std.Json)
-struct Entry { primary: Option<str>, windows: Vec<Window> }
+pub struct Entry { primary: Option<str>, windows: Vec<Window> }
 
 @derive(Copy, std.Json)
-struct Choice { index: Option<u64>, measured: bool }
+pub struct Choice { index: Option<u64>, measured: bool }
 
-fn choose(entry: Entry) -> Choice {
+pub fn choose(entry: Entry) -> Choice {
     let selected: Option<u64> = .None
     let measured: Option<u64> = .None
     for i in 0..entry.windows.len() {
