@@ -1,8 +1,10 @@
 import {
 	dropPaste,
+	expandPasteMarkers,
 	isMarkerSized,
 	pasteMarkerSpans,
 	pasteMarkerText,
+	referencedPasteIds,
 	releasePaste,
 	shouldOfferPasteMenu,
 	storePaste,
@@ -89,6 +91,16 @@ export function verifyPastes(compare: Compare) {
 			return points.flatMap(from => points.slice(from).map(to => ({ input: { draft, known }, from, to })));
 		});
 		compare("paste_widen", ranges, ({ input, from, to }) => widenToPasteMarkers(input.draft, from, to));
+		const nested = storePaste("literal " + short);
+		blobs.push(nested);
+		const contents = blobs.map(({ id, content }) => ({ id, content }));
+		const nestedMarker = pasteMarkerText(nested.id, nested.content);
+		const submissions = [...drafts, ...edits, ...tokens.map(token => nestedMarker + token + markers[3])];
+		compare(
+			"paste_expand",
+			submissions.map(draft => ({ draft, contents })),
+			({ draft }) => ({ text: expandPasteMarkers(draft), ids: referencedPasteIds(draft) }),
+		);
 	} finally {
 		for (const blob of blobs) dropPaste(blob.id);
 	}

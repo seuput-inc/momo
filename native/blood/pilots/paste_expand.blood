@@ -1,0 +1,45 @@
+namespace pilots.paste_expand
+
+@derive(std.Json)
+struct Blob { id: u64, content: str }
+
+@derive(std.Json)
+struct Query { draft: str, contents: Vec<Blob> }
+
+@derive(std.Json)
+struct Expansion { text: str, ids: Vec<u64> }
+
+fn expand(q: Query) -> Expansion {
+    let known = Vec.new<u64>()
+    let values = Map.new<u64, str>()
+    for blob in q.contents {
+        known.push(blob.id)
+        values.insert(blob.id, blob.content.clone())
+    }
+    let result = Expansion { text: "", ids: [] }
+    let copied: u64 = 0
+    // Scan only the original draft. A paste can itself contain literal marker text.
+    for span in pilots.paste_spans.byte_spans(q.draft, known) {
+        result.text.push(q.draft[copied..span.start])
+        result.text.push(values.lookup(span.id) ?? "")
+        result.ids.push(span.id)
+        copied = span.end
+    }
+    result.text.push(q.draft[copied..q.draft.len()])
+    result
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, Expansion>(expand)?
+}
+
+test "expansion is literal and does not recurse" {
+    let blob = Blob { id: 1, content: "$& [Paste #1]" }
+    let result = expand(Query { draft: "🍑[Paste #1]!", contents: [blob] })
+    assert result.text == "🍑$& [Paste #1]!" && result.ids == [1]
+}
+test "unknown ids survive and repeated empty pastes still count" {
+    let blob = Blob { id: 2, content: "" }
+    let result = expand(Query { draft: "[Paste #2][Paste #3][Paste #2]", contents: [blob] })
+    assert result.text == "[Paste #3]" && result.ids == [2, 2]
+}

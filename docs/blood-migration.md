@@ -2022,3 +2022,20 @@ binary must differ from the TypeScript reference before the original passes.
 | paste_marker | pasteMarkerText | 190 | 54.56 | drop the plus sign on line labels | 80 |
 | paste_spans | pasteMarkerSpans | 540 | 56.34 | reverse known marker membership | 372 |
 | paste_widen | widenToPasteMarkers | 2,731 | 41.13 | include a marker starting at the exclusive end | 86 |
+| paste_expand | expandPasteMarkers and referencedPasteIds | 591 | 66.14 | resume copying at the marker start | 416 |
+
+The size and label fixtures distinguish LF counts from UTF-16 lengths around
+both thresholds. The scanner keeps byte ranges for literal substitution and
+converts gaps to UTF-16 for editor positions. Six drafts exercise every
+ordered pair of selection endpoints, including empty ranges. Synthetic
+pastes include a released ID, repeated IDs, empty content, replacement
+metacharacters and a nested marker. The fixtures drop their own IDs after
+comparison. The pilots take snapshots of known IDs or contents. They do not
+manage clipboard access, blob lifetime, undo history or submission.
+
+One of two heavy slots was in use with 15 jobs waiting and 9.4 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 4,318 | 357 | 470,975 |
