@@ -973,19 +973,19 @@ describe("the snapshot a list keeps", () => {
 		}
 	});
 
-	it("writes a last-known list once after its first read, then only when it changes or was written over", async () => {
+	it("keeps a matching seed on the first read and repairs it after another window overwrites it", async () => {
 		const { storage, writes } = window_([row("/a"), row("/b")]);
 		snapshots().write("sessions", "local", "local", [row("/a"), row("/b")]);
+		resetSnapshotsForTest();
 		writes.length = 0;
 		const feed = sessionListFeed("local");
 		const release = feed.retain();
 		try {
-			// The seed is last run's write: the first read writes it again (its time), then nothing.
 			await vi.advanceTimersByTimeAsync(2000);
-			expect(writes).toEqual(["local"]);
+			expect(writes).toEqual([]);
 			feed.refresh();
 			await vi.advanceTimersByTimeAsync(2000);
-			expect(writes).toEqual(["local"]);
+			expect(writes).toEqual([]);
 			// Another window wrote the same key: the next answer puts this list's rows back.
 			storage.setItem(
 				`${SESSIONS_KEY}local`,

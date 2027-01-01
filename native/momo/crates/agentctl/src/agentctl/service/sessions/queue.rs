@@ -16,10 +16,11 @@ use momo_checks::heavy::MemoryPressure;
 
 use crate::agentctl::journal::items::{ItemRecord, Items, OpenRequest};
 use crate::agentctl::journal::mail_outbox::MAIL_OUTBOX_TTL_MS;
-use crate::agentctl::resources::HostWorkerBudget;
+use crate::agentctl::resources::{HostWorkerBudget, WorkerKind};
 use crate::agentctl::rules::mail::{Mail, MailKind};
 use crate::agentctl::service::js::one_line;
 use crate::agentctl::service::ptc::{self, VerifiedCaller};
+use crate::agentctl::service::resolve::local_device;
 use crate::agentctl::service::types::{ControlTab, OpenOne, TabStatus, Tool};
 use crate::agentctl::service::{AgentControl, ITEM_OPEN_REQUEST, Inner};
 
@@ -91,10 +92,19 @@ struct Receipt {
     live: bool,
 }
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Absence {
+    generation: u64,
+    since: f64,
+    notified: bool,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct Journal {
     pending: BTreeMap<String, Receipt>,
     announced: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    absences: BTreeMap<String, BTreeMap<String, Absence>>,
     #[serde(skip)]
     check_planned: bool,
     #[serde(skip)]
@@ -265,7 +275,7 @@ struct Queued {
     /// retry from opening a second session.
     request: Option<(OpenRequest, bool)>,
     open: OpenOne,
-    light: bool,
+    kind: WorkerKind,
     priority: bool,
 }
 
@@ -279,7 +289,7 @@ struct HeldWake {
 /// What waits in a lane: whether it is a light worker, and the item it works on.
 trait Waiting {
     fn priority(&self) -> bool;
-    fn light(&self) -> bool;
+    fn kind(&self) -> WorkerKind;
     fn item(&self) -> Option<&str>;
 }
 
@@ -287,8 +297,8 @@ impl Waiting for Queued {
     fn priority(&self) -> bool {
         self.priority
     }
-    fn light(&self) -> bool {
-        self.light
+    fn kind(&self) -> WorkerKind {
+        self.kind
     }
     fn item(&self) -> Option<&str> {
         self.open.item.as_deref()
@@ -361,13 +371,16 @@ impl<Q: Waiting> HostQueue<Q> {
                     continue;
                 };
                 let matches = |q: &Q| q.priority() == priority;
-                let Some(at) = queue.iter().position(matches) else {
+                // Preserve FIFO among eligible workers, including within a single bot.
+                let Some(at) = queue
+                    .iter()
+                    .position(|q| matches(q) && budget_of(q).admits_worker(q.kind()))
+                else {
+                    if queue.iter().any(matches) {
+                        turn.push_back(lane);
+                    }
                     continue;
                 };
-                if !budget_of(&queue[at]).admits(queue[at].light()) {
-                    turn.push_back(lane);
-                    continue;
-                }
                 let next = queue.remove(at);
                 if queue.is_empty() {
                     self.lanes.remove(&lane);
@@ -495,9 +508,14 @@ pub fn host_budget() -> HostWorkerBudget {
     )
 }
 
-/// Whether a session counts as a light worker: a throwaway question that makes no worktree and works no item.
-pub(in crate::agentctl::service) fn light(open: &OpenOne) -> bool {
-    open.throwaway == Some(true) && open.item.is_none() && open.worktree.is_none()
+fn worker_kind(open: &OpenOne) -> WorkerKind {
+    if open.throwaway == Some(true) && open.item.is_none() && open.worktree.is_none() {
+        WorkerKind::Light
+    } else if super::open::system_task(open) {
+        WorkerKind::Maintenance
+    } else {
+        WorkerKind::Code
+    }
 }
 
 /// What an open is, in a queue line: its item, or the first words of its message.
@@ -524,7 +542,7 @@ fn what(open: &OpenOne, control: &AgentControl) -> String {
 fn slots_text(budget: &HostWorkerBudget) -> String {
     format!(
         "{}/{} worker slots in use on this computer (all bots), {} free",
-        budget.active.min(budget.code),
+        budget.active,
         budget.code,
         budget.free()
     )
@@ -560,6 +578,7 @@ impl AgentControl {
             .clone()
             .unwrap_or_else(|| format!("tab:{}", caller.tab_id));
         // Read before the queue is locked: the items lock is taken under others' (`bot_context`), never under it.
+        let kinds: Vec<_> = opens.iter().map(worker_kind).collect();
         let labels: Vec<String> = opens.iter().map(|open| what(open, self)).collect();
         let could_manage = self.host.state().manage_enabled;
         let assignment = self
@@ -599,7 +618,11 @@ impl AgentControl {
             let open = &opens[at];
             let label = &labels[at];
             let priority = priority[at];
-            if open.device.is_some() {
+            if open
+                .device
+                .as_deref()
+                .is_some_and(|name| !local_device(name))
+            {
                 return Admission::Now { slot: None };
             }
             if let Some(item) = open.item.as_deref()
@@ -610,8 +633,8 @@ impl AgentControl {
                 ));
             }
             let budget = self.host_budget();
-            let light = light(open);
-            if queue.waiting() == 0 && budget.admits(light) {
+            let kind = kinds[at];
+            if queue.waiting() == 0 && budget.admits_worker(kind) {
                 return Admission::Now {
                     slot: Some(take_slot()),
                 };
@@ -640,7 +663,7 @@ impl AgentControl {
                     request: ITEM_OPEN_REQUEST.try_with(Clone::clone).ok(),
                     open: open.clone(),
                     priority,
-                    light,
+                    kind,
                     receipt,
                 },
             );
@@ -751,9 +774,7 @@ impl AgentControl {
                             matches!(run.stop_reason.as_str(), "aborted" | "error")
                         }))
             });
-            if !held {
-                self.nudge_finished(&bot, &home).await;
-            }
+            self.nudge_work(&bot, &home, held).await;
             let ready = self.ready_plan(&bot);
             if ready.ids.is_empty() {
                 let mut book = ledger.relock();
@@ -778,10 +799,12 @@ impl AgentControl {
 
     // No free worker slot is needed to collect an existing result. Reuse
     // the ready-set journal, keeping receipts only for open assignments.
-    async fn nudge_finished(&self, bot: &str, home: &str) {
+    async fn nudge_work(&self, bot: &str, home: &str, held: bool) {
+        const ABSENCE_MS: f64 = 30.0 * 60_000.0;
         let state = self.host.state();
         let now = self.now();
         let ledger = journal(self);
+        let starts = item_starts(self);
         let mut notices = Vec::new();
         {
             let store = self.items();
@@ -789,12 +812,19 @@ impl AgentControl {
             let key = format!("finish/{bot}");
             let mut announced = book.announced.get(&key).cloned().unwrap_or_default();
             let mut live = HashSet::new();
+            let previous = book.absences.get(bot);
+            let mut absences = BTreeMap::new();
+            let mut missing = Vec::new();
             for row in store.bot_open(bot) {
                 let id = format!("finish-{}-{}", row.id, row.evidence_generation());
                 live.insert(id.clone());
-                if !announced.contains(&id)
-                    && let Some(text) = row.finish_notice(&state, now)
-                {
+                if announced.contains(&id) {
+                    continue;
+                }
+                if let Some(text) = row.finish_notice(&state, now) {
+                    if held {
+                        continue;
+                    }
                     announced.push(id.clone());
                     notices.push(Mail::new(
                         &id,
@@ -805,11 +835,52 @@ impl AgentControl {
                         &text,
                         now,
                     ));
+                } else if !starts.contains_key(&row.id) && row.missing_worker(&state, &store, now) {
+                    // Measure observed absence, never the age of the item. A busy
+                    // Home delays delivery but still observes recovery and loss.
+                    let generation = row.evidence_generation();
+                    let mut absence = previous
+                        .and_then(|rows| rows.get(&row.id))
+                        .filter(|old| old.generation == generation)
+                        .cloned()
+                        .unwrap_or(Absence {
+                            generation,
+                            since: now,
+                            notified: false,
+                        });
+                    if !held && !absence.notified && now - absence.since >= ABSENCE_MS {
+                        absence.notified = true;
+                        missing.push(format!("- #{} “{}”", row.number, row.title));
+                    }
+                    absences.insert(row.id.clone(), absence);
+                }
+            }
+            if !missing.is_empty() {
+                let text = format!(
+                    "These in-progress items have had no started worker for at least 30 minutes. Check their status before deciding how to proceed.\n{}",
+                    missing.join("\n")
+                );
+                notices.push(Mail::new(
+                    &Self::queue_notice_id("missing-worker"),
+                    "momo",
+                    "Momo",
+                    "",
+                    MailKind::Note,
+                    &text,
+                    now,
+                ));
+            }
+            let changed = previous.map_or(!absences.is_empty(), |old| old != &absences);
+            if changed {
+                if absences.is_empty() {
+                    book.absences.remove(bot);
+                } else {
+                    book.absences.insert(bot.into(), absences);
                 }
             }
             let old = announced.len();
             announced.retain(|id| live.contains(id));
-            if !notices.is_empty() || announced.len() != old {
+            if changed || !notices.is_empty() || announced.len() != old {
                 book.announced.insert(key, announced);
                 book.save();
             }
@@ -1355,18 +1426,96 @@ mod tests {
         }
     }
 
-    struct Open(&'static str, bool);
+    struct Open(&'static str, WorkerKind);
 
     impl Waiting for Open {
         fn priority(&self) -> bool {
             self.0.starts_with("review")
         }
-        fn light(&self) -> bool {
+        fn kind(&self) -> WorkerKind {
             self.1
         }
         fn item(&self) -> Option<&str> {
             Some(self.0)
         }
+    }
+
+    #[test]
+    fn ram_relief_passes_a_blocked_build_in_the_same_lane() {
+        use crate::agentctl::service::desktop::args::parse;
+        use serde_json::json;
+
+        let folder = tempfile::tempdir().unwrap();
+        let request = |args: serde_json::Value| {
+            let reply = parse(&json!({"tool": "momo_session_open", "args": args}));
+            assert_eq!(reply["ok"], true, "{reply}");
+            reply["args"].clone()
+        };
+        let cleanup: OpenOne = serde_json::from_value(request(json!({
+            "item": "441", "folder": folder.path(), "worktree": false, "memory_relief": true
+        })))
+        .unwrap();
+        let batch = request(json!({"sessions": [{
+            "item": "443", "folder": folder.path(), "throwaway": true, "memory_relief": true,
+            "device": "local"
+        }]}));
+        let inspection: OpenOne = serde_json::from_value(batch["sessions"][0].clone()).unwrap();
+        let mut queue = HostQueue::default();
+        let build = OpenOne {
+            memory_relief: None,
+            ..cleanup.clone()
+        };
+        queue.push("bot", Open("build", worker_kind(&build)));
+        queue.push("bot", Open("cleanup", worker_kind(&cleanup)));
+        let full = HostWorkerBudget::compute(
+            momo_checks::heavy::BudgetSnapshot {
+                jobs: 1,
+                critical: true,
+                warning: true,
+                available_bytes: 11 << 30,
+                total_bytes: 63 << 30,
+            },
+            8,
+            1,
+        );
+        assert_eq!((full.active, full.code, full.free()), (1, 1, 0));
+        queue.push("bot", Open("inspect", worker_kind(&inspection)));
+        assert!(
+            queue
+                .pop(&HostWorkerBudget {
+                    available_bytes: 9 << 30,
+                    ..full
+                })
+                .is_none()
+        );
+        assert!(!full.admits_worker(WorkerKind::Light));
+        assert_eq!(queue.pop(&full).map(|q| q.0), Some("cleanup"));
+        // Both the same drain pass and a new pressure snapshot count the extra worker.
+        assert!(queue.pop(&HostWorkerBudget { active: 2, ..full }).is_none());
+        assert!(
+            queue
+                .pop(&HostWorkerBudget {
+                    active: 2,
+                    code: 2,
+                    light: 3,
+                    pressure: MemoryPressure::Warn,
+                    ..full
+                })
+                .is_none()
+        );
+        assert_eq!(queue.pop(&full).map(|q| q.0), Some("inspect"));
+        assert_eq!(
+            worker_kind(&OpenOne {
+                reopen: Some("saved".into()),
+                ..cleanup.clone()
+            }),
+            WorkerKind::Code
+        );
+        std::fs::create_dir(folder.path().join(".git")).unwrap();
+        assert_eq!(worker_kind(&cleanup), WorkerKind::Code);
+        assert_eq!(worker_kind(&inspection), WorkerKind::Code);
+        assert!(queue.pop(&full).is_none());
+        assert_eq!(queue.pop(&budget(0, 1, 1)).map(|q| q.0), Some("build"));
     }
 
     #[test]
@@ -1379,7 +1528,7 @@ mod tests {
             ("b", "b1"),
             ("c", "c1"),
         ] {
-            queue.push(lane, Open(open, false));
+            queue.push(lane, Open(open, WorkerKind::Code));
         }
         assert_eq!(queue.position("a", "a3"), Some(3));
         let room = budget(0, 9, 12);
@@ -1388,8 +1537,8 @@ mod tests {
         assert_eq!(order, ["a1", "b1", "c1", "a2", "a3"]);
         assert_eq!(queue.waiting(), 0);
 
-        queue.push("a", Open("code", false));
-        queue.push("b", Open("light", true));
+        queue.push("a", Open("code", WorkerKind::Code));
+        queue.push("b", Open("light", WorkerKind::Light));
         // Coding slots full, light room left: the light open goes, the coding one keeps its place.
         let full = budget(4, 4, 6);
         assert_eq!(queue.pop(&full).map(|open| open.0), Some("light"));
@@ -1409,12 +1558,31 @@ mod tests {
             ("c", "review3"),
             ("b", "review4"),
         ] {
-            queue.push(lane, Open(name, false));
+            queue.push(lane, Open(name, WorkerKind::Code));
         }
         let order: Vec<_> = std::iter::from_fn(|| queue.pop(&room).map(|q| q.0)).collect();
         assert_eq!(
             order,
             ["review1", "a1", "review3", "b1", "review2", "review4"]
+        );
+    }
+
+    #[test]
+    fn slot_counts_include_light_workers_above_the_code_budget() {
+        let snap = momo_checks::heavy::BudgetSnapshot {
+            jobs: 1,
+            available_bytes: 2 << 30,
+            total_bytes: 8 << 30,
+            warning: true,
+            critical: false,
+        };
+        let first = HostWorkerBudget::compute(snap, 1, 1);
+        assert!(first.admits_worker(WorkerKind::Light));
+        let full = HostWorkerBudget::compute(snap, 1, 2);
+        assert!(render_host_line(&full, 1, 0, 1).contains("2/1"));
+        assert_eq!(
+            slots_text(&full),
+            "2/1 worker slots in use on this computer (all bots), 0 free"
         );
     }
 

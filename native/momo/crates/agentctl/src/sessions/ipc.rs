@@ -25,6 +25,7 @@ pub use listing::read_shared;
 pub use listing::{
     Completion, Edition, Identity, Publication, Revision, catalog_row, hosted_lanes,
     hosted_opening, install_publications, label_lane, opening_row, refresh_owner, summary_facts,
+    worker_folders,
 };
 pub use opening::{
     bot_launch, native_resume, restore_folder, stock_file, stock_lease_params, stock_occupied,
@@ -1045,7 +1046,9 @@ pub fn ipc_sessions_search(ctx: IpcContext, args: Vec<Value>) -> Handled {
             let cwd = local_cwd(ctx.clone(), payload)
                 .await?
                 .map(|p| index.resolve(&p));
-            return search_local(ctx, query, index, cwd, &[]).await.map(Some);
+            return search_local(ctx, query, index, cwd, payload["forAgents"] == true)
+                .await
+                .map(Some);
         };
         let scope = if payload["scope"] == "local" {
             "local"
@@ -1053,6 +1056,9 @@ pub fn ipc_sessions_search(ctx: IpcContext, args: Vec<Value>) -> Handled {
             "global"
         };
         let mut params = peer_scope(ctx, device, scope).await?;
+        if payload["forAgents"] == true {
+            params["forAgents"] = json!(true);
+        }
         params["query"] = json!(payload["query"].as_str().unwrap_or_default());
         let hits =
             crate::remote::devices::host_call::request(device, "sessions.search", params, None)
@@ -1076,13 +1082,29 @@ async fn search_local(
     query: &str,
     index: Binding,
     cwd: Option<String>,
-    hidden: &[String],
+    for_agents: bool,
 ) -> Result<Value, Fault> {
-    let paths = session_folders(ctx)
-        .await?
+    let hidden_paths = || {
+        if !for_agents {
+            return Ok(vec![]);
+        }
+        let profile = ctx
+            .user_data
+            .as_ref()
+            .ok_or_else(|| Fault::new("sessions_unavailable", "No owner profile"))?;
+        peer::hidden_paths(&profile.join("prefs.json").to_string_lossy())
+    };
+    let hidden = hidden_paths()?;
+    let native = for_agents && index.bots.is_some();
+    let folders = match session_folders(ctx.clone()).await {
+        Ok(folders) => folders,
+        Err(_) if native => vec![],
+        Err(error) => return Err(error),
+    };
+    let paths = folders
         .into_iter()
         .filter(|row| {
-            !hidden.contains(&row.session_path)
+            !hidden_stock(&hidden, &row.session_path)
                 && cwd
                     .as_ref()
                     .is_none_or(|cwd| index.resolve(&row.cwd) == *cwd)
@@ -1091,6 +1113,7 @@ async fn search_local(
         .collect();
     let name = index
         .index
+        .clone()
         .ok_or_else(|| Fault::new("sessions_unavailable", "No session index"))?;
     let hits = super::search_listed(
         super::SearchParams {
@@ -1104,7 +1127,46 @@ async fn search_local(
     // The snippet may end between UTF-16 units. This IPC route carries
     // a Value, while the helper's own wire can carry raw JSON escapes.
     let text = serde_json::to_string(&hits).map_err(Fault::internal)?;
-    serde_json::from_str(&momo_base::json::whole_surrogates(&text)).map_err(Fault::internal)
+    let mut hits: Vec<Value> =
+        serde_json::from_str(&momo_base::json::whole_surrogates(&text)).map_err(Fault::internal)?;
+    if for_agents && let (Some(profile), Some(bots)) = (ctx.user_data.clone(), index.bots.clone()) {
+        let query = query.to_owned();
+        let scope = index.clone();
+        let cwd = cwd.clone();
+        hits.extend(
+            super::blocking(move || {
+                super::catalog::search_visible(profile, bots, hidden, &query, |folder| {
+                    cwd.as_ref().is_none_or(|cwd| scope.resolve(folder) == *cwd)
+                })
+            })
+            .await?,
+        );
+    }
+    if for_agents {
+        // Reopen each native hit through the same audience and alias checks:
+        // a transfer, deletion or hidden provisional id may race a long scan.
+        let latest = hidden_paths()?;
+        let profile = ctx.user_data.clone();
+        hits = super::blocking(move || {
+            if let (Some(profile), Some(bots)) = (profile, index.bots.clone()) {
+                super::catalog::retain_authorized(&profile, bots, &latest, &mut hits, |folder| {
+                    cwd.as_ref().is_none_or(|cwd| index.resolve(folder) == *cwd)
+                })?;
+            }
+            hits.retain(|hit| {
+                hit["path"].as_str().is_some_and(|path| {
+                    path.starts_with("momo-journal:") || !hidden_stock(&latest, path)
+                })
+            });
+            Ok(hits)
+        })
+        .await?;
+        hits.sort_by_key(|hit| {
+            !super::search::resolution(hit["snippet"].as_str().unwrap_or_default())
+        });
+    }
+    super::deleted::retain_visible(&mut hits, |row| row["path"].as_str());
+    Ok(Value::Array(hits))
 }
 
 pub fn ipc_sessions_stop(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -1297,6 +1359,100 @@ pub(super) mod tests {
             },
             user_data: None,
         }
+    }
+
+    #[tokio::test]
+    async fn worker_checkout_reserves_saved_folders_without_a_stock_host() {
+        use crate::agent::{BackendId, ProviderCliKind};
+        let _guard = crate::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().canonicalize().unwrap();
+        let sessions = profile.join("sessions");
+        let project = sessions.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let old = profile.join("removed");
+        std::fs::write(
+            project.join("saved.jsonl"),
+            format!("{}\n", json!({"type":"session","id":"saved","cwd":old})),
+        )
+        .unwrap();
+        std::fs::write(project.join("partial.jsonl"), "{").unwrap();
+        #[cfg(unix)]
+        {
+            let other = profile.join("external.jsonl");
+            std::fs::write(
+                &other,
+                r#"{"type":"session","id":"link","cwd":"elsewhere"}"#,
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(other, project.join("link.jsonl")).unwrap();
+        }
+        crate::sessions::catalog::saved_for_test(
+            &profile,
+            BackendId::ProviderCli(ProviderCliKind::Codex),
+            "worker",
+        );
+        let previous = INDEX.relock().replace(Binding {
+            index: Some("worker-test".into()),
+            profile: Some(profile.clone()),
+            sessions_root: Some(sessions),
+            ..Default::default()
+        });
+        let result = worker_folders().await;
+        *INDEX.relock() = previous;
+        let folders = result.unwrap();
+        assert_eq!(folders.len(), 2);
+        assert!(folders.contains(&old.to_string_lossy().into_owned()));
+        assert!(folders.contains(&profile.to_string_lossy().into_owned()));
+    }
+
+    #[tokio::test]
+    async fn indexed_agent_search_rechecks_hidden_and_device_tombstones_on_the_owner() {
+        use crate::agent::{BackendId, ProviderCliKind};
+        use crate::sessions::{catalog, deleted};
+        let _guard = crate::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().canonicalize().unwrap();
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let name = "fixture-history-needle";
+        let path = catalog::saved_for_test(&profile, backend, name);
+        let mut owner = ctx();
+        owner.user_data = Some(profile.clone());
+        let previous = INDEX.relock().replace(Binding {
+            index: Some("fts-owner-test".into()),
+            profile: Some(profile.clone()),
+            default_cwd: Some(profile.to_string_lossy().into_owned()),
+            bots: Some(json!({"root":profile.join("bots"),"file":profile.join("bots.json")})),
+            ..Default::default()
+        });
+        let before = deleted::use_file(Some(profile.join("deleted-sessions.json")));
+        let args = json!({"scope":"global","forAgents":true,"query":"history-needle"});
+        let search = || peer::request(owner.clone(), "sessions.search", args.clone());
+        deleted::add_of(&path, Some("elsewhere"), None);
+        let here = ipc_sessions_search(owner.clone(), vec![args.clone()]).await;
+        let there = search().await;
+        let prefs = profile.join("prefs.json");
+        crate::prefs::set(
+            prefs.to_str().unwrap(),
+            "sidebar.agentHidden",
+            json!([name]),
+        )
+        .unwrap();
+        let hidden = search().await;
+        crate::prefs::set(prefs.to_str().unwrap(), "sidebar.agentHidden", json!([])).unwrap();
+        let revealed = search().await;
+        deleted::add_of(&path, None, None);
+        let removed = search().await;
+        deleted::use_file(before);
+        *INDEX.relock() = previous;
+        crate::prefs::flush(Duration::from_secs(2));
+        let hits = here.unwrap().unwrap();
+        assert_eq!(hits[0]["path"], path, "{hits}");
+        assert_eq!(hits[0]["read"]["before"], "1");
+        assert_eq!(there.unwrap(), hits);
+        assert_eq!(hidden.unwrap(), json!([]));
+        assert_eq!(revealed.unwrap(), hits);
+        assert_eq!(removed.unwrap(), json!([]));
     }
 
     #[tokio::test]

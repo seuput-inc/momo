@@ -70,7 +70,7 @@ const PERMISSIVE = new Set([
 	"WTFPL",
 ]);
 
-const LICENSE_FILE = /^(licen[sc]e|copying|notice)(\.|-|$)/i;
+const LICENSE_FILE = /^(licen[sc]e|copying|notice|third[-_]party[-_]notices?)(\.|-|$)/i;
 
 function readJson(file: string): PackageJson {
 	return JSON.parse(readFileSync(file, "utf8")) as PackageJson;
@@ -97,7 +97,7 @@ function declaredLicense(pkg: PackageJson): string {
 }
 
 /** The package's license and notice files, in name order, joined; empty when it has none. */
-function licenseText(dir: string): string {
+export function licenseText(dir: string): string {
 	const files = readdirSync(dir)
 		.filter(name => LICENSE_FILE.test(name))
 		.sort();

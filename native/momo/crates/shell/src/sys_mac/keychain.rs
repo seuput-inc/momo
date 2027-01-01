@@ -13,12 +13,17 @@
 //!   `DeriveKey` feeds exactly those bytes to PBKDF2-HMAC-SHA1 (salt "saltysalt", 1003 rounds), which is
 //!   `migrate/safe_storage/cipher.rs` in this shell.
 use std::path::Path;
+use std::sync::Mutex;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use security_framework::os::macos::keychain::SecKeychain;
 use security_framework::passwords::{get_generic_password, set_generic_password};
 use serde_json::{Value, json};
+
+// SecKeychain's interaction setting is process-wide. A guard must restore the
+// previous state before another operation can start, including the migration CLI.
+static INTERACTION: Mutex<()> = Mutex::new(());
 
 const SERVICE: &str = "momo Safe Storage";
 const ACCOUNT: &str = "momo Key";
@@ -65,6 +70,9 @@ fn without_user_interaction<G, E: std::fmt::Display>(
 /// `unavailable: "keychain-would-ask"`: no dialog is ever shown by this process. A missing item is created, as
 /// Chromium's OSCrypt does (creating one never asks).
 pub fn key_json(_user_data: &Path) -> Value {
+    let Ok(_interaction) = INTERACTION.lock() else {
+        return json!({"unavailable": WOULD_ASK});
+    };
     without_user_interaction(SecKeychain::disable_user_interaction(), || {
         let found = match get_generic_password(SERVICE, ACCOUNT) {
             Err(error) if error.code() == ERR_SEC_ITEM_NOT_FOUND => make_item().map_err(Err),
@@ -100,6 +108,24 @@ pub fn cli(args: &[String]) -> Option<i32> {
             Some(0)
         }
         _ => None,
+    }
+}
+
+/// A separate Keychain identity for Preview. Neither the migration CLI nor Chromium's
+/// Safe Storage item has access to it. A denied read never creates a replacement.
+pub(crate) fn preview_key(account: &str, create: bool) -> Option<[u8; 32]> {
+    const PREVIEW_SERVICE: &str = "Momo Preview Vault";
+    let _interaction = INTERACTION.lock().ok()?;
+    let _guard = SecKeychain::disable_user_interaction().ok()?;
+    match get_generic_password(PREVIEW_SERVICE, account) {
+        Ok(bytes) => bytes.try_into().ok(),
+        Err(error) if create && error.code() == ERR_SEC_ITEM_NOT_FOUND => {
+            let mut key = [0; 32];
+            getrandom::fill(&mut key).ok()?;
+            set_generic_password(PREVIEW_SERVICE, account, &key).ok()?;
+            Some(key)
+        }
+        Err(_) => None,
     }
 }
 

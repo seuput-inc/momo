@@ -4804,6 +4804,48 @@ url = "http://127.0.0.1:9/mcp"
     }
 
     #[test]
+    fn worker_scratch_keep_on_resume_only_writes_to_its_own_root() {
+        use crate::agent::worker_scratch::{ENV, Scratch};
+        for location in ["work/KEEP.txt", "KEEP.txt"] {
+            let temp = tempfile::tempdir().unwrap();
+            let open = || Scratch::test_session(temp.path(), "thread").unwrap();
+            let first = open();
+            let path = first.path();
+            let work = Path::new(&path);
+            let keep = work.parent().unwrap().join(location);
+            std::fs::write(&keep, "retain").unwrap();
+            let copy = work.join("copy");
+            std::fs::create_dir(&copy).unwrap();
+            std::fs::write(copy.join("draft"), "protected").unwrap();
+            drop(first);
+            let resumed = Arc::new(open());
+            assert_eq!(resumed.path(), path);
+            assert!(
+                resumed
+                    .target(r#"rm -rf "$MOMO_SCRATCH_DIR/copy""#)
+                    .is_none()
+            );
+            assert!(resumed.remove_copy(&copy).is_err());
+            assert_eq!(
+                std::fs::read_to_string(copy.join("draft")).unwrap(),
+                "protected"
+            );
+            let other = Scratch::test_session(temp.path(), "another").unwrap();
+            let mut runtime = app_server_runtime("worker", Some("thread"), mpsc::channel(1).0);
+            let rt = Arc::get_mut(&mut runtime).unwrap();
+            rt.spec.hosted = true;
+            rt.spec.env.insert(ENV.into(), other.path());
+            let policy = codex_thread_policy(ApprovalMode::AutoApprove);
+            assert_eq!(rt.scratch_root(policy), None);
+            rt.spec.worker_scratch = Some(resumed);
+            assert_eq!(rt.scratch_root(policy), Some(path));
+            rt.spec.bot_coordinator = true;
+            assert_eq!(rt.scratch_root(policy), None);
+            assert_eq!(std::fs::read_to_string(keep).unwrap(), "retain");
+        }
+    }
+
+    #[test]
     fn worker_scratch_never_accepts_another_writable_root() {
         let mut result = json!({"sandbox":{"type":"workspaceWrite","writableRoots":["/issued"],"networkAccess":false,"excludeTmpdirEnvVar":true,"excludeSlashTmp":true}});
         let fit =

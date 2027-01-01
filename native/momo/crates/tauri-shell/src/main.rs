@@ -97,6 +97,8 @@ mod update_commands;
 #[cfg(target_os = "macos")]
 mod update_files;
 mod update_receipt;
+#[cfg(any(windows, test))]
+mod update_repair;
 #[cfg(windows)]
 mod update_setup;
 #[cfg(target_os = "macos")]
@@ -2024,25 +2026,41 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     open_start_log()?;
     native_sink::install(feedback_profile.join("logs").join("gui-runtime.jsonl"));
     let exe_dir = exe.parent().ok_or("executable has no parent")?;
-    let packaged_resources = if cfg!(target_os = "macos") {
-        exe_dir.join("../Resources")
-    } else {
-        exe_dir.join("resources")
+    let env = startup::LayoutEnv::from_env();
+    #[cfg(windows)]
+    let installed = exe
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("Momo.exe"));
+    #[cfg(windows)]
+    let report = |reason: &str| {
+        update_repair::failed(
+            exe_dir,
+            &user_data,
+            reason,
+            args.iter().any(|arg| arg == "--updated"),
+        );
     };
-    // The shell finds the app by its own pages, never by Node's main bundle (H final): see `startup::layout`.
+    #[cfg(windows)]
+    let layout = if installed {
+        update_repair::layout(exe_dir, env).inspect_err(|reason| report(reason))?
+    } else {
+        startup::layout(exe_dir, &exe_dir.join("resources"), env, |p| p.is_file())?
+    };
+    #[cfg(not(windows))]
+    let layout = startup::layout(exe_dir, &exe_dir.join("../Resources"), env, |p| p.is_file())?;
     let startup::Layout {
         packaged,
         app_dir,
         resources,
         build,
-    } = startup::layout(
-        exe_dir,
-        &packaged_resources,
-        startup::LayoutEnv::from_env(),
-        |p| p.is_file(),
-    )?;
+    } = layout;
     let renderer = build.join("renderer");
-    let preload = std::fs::read_to_string(startup::preload_script(&build))?;
+    let preload = std::fs::read_to_string(startup::preload_script(&build));
+    #[cfg(windows)]
+    if installed && let Err(error) = &preload {
+        report(&format!("resources/app/out/preload/tauri.js: {error}"));
+    }
+    let preload = preload?;
     // `bun run dev` (scripts/dev.ts): the page comes from Vite's dev server, which main loads by this variable (window.ts).
     // Only a checkout's run honors it; a packaged app never trusts a page outside its own origin.
     let dev_renderer = match std::env::var("ELECTRON_RENDERER_URL") {

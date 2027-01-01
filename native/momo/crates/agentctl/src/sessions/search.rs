@@ -1,21 +1,19 @@
 use crate::relock::Relock;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashSet;
 use std::fs::{File, Metadata, OpenOptions};
-use std::io::Read;
-use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::io::{self, BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
+pub(crate) mod index;
 use serde::Serialize;
 use serde_json::value::RawValue;
-use tokio::sync::Semaphore;
 use tokio::task::spawn_blocking;
 
 use super::snippet::{Query, excerpt, lowercase};
-use crate::fs::disk::mtime_ms;
-
-const READ_BYTES: usize = 8 * 1024 * 1024;
-const CACHE_UNITS: usize = 64 * 1024 * 1024;
-const BATCH: usize = 16;
 
 #[derive(Serialize)]
 pub(super) struct Hit {
@@ -24,140 +22,105 @@ pub(super) struct Hit {
     snippet: Option<Box<RawValue>>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct Stamp {
-    mtime_ms: f64,
+// Keep JSON lines intact for the original JavaScript-compatible snippet
+// parser. The working set is one block or the longest record, not the file.
+fn blocks(
+    file: File,
     size: u64,
-}
-
-impl From<&Metadata> for Stamp {
-    fn from(metadata: &Metadata) -> Self {
-        Self {
-            mtime_ms: mtime_ms(metadata),
-            size: metadata.len(),
+    cancelled: &AtomicBool,
+) -> impl Iterator<Item = io::Result<String>> + '_ {
+    let mut reader = BufReader::new(file.take(size));
+    std::iter::from_fn(move || {
+        let mut bytes = Vec::new();
+        while bytes.len() < 256 * 1024 {
+            if cancelled.load(Ordering::Acquire) {
+                return Some(Err(io::ErrorKind::Interrupted.into()));
+            }
+            match reader.read_until(b'\n', &mut bytes) {
+                Ok(0) if reader.get_ref().limit() != 0 => {
+                    return Some(Err(io::ErrorKind::UnexpectedEof.into()));
+                }
+                Ok(0) => break,
+                Ok(_) => (),
+                Err(e) => return Some(Err(e)),
+            }
         }
-    }
-}
-
-struct Text {
-    raw: String,
-    lower: String,
-    units: usize,
-    same_utf16_len: bool,
-}
-
-impl Text {
-    fn read(file: &mut impl Read, size: u64) -> Option<Self> {
-        let mut bytes = vec![0; size.min(READ_BYTES as u64) as usize];
-        // Node decoded its whole zero-filled buffer even when a concurrent truncate made the read short.
-        let _bytes_read = file.read(&mut bytes).ok()?;
-        let raw = String::from_utf8(bytes)
-            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
-        let lower = lowercase(&raw);
-        let raw_units = raw.encode_utf16().count();
-        let lower_units = lower.encode_utf16().count();
-        Some(Self {
-            raw,
-            lower,
-            units: raw_units + lower_units,
-            same_utf16_len: raw_units == lower_units,
+        (!bytes.is_empty()).then(|| {
+            Ok(String::from_utf8(bytes)
+                .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
         })
-    }
+    })
 }
 
-struct Entry {
-    stamp: Stamp,
-    age: u64,
-    text: Arc<Text>,
-}
-
-#[derive(Default)]
-struct Entries {
-    by_path: HashMap<Arc<Path>, Entry>,
-    by_age: BTreeMap<u64, Arc<Path>>,
-    units: usize,
-    clock: u64,
-    generation: u64,
-}
-
-impl Entries {
-    fn get(&mut self, path: &Path, stamp: Stamp) -> Option<Arc<Text>> {
-        let entry = self.by_path.get_mut(path).filter(|e| e.stamp == stamp)?;
-        let key = self.by_age.remove(&entry.age)?;
-        self.clock += 1;
-        entry.age = self.clock;
-        self.by_age.insert(entry.age, key);
-        Some(Arc::clone(&entry.text))
-    }
-
-    fn remove(&mut self, path: &Path) {
-        if let Some(entry) = self.by_path.remove(path) {
-            self.by_age.remove(&entry.age);
-            self.units -= entry.text.units;
+fn verify(
+    root: &Path,
+    path: String,
+    tokens: &[super::snippet::Token],
+    cancelled: &AtomicBool,
+) -> Option<Hit> {
+    let (file, meta) = open_journal(root, Path::new(&path))?;
+    let mut found = vec![false; tokens.len()];
+    let mut snippet = None;
+    for block in blocks(file, meta.len(), cancelled) {
+        let raw = block.ok()?;
+        let lower = lowercase(&raw);
+        for (seen, term) in found.iter_mut().zip(tokens) {
+            *seen |= term.contains(&lower);
+        }
+        if snippet.is_none() && found[0] {
+            snippet = excerpt(
+                &raw,
+                &lower,
+                raw.encode_utf16().count() == lower.encode_utf16().count(),
+                &tokens[0],
+            );
+        }
+        if snippet.is_some() && found.iter().all(|s| *s) {
+            break;
         }
     }
-
-    fn store(&mut self, path: &Path, stamp: Stamp, text: &Arc<Text>, generation: u64) {
-        if generation != self.generation {
-            return;
-        }
-        self.remove(path);
-        if text.units == 0 || text.units > CACHE_UNITS {
-            return;
-        }
-        while self.units + text.units > CACHE_UNITS {
-            let (_, oldest) = self
-                .by_age
-                .pop_first()
-                .expect("weighted cache has an entry");
-            self.units -= self.by_path.remove(&oldest).expect("LRU entry").text.units;
-        }
-        self.units += text.units;
-        self.clock += 1;
-        let path: Arc<Path> = Arc::from(path);
-        self.by_age.insert(self.clock, Arc::clone(&path));
-        self.by_path.insert(
-            path,
-            Entry {
-                stamp,
-                age: self.clock,
-                text: Arc::clone(text),
-            },
-        );
-    }
+    found.iter().all(|s| *s).then_some(Hit { path, snippet })
 }
 
 #[derive(Default)]
 pub(super) struct ContentCache {
-    entries: Mutex<Entries>,
-    slots: OnceLock<Arc<Semaphore>>,
+    memory: Mutex<Option<index::Index>>,
+    dirty: Mutex<Dirty>,
+    profile: Mutex<Option<PathBuf>>,
+}
+
+#[derive(Default)]
+struct Dirty {
+    paths: HashSet<PathBuf>,
+    all: bool,
+}
+
+struct Cancel(Arc<AtomicBool>);
+
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+fn stock_key(path: &str) -> String {
+    format!("s:{}", crate::sha256_hex(path.as_bytes()))
 }
 
 impl ContentCache {
+    pub(super) fn bind(&self, profile: Option<PathBuf>) {
+        *self.profile.relock() = profile;
+    }
+
     pub(super) fn invalidate(&self, path: &Path) {
-        let mut entries = self.entries.relock();
-        entries.generation += 1;
-        entries.remove(path);
+        self.dirty.relock().paths.insert(path.to_owned());
     }
 
     pub(super) fn clear(&self) {
-        let mut entries = self.entries.relock();
-        *entries = Entries {
-            generation: entries.generation + 1,
+        *self.dirty.relock() = Dirty {
+            all: true,
             ..Default::default()
         };
-    }
-
-    fn text(&self, root: &Path, path: &Path) -> Option<Arc<Text>> {
-        let generation = self.entries.relock().generation;
-        let (mut file, metadata) = open_journal(root, path)?;
-        let stamp = Stamp::from(&metadata);
-        if let Some(text) = self.entries.relock().get(path, stamp) {
-            return Some(text);
-        }
-        let text = Arc::new(Text::read(&mut file, stamp.size)?);
-        self.entries.relock().store(path, stamp, &text, generation);
-        Some(text)
     }
 
     pub(super) async fn search(
@@ -173,39 +136,76 @@ impl ContentCache {
         let Ok(root) = tokio::fs::canonicalize(root).await else {
             return Vec::new();
         };
-        let query = Arc::new((root, tokens));
-        let slots = self.slots.get_or_init(|| Arc::new(Semaphore::new(BATCH)));
-        let mut batch = Vec::with_capacity(BATCH.min(candidates.len()));
-        let mut hits = Vec::new();
-        let mut candidates = candidates.into_iter();
-        while !candidates.as_slice().is_empty() {
-            for path in candidates.by_ref().take(BATCH) {
-                let permit = Arc::clone(slots)
-                    .acquire_owned()
-                    .await
-                    .expect("private semaphore stays open");
-                let cache = Arc::clone(self);
-                let query = Arc::clone(&query);
-                batch.push(spawn_blocking(move || {
-                    let _permit = permit;
-                    let (root, tokens) = &*query;
-                    let text = cache.text(root, Path::new(&path))?;
-                    if !tokens.iter().all(|token| token.contains(&text.lower)) {
-                        return None;
+        let expression = match query {
+            Query::Text(s) => index::expression(lowercase(s).split(crate::fs::order::is_js_space)),
+            Query::Units(_) => None,
+        };
+        let profile = self.profile.relock().clone();
+        let cache = Arc::clone(self);
+        let guard = Cancel(Arc::default());
+        let cancelled = Arc::clone(&guard.0);
+        spawn_blocking(move || {
+            let allowed =
+                |path: &str| !cancelled.load(Ordering::Acquire) && !super::deleted::has(path, None);
+            let matches = expression.and_then(|expression| {
+                let mut memory = cache.memory.relock();
+                let mut disk;
+                let db = if let Some(profile) = profile {
+                    disk = index::Index::open(&profile)?;
+                    &mut disk
+                } else {
+                    if memory.is_none() {
+                        *memory = index::Index::memory();
                     }
-                    Some(Hit {
-                        path,
-                        snippet: excerpt(&text.raw, &text.lower, text.same_utf16_len, &tokens[0]),
-                    })
-                }));
-            }
-            for read in batch.drain(..) {
-                if let Ok(Some(hit)) = read.await {
+                    memory.as_mut()?
+                };
+                // Watch events that arrive after this snapshot stay queued.
+                let dirty = std::mem::take(&mut *cache.dirty.relock());
+                let result = db.refresh(&expression, |writer| {
+                    writer.invalidate(&dirty)?;
+                    for path in &candidates {
+                        if cancelled.load(Ordering::Acquire) {
+                            break;
+                        }
+                        if !allowed(path) {
+                            continue;
+                        }
+                        let Some((file, meta)) = open_journal(&root, Path::new(path)) else {
+                            continue;
+                        };
+                        let key = stock_key(path);
+                        writer.parts(&key, &meta, || {
+                            blocks(file, meta.len(), &cancelled)
+                                .map(|part| part.map(|text| lowercase(&text)))
+                        })?;
+                    }
+                    Ok(())
+                });
+                if result.is_err() || cancelled.load(Ordering::Acquire) {
+                    cache.clear();
+                }
+                result.ok()
+            });
+            let mut hits = Vec::new();
+            for path in candidates {
+                if cancelled.load(Ordering::Acquire) {
+                    break;
+                }
+                if !allowed(&path)
+                    || matches
+                        .as_ref()
+                        .is_some_and(|keys| !keys.contains(&stock_key(&path)))
+                {
+                    continue;
+                }
+                if let Some(hit) = verify(&root, path, &tokens, &cancelled) {
                     hits.push(hit);
                 }
             }
-        }
-        hits
+            hits
+        })
+        .await
+        .unwrap_or_default()
     }
 }
 
@@ -232,6 +232,10 @@ fn is_jsonl(path: &Path) -> bool {
 
 /// Open the resolved path, not the candidate alias. A link swapped into an ancestor must not redirect this read.
 pub fn open_checked(real: &Path) -> Option<File> {
+    try_open_checked(real).ok()
+}
+
+pub(super) fn try_open_checked(real: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -243,20 +247,45 @@ pub fn open_checked(real: &Path) -> Option<File> {
         let nofollow = libc::O_NOFOLLOW;
         options.custom_flags(nofollow | libc::O_NONBLOCK | libc::O_NOCTTY);
     }
-    let file = options.open(real).ok()?;
+    let file = options.open(real)?;
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd;
-        let opened = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
+        let opened = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
         if opened != real {
-            return None;
+            return Err(io::Error::other("Journal path changed during open"));
         }
     }
     #[cfg(windows)]
-    if crate::sys::final_file_path(&file).ok()? != real {
-        return None;
+    if crate::sys::final_file_path(&file)? != real {
+        return Err(io::Error::other("Journal path changed during open"));
     }
-    Some(file)
+    Ok(file)
+}
+
+pub(crate) fn resolution(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    [
+        "fixed",
+        "resolved",
+        "root cause",
+        "regression test",
+        "tests pass",
+        "workaround",
+        "수정했",
+        "수정 완료",
+        "해결했",
+        "해결 방법",
+        "원인을",
+        "시험 통과",
+        "테스트 통과",
+        "修正済",
+        "解決した",
+        "已修复",
+        "已解决",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
 }
 
 #[cfg(test)]

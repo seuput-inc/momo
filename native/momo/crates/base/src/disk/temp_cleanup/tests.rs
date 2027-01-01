@@ -603,6 +603,94 @@ fn worker_scratch_restart_does_not_prove_an_unidentified_session_finished() {
 }
 
 #[test]
+fn worker_scratch_deleted_session_needs_an_idle_unchanged_lease_and_current_proof() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path();
+    let slot = abandoned_slot(profile);
+    let progress = slot.join("work/progress");
+    fs::write(&progress, "keep").unwrap();
+    let marker = format!("session-{}", crate::sha256_hex(b"saved"));
+    let receipt = slot.join(&marker);
+    let pending = slot.join("pending");
+    fs::rename(slot.join(worker::CLOSED), &pending).unwrap();
+    let idle = Arc::new(AtomicBool::new(true));
+    let current = idle.clone();
+    let mut deleted = worker::Deletions::new();
+    deleted.insert(marker, Arc::new(move || current.load(Ordering::SeqCst)));
+    let candidates = || {
+        scan_with_deletions(
+            profile,
+            profile,
+            later(),
+            true,
+            &deleted,
+            #[cfg(target_os = "macos")]
+            |_| Ok(()),
+            #[cfg(target_os = "macos")]
+            |_| true,
+        )
+        .0
+    };
+    assert!(candidates().is_empty(), "pending");
+    fs::rename(&pending, &receipt).unwrap();
+    assert!(scan(profile, profile, later(), true).is_empty(), "no proof");
+    for location in ["KEEP.txt", "work/KEEP.txt"] {
+        let keep = slot.join(location);
+        let selected = candidates().pop().unwrap();
+        let report = selected.retire_report(
+            &|| {
+                fs::write(&keep, "retain").unwrap();
+                true
+            },
+            #[cfg(target_os = "macos")]
+            test_digest,
+        );
+        assert_eq!(report.kept.get("worker_keep"), Some(&1));
+        assert!(candidates().is_empty());
+        assert_eq!(fs::read_to_string(&progress).unwrap(), "keep");
+        fs::rename(keep, profile.join(location.replace('/', "-"))).unwrap();
+    }
+    for legacy in ["closed", "unknown"] {
+        let old = slot.join(legacy);
+        fs::rename(&receipt, &old).unwrap();
+        assert!(candidates().is_empty());
+        fs::rename(&old, &receipt).unwrap();
+    }
+    fs::rename(slot.join("work"), profile.join("partial")).unwrap();
+    assert!(candidates().is_empty());
+    fs::rename(profile.join("partial"), slot.join("work")).unwrap();
+    let candidate = candidates().pop().unwrap();
+    idle.store(false, Ordering::SeqCst);
+    assert!(!candidate.retire());
+    assert!(candidates().is_empty());
+    idle.store(true, Ordering::SeqCst);
+    let candidate = candidates().pop().unwrap();
+    let active = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&receipt)
+        .unwrap();
+    active.try_lock().unwrap();
+    assert!(!candidate.retire());
+    drop(active);
+    let candidate = candidates().pop().unwrap();
+    fs::rename(slot.join("work"), profile.join("original")).unwrap();
+    fs::create_dir(slot.join("work")).unwrap();
+    fs::write(&progress, "unrelated").unwrap();
+    assert!(!candidate.retire());
+    assert_eq!(fs::read_to_string(&progress).unwrap(), "unrelated");
+    fs::rename(slot.join("work"), profile.join("replacement")).unwrap();
+    fs::rename(profile.join("original"), slot.join("work")).unwrap();
+    assert_eq!(fs::read_to_string(&progress).unwrap(), "keep");
+    assert!(candidates().pop().unwrap().retire());
+    assert!(!slot.exists());
+}
+
+#[test]
 fn abandoned_worker_is_disposable_after_two_hours_even_without_workspace_cleanup() {
     let temp = tempfile::tempdir().unwrap();
     let profile = temp.path();

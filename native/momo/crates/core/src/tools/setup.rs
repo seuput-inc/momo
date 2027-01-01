@@ -384,6 +384,10 @@ impl SystemOmp {
     }
 }
 
+/// A full scan runs independent machine probes concurrently. Until the scan
+/// joins them, a newer OMP lookup replaces its pending observation here.
+type OmpProbe = Rc<tokio::sync::Mutex<Option<(detect::Omp, Option<SystemOmp>)>>>;
+
 pub struct Part {
     pub items: Vec<Item>,
     pub required_running: bool,
@@ -401,6 +405,10 @@ pub struct Part {
     /// Only a full runtime probe may supply a launcher. The path alone in a CLI-only
     /// profile can identify an installed package but cannot vouch for it.
     pub(super) verified_omp: Option<SystemOmp>,
+    /// Shared by launch, stock and updater probes for this profile. A failed refresh
+    /// is remembered briefly so a burst of requests only runs one lookup.
+    omp_probe: OmpProbe,
+    omp_failure: Option<(tokio::time::Instant, Fault)>,
     pub seams: Seams,
 }
 
@@ -438,6 +446,8 @@ impl Part {
             emit_armed: false,
             launch_resolution_used: false,
             verified_omp: None,
+            omp_probe: Default::default(),
+            omp_failure: None,
             seams: Seams::default(),
         }
     }
@@ -476,7 +486,11 @@ pub(super) fn installation(tools: &Tools) -> crate::stock::Installation {
     match presence(tools, "omp") {
         Some(Presence::Present { path, .. }) => Installation::Present(path),
         None => Installation::Unknown,
-        _ => Installation::Missing,
+        Some(Presence::Outdated {
+            version, minimum, ..
+        }) => Installation::Outdated { version, minimum },
+        Some(Presence::Broken { .. }) => Installation::Broken,
+        Some(Presence::Missing) => Installation::Missing,
     }
 }
 
@@ -934,6 +948,94 @@ fn item_required(tools: &Tools, id: &str) -> bool {
     }
 }
 
+/// Apply a full detection and an OMP-only refresh through the same phase and ledger rules.
+fn apply_presence(tools: &Tools, id: &'static str, found: Presence) {
+    let present = found.is_present();
+    let reset = phase(tools, id) == "checking" || (id == "omp" && phase(tools, id) == "present");
+    let back_off =
+        !present && reset && automatic(id) && tools.opts.automatic && !may_attempt(tools, id);
+    with_item(tools, id, |item| {
+        if present && item.phase != "running" {
+            item.phase = "present";
+            item.failure = None;
+        } else if !present && reset {
+            item.phase = if back_off { "backoff" } else { "idle" };
+        }
+        item.presence = Some(found);
+    });
+    if present {
+        with_ledger(tools, |ledger| ledger.clear(id));
+    }
+}
+
+fn check_omp_idle(tools: &Tools) -> Result<(), Fault> {
+    if tools.is_closed()
+        || matches!(phase(tools, "omp"), "queued" | "running")
+        || matches!(tools.setup.borrow().installing, Some("bun" | "omp"))
+    {
+        return Err(Fault::new("omp_unavailable", "OMP setup is in progress."));
+    }
+    Ok(())
+}
+
+/// Resolve only OMP without queueing behind the caller's own setup or updater step.
+/// The first tab may arrive before the complete machine snapshot exists.
+pub(super) async fn system_omp(tools: &Rc<Tools>) -> Result<SystemOmp, Fault> {
+    if !super::ipc::omp_enabled(Some(tools.opts.user_data.clone().into())).await? {
+        tools.setup.borrow_mut().verified_omp = None;
+        return Err(Fault::new(
+            "omp_unavailable",
+            "No enabled omp account in this profile.",
+        ));
+    }
+    let lock = Rc::clone(&tools.setup.borrow().omp_probe);
+    let mut latest = lock.lock().await;
+    check_omp_idle(tools)?;
+    {
+        let part = tools.setup.borrow();
+        if let Some(runtime) = &part.verified_omp {
+            return Ok(runtime.clone());
+        }
+        if let Some((when, fault)) = &part.omp_failure
+            && when.elapsed() < Duration::from_secs(2)
+        {
+            return Err(fault.clone());
+        }
+    }
+    let fresh = presence(tools, "omp").is_some();
+    let probe = detect::probe_omp(tools, fresh).await;
+    check_omp_idle(tools)?;
+    let result = match probe {
+        Ok((found, runtime)) => {
+            let changed = presence(tools, "omp").as_ref() != Some(&found.presence);
+            let verified = runtime.as_ref().ok().cloned();
+            {
+                let mut part = tools.setup.borrow_mut();
+                part.verified_omp = verified.clone();
+                if let Some(detection) = part.detection.as_mut() {
+                    detection.omp = found.bin.clone();
+                    detection.presence.insert("omp", found.presence.clone());
+                }
+            }
+            apply_presence(tools, "omp", found.presence.clone());
+            if latest.is_some() {
+                *latest = Some((found, verified));
+            }
+            if changed {
+                emit(tools);
+                tools.changed("omp");
+            }
+            runtime
+        }
+        Err(fault) => Err(fault),
+    };
+    tools.setup.borrow_mut().omp_failure = result
+        .as_ref()
+        .err()
+        .map(|err| (tokio::time::Instant::now(), err.clone()));
+    result
+}
+
 /// `#detect`: every item again; a found item forgets its misses, a missing one not yet tried reads idle or backoff.
 async fn detect(tools: &Rc<Tools>) {
     let fake = tools.setup.borrow().seams.detect.clone();
@@ -989,41 +1091,17 @@ async fn detect(tools: &Rc<Tools>) {
         }
     }
     let omp_changed = presence(tools, "omp").as_ref() != Some(&detection.presence("omp"));
-    let mut found = Vec::new();
     {
         let mut part = tools.setup.borrow_mut();
         part.other_backend_ready = other_backend_ready;
         part.resolved_default_backend = resolved_default_backend;
         part.omp_required = omp_req;
-        for id in ITEMS {
-            let presence = detection.presence(id);
-            let item = part.item(id);
-            if id == "omp" {
-                item.required = omp_req;
-            }
-            if presence.is_present() {
-                // An Xcode-tools request (or a Settings retry) that finished meanwhile.
-                if item.phase != "running" {
-                    item.phase = "present";
-                    item.failure = None;
-                }
-                found.push(id);
-            }
-            item.presence = Some(presence);
-        }
-        part.detection = Some(detection);
-    }
-    for id in &found {
-        with_ledger(tools, |ledger| ledger.clear(id));
+        part.item("omp").required = omp_req;
     }
     for id in ITEMS {
-        if phase(tools, id) == "checking" && !found.contains(&id) {
-            let back_off = automatic(id) && tools.opts.automatic && !may_attempt(tools, id);
-            with_item(tools, id, |item| {
-                item.phase = if back_off { "backoff" } else { "idle" };
-            });
-        }
+        apply_presence(tools, id, detection.presence(id));
     }
+    tools.setup.borrow_mut().detection = Some(detection);
     emit(tools);
     if omp_changed {
         tools.changed("omp");
@@ -1550,6 +1628,18 @@ pub async fn start(tools: &Rc<Tools>) {
                 detect(&tools).await;
                 if installs {
                     run_required(&tools, &ctx, false, true).await;
+                    // Another backend can open the first tab, but an existing OMP
+                    // below this release's floor cannot run even its update check.
+                    if !item_required(&tools, "omp")
+                        && matches!(presence(&tools, "omp"), Some(Presence::Outdated { .. }))
+                        && tools.opts.scheduled.omp
+                        && tools.auto_update()
+                        && super::ipc::omp_enabled(Some(tools.opts.user_data.clone().into()))
+                            .await
+                            .unwrap_or(false)
+                    {
+                        run_optional(&tools, &ctx, &["omp"], false).await;
+                    }
                 }
                 Ok(Value::Null)
             })

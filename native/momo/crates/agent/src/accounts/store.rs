@@ -1,6 +1,7 @@
 //! Core account registry, per-account isolation, CLI login/import management,
 //! and orchestration configuration store.
 
+mod reconsent;
 mod role_sync;
 
 use crate::relock::Relock;
@@ -732,7 +733,7 @@ impl AccountRegistry {
                 if matches_target {
                     matched = true;
                     let before = std::mem::replace(&mut acct.cached_models, normalized.clone());
-                    let previous_providers = acct.catalog.omp_providers.take();
+                    let previous_providers = acct.catalog.omp_providers.clone();
                     self.refresh_omp_profile(acct);
                     if acct.catalog.omp_providers != previous_providers
                         || acct.cached_models != before
@@ -915,10 +916,18 @@ impl AccountRegistry {
                 next_secret = None;
             }
             if let Some(rel) = &next_dir
-                && let Ok(dir) = resolve_isolated_dir(&self.user_data, rel)
-                && cleanup::remove_profile(&self.user_data, &dir).is_ok()
+                && let Ok(dir) = resolve_isolated_dir_verified(&self.user_data, rel)
             {
-                next_dir = None;
+                // A busy profile can reach deletion for the first time here.
+                if rel
+                    .strip_prefix("omp/")
+                    .is_some_and(|id| Some(id) == item.account_id.as_deref())
+                {
+                    reconsent::preserve(&dir);
+                }
+                if cleanup::remove_profile(&self.user_data, &dir).is_ok() {
+                    next_dir = None;
+                }
             }
             if next_secret.is_none() && next_dir.is_none() {
                 cleaned += 1;
@@ -1606,7 +1615,20 @@ impl AccountRegistry {
         let active = relative_dir
             .as_deref()
             .and_then(|rel| resolve_isolated_dir_verified(&self.user_data, rel).ok())
-            .map(|dir| registered(&dir))
+            .map(|dir| {
+                let active = registered(&dir);
+                if active.contains("google-ai-ultra")
+                    && !account
+                        .catalog
+                        .omp_providers
+                        .as_ref()
+                        .is_some_and(|old| old.contains("google-ai-ultra"))
+                {
+                    let _lock = self.cleanup_lock.relock();
+                    reconsent::clear_after_login(&dir);
+                }
+                active
+            })
             .unwrap_or_default();
         // Older cores and already-running sessions can publish ambient Bedrock and Apple's
         // on-device model, and an older core stored them.
@@ -3862,6 +3884,17 @@ impl AccountRegistry {
         }
 
         if let Some(dir) = &verified_dir
+            && matches!(
+                removed.storage_spec,
+                AccountStorageSpec::OmpProfile { isolated: true, .. }
+            )
+        {
+            let _lock = self.cleanup_lock.relock();
+            if verify_no_symlink_escape(&self.user_data, dir).is_ok() {
+                reconsent::preserve(dir);
+            }
+        }
+        if let Some(dir) = &verified_dir
             && let Err(err) = cleanup::remove_dir(&self.user_data, dir, delete, sleep)
         {
             pending_dir = removed.storage_spec.relative_dir().map(str::to_owned);
@@ -4028,8 +4061,20 @@ impl AccountRegistry {
         let mut guard = self.state.relock();
         self.ensure_accounts_loaded(&mut guard)?;
         let mut next_doc = guard.accounts_doc.clone();
+        let isolated_omp = match &account.storage_spec {
+            AccountStorageSpec::OmpProfile {
+                isolated: true,
+                relative_dir: Some(rel),
+            } => Some(resolve_isolated_dir_verified(&self.user_data, rel)?),
+            _ => None,
+        };
         next_doc.accounts.push(account);
         self.commit_accounts(&mut guard, next_doc)?;
+        // Consume only on successful registration, before readers can open the profile.
+        if let Some(dir) = isolated_omp {
+            let _lock = self.cleanup_lock.relock();
+            reconsent::seed(&dir);
+        }
         Ok(())
     }
 

@@ -8,6 +8,7 @@ import {
 } from "../shared/ipc-types";
 import { createOmpApi, type OmpTransport } from "../shared/omp-api";
 import { describePreloadFailure } from "../shared/preload-failure";
+import { PREVIEW_VAULT } from "../shared/preview";
 
 /** A model range uses the Files viewer's existing authenticated binary channel. */
 export interface ModelRangeReader {
@@ -236,22 +237,22 @@ function push(raw: unknown): void {
 	if (set) for (const listener of [...set]) listener(message.args[0]);
 }
 
+/** Neither native rejections nor error replies may echo a vault request into the page's diagnostics. */
+function invokeFailure(channel: string, kind: string, error: unknown): never {
+	diagnostics.calls.failed++;
+	const safe = channel === PREVIEW_VAULT ? new Error("Preview vault operation failed") : error;
+	note(`invoke ${channel} ${kind}`, safe);
+	throw safe;
+}
+
 let sends: Promise<unknown> = Promise.resolve();
 const transport: OmpTransport = {
 	async invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
 		diagnostics.calls.invokes++;
 		const answer = decode(
-			await call("invoke", { channel, args }).catch(error => {
-				diagnostics.calls.failed++;
-				note(`invoke ${channel} failed`, error);
-				throw error;
-			}),
+			await call("invoke", { channel, args }).catch(error => invokeFailure(channel, "failed", error)),
 		) as { value?: T; error?: { message: string } };
-		if (answer.error) {
-			diagnostics.calls.failed++;
-			note(`invoke ${channel} answered with an error`, answer.error.message);
-			throw new Error(answer.error.message);
-		}
+		if (answer.error) invokeFailure(channel, "answered with an error", new Error(answer.error.message));
 		diagnostics.calls.answered++;
 		return answer.value as T;
 	},

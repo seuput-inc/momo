@@ -503,6 +503,13 @@ pub struct HostWorkerBudget {
     pub total_bytes: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkerKind {
+    Code,
+    Light,
+    Maintenance,
+}
+
 impl HostWorkerBudget {
     /// A quarter of RAM stays the system's and the apps'; each worker takes `WORKER_MEM` of the rest, at most one per
     /// core. What is free now caps growth (an eighth of RAM kept free), a pressure warning holds the count where it is
@@ -536,6 +543,19 @@ impl HostWorkerBudget {
     /// Whether one more worker (`light` or coding) may start now.
     pub fn admits(&self, light: bool) -> bool {
         self.active < if light { self.light } else { self.code }
+    }
+
+    /// A fresh system task may pass the one occupied slot only if one full worker
+    /// still fits above the same reserve as normal growth. The absolute load check
+    /// matters because pressure budgets are recomputed from active on every poll.
+    pub(crate) fn admits_worker(&self, kind: WorkerKind) -> bool {
+        self.admits(kind == WorkerKind::Light)
+            || (kind == WorkerKind::Maintenance
+                && self.pressure != MemoryPressure::Normal
+                && self.active == 1
+                && self.code == 1
+                && self.available_bytes <= self.total_bytes
+                && self.available_bytes.saturating_sub(self.total_bytes / 8) >= WORKER_MEM)
     }
 
     /// Coding worker slots still free.

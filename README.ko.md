@@ -98,7 +98,7 @@
 - **macOS 14 이상(Apple Silicon)** — `momo-mac-arm64.dmg`를 열고 Momo를 응용 프로그램 폴더로 옮기세요. Momo는 자체 서명했으며 Apple 공증을 받지 않았습니다. 첫 실행이 차단되면 경고를 닫고 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기**를 선택하세요.
 - **Windows 10/11 x64** — `momo-windows-setup.exe`를 실행하세요. 설치 파일은 서명되지 않았습니다. SmartScreen 경고가 뜨면 검증한 파일에 한해 **추가 정보 → 실행**을 선택하세요. 스마트 앱 컨트롤이 설치를 차단할 경우 앱별 예외를 설정할 수 없습니다.
 
-사용할 CLI에 로그인하거나 Direct API 키를 추가하세요. `omp`를 선택하면 Momo에서 설치할 수 있습니다. 프로젝트를 열기 전에 도구 권한을 확인하세요. 선택한 런타임과 연결한 서비스에 프롬프트, 첨부 파일, 도구 실행 결과가 전달될 수 있습니다.
+사용할 CLI에 로그인하거나 Direct API 키를 추가하세요. OMP 세션에는 [omp 19.9.0 이상](src/shared/omp-minimum.json)과 Bun 1.4.4 이상이 필요합니다. 필요한 경우 Momo가 [검증된 omp 버전](src/shared/omp-tested.json)을 설치합니다. 프로젝트를 열기 전에 도구 권한을 확인하세요. 선택한 런타임과 연결한 서비스에 프롬프트, 첨부 파일, 도구 실행 결과가 전달될 수 있습니다.
 
 ### 로컬 데이터
 
@@ -130,7 +130,7 @@ bun run dev
 ## 문서
 
 - [모바일 웹](docs/mobile-web.ko.md) · [원격 기기](docs/remote-devices.ko.md) · [업데이트](docs/updates.ko.md) · [문제 해결](docs/troubleshooting.ko.md) · [Windows 개발 환경](docs/windows-dev.md)
-- [작업 보드](docs/work-board-design.md) · [작업상자](docs/work-card-design.md) · [시각 자료](docs/design/a2ui.md) · [개발 규칙](AGENTS.md) · [변경 기록](CHANGELOG.md) · [v0.18.71](CHANGELOG.md#01871---2026-12-31)
+- [작업 보드](docs/work-board-design.md) · [작업상자](docs/work-card-design.md) · [시각 자료](docs/design/a2ui.md) · [개발 규칙](AGENTS.md) · [변경 기록](CHANGELOG.md) · [v0.18.75](CHANGELOG.md#01875---2027-01-01)
 
 ## 기여 · 보안 · 라이선스
 

@@ -416,6 +416,16 @@ describe("one capability per action", () => {
 		]);
 	});
 
+	it("keeps the 19.9 media and read helpers scoped to their consumers", () => {
+		expect(turnedOffBy("AgentSession.getEvalPreludes")).toEqual(["imageSubscription"]);
+		expect(turnedOffBy(`${AGENT}/tools/media-speech#resolveSpeechCandidates`)).toEqual(["readAloud"]);
+		for (const helper of ["splitPathAndSel", "splitUrlScheme"])
+			expect(turnedOffBy(`@oh-my-pi/pi-utils#${helper}`)).toContain("streamMetadata");
+		const roles = turnedOffBy(`${AGENT}/config/model-roles#roleCandidatePool`);
+		for (const feature of ["imageGeneration", "models", "providers", "providerLogout"])
+			expect(roles).not.toContain(feature);
+	});
+
 	it("needs neither backend MCP persistence nor a managed-skill writer", () => {
 		const modules = Object.values(REQUIREMENTS).flatMap(requirement => Object.keys(requirement.modules ?? {}));
 		expect(

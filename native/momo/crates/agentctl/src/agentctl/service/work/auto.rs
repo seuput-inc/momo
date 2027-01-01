@@ -126,7 +126,31 @@ pub(super) struct SavedEnding {
     pub ending: TranscriptEnding,
 }
 
+/// A missing transcript cannot clear a worker, even when the tab has no live typing mark.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WorkerInput {
+    Protected,
+    Unknown,
+    Automated,
+}
+
+impl WorkerInput {
+    pub(super) fn protected(self) -> bool {
+        self != Self::Automated
+    }
+}
+
 impl SavedEnding {
+    pub(super) fn input(&self) -> WorkerInput {
+        if self.empty {
+            WorkerInput::Unknown
+        } else if self.ending.person_prompted {
+            WorkerInput::Protected
+        } else {
+            WorkerInput::Automated
+        }
+    }
+
     pub(super) fn closed_by(&self, otherwise: &'static str) -> &'static str {
         if self.ending.stop_reason.as_deref() == Some("stop")
             && !matches!(
@@ -745,15 +769,15 @@ impl AgentControl {
                 WorkerLink::Unknown
             };
             let spawned = tab.agent_worker && link.candidate();
-            let recovered;
-            let tab = if (item_finished == Some(true) || spawned)
+            let before_first_turn = !tab.restored && tab.last_run.is_none();
+            let receipt_only = before_first_turn && tab.recovered_live_worker();
+            let sleeping = before_first_turn
+                && (item_finished == Some(true) || spawned)
                 && tab.agent_worker
-                && !tab.restored
                 && tab.status == TabStatus::Asleep
-                && tab.last_run.is_none()
-                && tab.close_turn.as_ref().is_some_and(|turn| turn.turn == 0)
-                && !self.mailbox.knows(&tab.tab_id)
-            {
+                && tab.close_turn.as_ref().is_some_and(|turn| turn.turn == 0);
+            let recovered;
+            let tab = if (receipt_only || sleeping) && !self.mailbox.knows(&tab.tab_id) {
                 recovered = ControlTab {
                     restored: true,
                     ..tab.clone()
@@ -875,7 +899,9 @@ impl AgentControl {
             }
             if tab.restored {
                 let mut mem = self.mem();
-                if let Some(receipt) = receipt.filter(|_| facts.idle && facts.settled) {
+                if let Some(receipt) = receipt.filter(|_| {
+                    facts.idle && facts.settled && (saved_done || (!bot && item_finished.is_none()))
+                }) {
                     if mem
                         .restored_reports
                         .insert(tab.tab_id.clone(), receipt)
@@ -886,6 +912,11 @@ impl AgentControl {
                 } else {
                     mem.restored_reports.remove(&tab.tab_id);
                 }
+            }
+            // A recovered live id is evidence for accounting only. Do not
+            // re-report, collect or retire it on the strength of that id.
+            if receipt_only {
+                continue;
             }
             // A bot may close an item or merge while its worker is still
             // running. Neither operation is a delivery receipt for that turn.
@@ -1124,11 +1155,7 @@ impl AgentControl {
         }
         if tab.restored && tab.last_run.is_none() && !self.mailbox.knows(&tab.tab_id) {
             let saved = self.saved_ending(tab).await;
-            if saved.empty
-                || saved.ending.person_prompted
-                || saved.ending.waiting
-                || !saved.ending.replied
-            {
+            if saved.input().protected() || saved.ending.waiting || !saved.ending.replied {
                 return Ok(false);
             }
             self.mailbox.seed(&tab.tab_id, saved.dispatch);
@@ -1449,6 +1476,7 @@ impl AgentControl {
         tab: &ControlTab,
         saved: &SavedEnding,
         answer: &str,
+        saved_done: bool,
         receipts: &Receipts,
     ) -> bool {
         use crate::agentctl::journal::items::worker_session_key;
@@ -1461,35 +1489,51 @@ impl AgentControl {
         if saved.dispatch == 0
             || tab.device.is_some()
             || caller.device.is_some()
-            || tab.opened_by_session.as_deref() != Some(opener)
+            || !tab.report_opener(caller)
             || self.host.state().parent_of(&tab.tab_id) != Some(caller.tab_id.as_str())
             || self.owed(tab)
         {
             return false;
         }
+        let original = tab.opened_by_session.as_deref().unwrap_or(opener);
         if saved.ending.delivered {
             // A tool result alone does not identify the recipient after a handoff.
+            if !saved_done {
+                return false;
+            }
             return self.bots().all().iter().any(|bot| {
                 bot.workers.iter().any(|w| {
                     w.device.is_none()
                         && self.worker_opened_by_bot(bot, w)
                         && same_worker_session(tab, &w.session)
-                        && w.opened_by_session.as_deref() == Some(opener)
+                        && w.opened_by_session.as_deref() == Some(original)
                 })
             }) || self
                 .send_outbox
                 .as_ref()
-                .is_some_and(|outbox| outbox.opened_worker(opener, None, worker));
+                .is_some_and(|outbox| outbox.opened_worker(original, None, worker));
         }
         let dispatch = format!("d{}", saved.dispatch);
         let text = cut(answer, MESSAGE_MAX_CHARS);
         let report = |sender: &str, receiver: &str| {
             super::super::messages::report_id(&[sender, receiver, "done", &dispatch, &text])
         };
-        let id = report(worker, opener);
-        self.host
-            .outbox()
-            .is_some_and(|outbox| outbox.delivered_done_id(&id))
+        // Regular chats have no bot or board record for retirement_delivery.
+        // Their automatic done receipt still identifies the exact dispatch.
+        let id = report(worker, original);
+        let delivered = self.host.outbox().is_some_and(|outbox| {
+            outbox.delivered_done_id(&id)
+                || (original != opener && outbox.delivered_done_id(&report(worker, opener)))
+        });
+        if !saved_done {
+            return delivered
+                && saved.ending.last.as_deref() == Some(answer)
+                && saved.ending.replied
+                && !saved.ending.waiting
+                && !saved.input().protected()
+                && saved.ending.stop_reason.as_deref() == Some("stop");
+        }
+        delivered
             || receipts
                 .get(&worker_session_key(None, opener))
                 .is_some_and(|ids| ids.contains(&id))
@@ -1548,9 +1592,9 @@ impl AgentControl {
         // Asleep tabs already supplied their entire history. A failed read is
         // not evidence that nobody typed into a restored session.
         let restored_touched = tab.restored
-            && (((asleep || tab.last_run.is_none())
-                && transcript.as_ref().is_none_or(|read| read.empty))
-                || ending.as_ref().is_some_and(|e| e.person_prompted));
+            && transcript.as_ref().is_none_or(|read| {
+                read.input().protected() && (!read.empty || asleep || tab.last_run.is_none())
+            });
         let saved_done = tab.restored
             && !self.mailbox.knows(&tab.tab_id)
             && match (
@@ -1619,10 +1663,11 @@ impl AgentControl {
                 s.last.dispatch == dispatch
                     && matches!(s.last.kind, MailKind::Done | MailKind::Review)
             });
-        let receipt = (saved_done
+        let receipt = (tab.restored
+            && !self.mailbox.knows(&tab.tab_id)
             && tab.last_run.is_none()
             && transcript.as_ref().is_some_and(|saved| {
-                self.restored_delivery(caller, tab, saved, &answer, receipts)
+                self.restored_delivery(caller, tab, saved, &answer, saved_done, receipts)
             }))
         .then(|| RestoredReport {
             worker: tab.pin(),
@@ -1817,7 +1862,7 @@ impl AgentControl {
         // report on a catalog read. Asleep tabs supplied it in auto_close_facts.
         if tab.restored && tab.status != TabStatus::Asleep {
             let saved = self.saved_ending(tab).await;
-            if saved.empty || saved.ending.person_prompted || saved.ending.waiting {
+            if saved.input().protected() || saved.ending.waiting {
                 return Ok(());
             }
         }

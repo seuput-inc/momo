@@ -135,6 +135,48 @@ pub struct SettleOwed {
 pub(super) const CLOSED_OPENERS_KEPT: usize = 1000;
 pub(super) const CLOSED_TURNS_KEPT: usize = 128;
 
+impl ControlTab {
+    // Core recovery restores liveId and liveOpener together. The pool then knows
+    // the parent, but the new control service has no in-memory delivery history.
+    fn recovered_live_worker(&self) -> bool {
+        self.agent_worker
+            && self.status == types::TabStatus::Ready
+            && self.former_ids.first() == Some(&self.tab_id)
+            && self.close_turn.as_ref().is_some_and(|turn| turn.turn == 0)
+    }
+
+    // Compare only local file spellings. Never resolve links or probe paths
+    // while checking the queue, and keep native conversation ids opaque.
+    fn report_opener(&self, parent: &ControlTab) -> bool {
+        let (Some(saved), Some(current)) = (
+            self.opened_by_session.as_deref(),
+            parent.session_path.as_deref(),
+        ) else {
+            return false;
+        };
+        // Core initializes the session generation to the entry sequence and
+        // advances it when the tab leaves the conversation, even if it returns
+        // to the same file. A later sweep must not re-pin the old delivery.
+        if [self, parent].iter().any(|tab| {
+            tab.session_moved
+                || matches!((&tab.close_turn, tab.session_generation),
+                (Some(turn), Some(generation)) if turn.entry != generation)
+        }) {
+            return false;
+        }
+        if saved == current {
+            return !saved.is_empty();
+        }
+        if !saved.ends_with(".jsonl") || !current.ends_with(".jsonl") {
+            return false;
+        }
+        let path = std::path::Path::new(saved);
+        (path.is_absolute() && path == std::path::Path::new(current))
+            || host::windows_session_path(saved)
+                .is_some_and(|a| host::windows_session_path(current).as_ref() == Some(&a))
+    }
+}
+
 // A verified report from before the relaunch. This is only a settlement
 // receipt: it must not re-post mail or authorize collection or deletion.
 struct RestoredReport {
@@ -710,27 +752,30 @@ impl AgentControl {
         let Some(tab) = state.tabs.iter().find(|t| t.tab_id == child) else {
             return false;
         };
-        let matches = tab.restored
+        let matches = (tab.restored || tab.recovered_live_worker())
             && matches!(
                 tab.status,
                 types::TabStatus::Ready | types::TabStatus::Asleep
             )
             && tab.last_run.is_none()
             && tab.close_turn == saved.turn
+            && !text::waits(tab)
             && !tab.busy
             && !tab.setup_pending
             && !tab.session_moved
             && !tab.user_touched
             && !tab.recovering()
             && tab.pin() == saved.worker
-            && state.tabs.iter().any(|t| {
-                t.tab_id == parent
-                    && t.pin() == saved.opener
-                    && t.session_path == tab.opened_by_session
-            });
+            && state
+                .tabs
+                .iter()
+                .any(|t| t.tab_id == parent && t.pin() == saved.opener && tab.report_opener(t));
         drop(mem);
         // Once a new dispatch is issued, only its live receipt can settle it.
-        matches && !self.mailbox.knows(child) && self.mailbox.state(child, parent).is_none()
+        matches
+            && !self.worker_revoked(tab)
+            && !self.mailbox.knows(child)
+            && self.mailbox.state(child, parent).is_none()
     }
 
     /// `released`: a tab closed. `session`: the saved session it held, when nobody closed it through the control tools
@@ -2674,7 +2719,7 @@ async fn call_method(call: Call) -> Result<Reply, Fault> {
                 reply(control.items_query(request).await)
             }
         }
-        // A paired device asks for a bot's home chat by name (`host.bots.home`): refused unless that device may reach it.
+        // A paired device asks for a bot's home chat by name (`host.bots.home`).
         "botHome" => reply(
             control
                 .message_bot_home(

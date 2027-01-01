@@ -175,16 +175,9 @@ pub(crate) fn update_options() -> Value {
         options["mode"] = "relaunch".into();
     }
     #[cfg(windows)]
-    if let Some(root) = std::env::var_os("LOCALAPPDATA")
-        .filter(|s| !s.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .map(|p| std::path::PathBuf::from(p).join("AppData/Local"))
-        })
-    {
+    if let Some(root) = crate::update_setup::cache_dir() {
         options["mode"] = "automatic".into();
-        options["cache"] = json!(root.join("momo-updater"));
+        options["cache"] = json!(root);
     }
     let mut state = UPDATES.lock().expect("updates");
     // The unpackaged test host can exercise the complete restart path with an
@@ -407,6 +400,21 @@ fn verify_installer(p: &Value) -> Result<Value, WireError> {
             ));
         }
         installer["app"] = reply["staged"].clone();
+    }
+    #[cfg(windows)]
+    if crate::runtime().packaged
+        && p["mode"] == "automatic"
+        && p["local"] != true
+        && let Err(error) = crate::update_repair::remember(
+            &crate::runtime().user_data,
+            &crate::ipc_router::app_version(&crate::runtime().app_package),
+            p,
+        )
+    {
+        crate::log::log(
+            "update.repairRecordFailed",
+            json!({"reason":error.to_string()}),
+        );
     }
     let mut state = UPDATES.lock().expect("updates");
     state.status = installer["info"].clone();

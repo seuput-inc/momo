@@ -513,31 +513,16 @@ fn minutes(ms: u64) -> String {
 }
 
 fn wait_line(w: &Waiting, size: usize, weight: usize, kind: &str) -> String {
-    if let Some(reason) = w.pressure
-        && w.ahead == 0
-        && size.saturating_sub(w.holders.len()) >= weight
-    {
-        return format!(
-            "momo: waiting before starting {kind} work: {}\n",
-            reason.label()
-        );
-    }
     if !w.low_disk.is_empty() {
-        let disks: Vec<String> = w
-            .low_disk
-            .iter()
-            .map(|d| {
-                format!(
-                    "{} free on {} (needs {})",
-                    crate::watch::gb(d.free),
-                    d.path,
-                    crate::watch::gb(d.need)
-                )
-            })
-            .collect();
         return format!(
             "momo: waiting for disk space before starting {kind} work: {}; work already running goes on\n",
-            disks.join(", ")
+            w.description()
+        );
+    }
+    if w.pressure.is_some() && w.ahead == 0 && size.saturating_sub(w.holders.len()) >= weight {
+        return format!(
+            "momo: waiting before starting {kind} work: {}\n",
+            w.description()
         );
     }
     let now = heavy::now_ms();
@@ -553,9 +538,13 @@ fn wait_line(w: &Waiting, size: usize, weight: usize, kind: &str) -> String {
             )
         })
         .collect();
+    let blocker = w
+        .blocked_by
+        .as_ref()
+        .map_or_else(String::new, |job| format!(", blocked by {job}"));
     let (sep, pressure) = w.pressure.map_or(("", ""), |reason| ("; ", reason.label()));
     format!(
-        "momo: waiting for a {kind} slot; {} ahead in the queue{sep}{pressure}; held by {}\n",
+        "momo: waiting for a {kind} slot; {} ahead in the queue{blocker}{sep}{pressure}; held by {}\n",
         w.ahead,
         if holders.is_empty() {
             "nobody yet".into()
@@ -918,6 +907,9 @@ fn heavy_command(parsed: &Parsed) -> i32 {
                 let pids: Vec<String> = status.queue.iter().map(u32::to_string).collect();
                 let _ = writeln!(out, "  waiting: {}", pids.join(", "));
             }
+            for waiter in &status.waiters {
+                let _ = writeln!(out, "    {waiter}");
+            }
             for d in &status.disk {
                 let _ = writeln!(
                     out,
@@ -927,7 +919,7 @@ fn heavy_command(parsed: &Parsed) -> i32 {
                     crate::watch::gb(d.total),
                     if status.admission_limited && d.low() {
                         format!(
-                            "; under the {} new heavy work needs, so it waits",
+                            "; under the {} floor for unmetered work",
                             crate::watch::gb(d.need)
                         )
                     } else {
@@ -1013,6 +1005,7 @@ mod tests {
                 session: None,
             }],
             low_disk: vec![],
+            blocked_by: None,
             pressure: Some(heavy::WaitReason::HostLoad),
         };
         let full = wait_line(&waiting, 1, 1, "heavy");

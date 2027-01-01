@@ -204,6 +204,177 @@ pub(super) fn isolated_registry(profile: impl AsRef<std::path::Path>) -> Account
         .with_host_home(profile.join("fixture-host"))
 }
 
+pub(super) fn isolated_account(reg: &AccountRegistry) -> (String, PathBuf) {
+    let id = reg
+        .add_omp(AddOmpRequest {
+            label: "fixture".into(),
+            mode: OmpAddMode::Isolated,
+        })
+        .account
+        .unwrap()
+        .id;
+    let dir = reg.user_data().join("accounts/omp").join(&id);
+    assert!(dir.is_dir());
+    (id, dir)
+}
+
+const ULTRA_MARKER: &str = "google-ai-ultra-reconsent.json";
+const ULTRA_PENDING: &str = "accounts/omp/.google-ai-ultra-reconsent.json";
+
+#[tokio::test]
+async fn ultra_reconsent_crosses_one_isolated_profile_without_a_login_hint() {
+    let root = tempfile::tempdir().unwrap();
+    let reg = Arc::new(isolated_registry(root.path()));
+    let (id, dir) = isolated_account(&reg);
+    fs::write(
+        dir.join(ULTRA_MARKER),
+        br#"{"email":"first@example.invalid"}"#,
+    )
+    .unwrap();
+    assert!(reg.remove_after_release(id).await.ok);
+    assert!(!dir.exists());
+    let pending = root.path().join(ULTRA_PENDING);
+    assert_eq!(fs::read(&pending).unwrap(), b"{}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&pending).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let reg = isolated_registry(root.path());
+    assert!(
+        reg.add_omp(AddOmpRequest {
+            label: "Host".into(),
+            mode: OmpAddMode::ExistingHost,
+        })
+        .ok
+    );
+    let (id, next) = isolated_account(&reg);
+    // Stock reads any object as consent and sets login_hint only for a nonempty email.
+    let seeded: serde_json::Value =
+        serde_json::from_slice(&fs::read(next.join(ULTRA_MARKER)).unwrap()).unwrap();
+    assert_eq!(seeded, json!({}));
+    assert!(!pending.exists());
+    // Closing before a fresh failure cannot renew the same request.
+    assert!(reg.remove(&id).ok);
+    assert!(!isolated_account(&reg).1.join(ULTRA_MARKER).exists());
+}
+
+#[test]
+fn ultra_reconsent_sanitizes_a_pending_email_and_accepts_a_new_stock_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let reg = isolated_registry(root.path());
+    let pending = root.path().join(ULTRA_PENDING);
+    fs::create_dir_all(pending.parent().unwrap()).unwrap();
+    fs::write(&pending, br#"{"email":"old@example.invalid"}"#).unwrap();
+    let (id, dir) = isolated_account(&reg);
+    let marker = dir.join(ULTRA_MARKER);
+    assert_eq!(fs::read(&marker).unwrap(), b"{}\n");
+    assert!(!pending.exists());
+
+    // Stock overwrites even an anonymous request with compact JSON on a new failure.
+    fs::write(marker, b"{}").unwrap();
+    assert!(reg.remove(&id).ok);
+    assert_eq!(fs::read(pending).unwrap(), b"{}");
+}
+
+#[test]
+fn ultra_reconsent_waits_for_the_last_profile_user_before_deferred_cleanup() {
+    let root = tempfile::tempdir().unwrap();
+    let reg = isolated_registry(root.path());
+    let (id, dir) = isolated_account(&reg);
+    let reader = reg.use_profile(&id).unwrap();
+    let result = reg.remove_with(&id, None, |_| panic!("busy profile"), |_| {});
+    assert!(!result.ok);
+    fs::write(dir.join(ULTRA_MARKER), b"{}").unwrap();
+    drop(reader);
+    assert_eq!(reg.sweep_pending_cleanups(), 1);
+    assert!(isolated_account(&reg).1.join(ULTRA_MARKER).is_file());
+}
+
+#[test]
+fn ultra_reconsent_rejects_invalid_or_expired_files_in_both_locations() {
+    let root = tempfile::tempdir().unwrap();
+    let reg = isolated_registry(root.path());
+    let pending = root.path().join(ULTRA_PENDING);
+    let oversized = format!("{{}}{}", " ".repeat(8192));
+    for body in [
+        "broken",
+        "[]",
+        r#"{"email":42}"#,
+        r#"{"email":null}"#,
+        r#"{"other":true}"#,
+        &oversized,
+        "{}",
+    ] {
+        let write = |path: &Path| {
+            fs::write(path, body).unwrap();
+            if body == "{}" {
+                fs::File::options()
+                    .write(true)
+                    .open(path)
+                    .unwrap()
+                    .set_modified(std::time::SystemTime::now() - Duration::from_secs(1801))
+                    .unwrap();
+            }
+        };
+        let (id, dir) = isolated_account(&reg);
+        write(&dir.join(ULTRA_MARKER));
+        assert!(reg.remove(&id).ok);
+        assert!(!pending.exists());
+        write(&pending);
+        assert!(!isolated_account(&reg).1.join(ULTRA_MARKER).exists());
+        assert!(!pending.exists());
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn ultra_reconsent_never_follows_marker_symlinks() {
+    let root = tempfile::tempdir().unwrap();
+    let reg = isolated_registry(root.path());
+    let (id, dir) = isolated_account(&reg);
+    let target = root.path().join("unrelated");
+    let pending = root.path().join(ULTRA_PENDING);
+    fs::write(&target, b"{}").unwrap();
+    std::os::unix::fs::symlink(&target, dir.join(ULTRA_MARKER)).unwrap();
+    assert!(reg.remove(&id).ok);
+    assert!(!pending.exists());
+    std::os::unix::fs::symlink(&target, &pending).unwrap();
+    assert!(!isolated_account(&reg).1.join(ULTRA_MARKER).exists());
+    assert!(!pending.is_symlink());
+    assert_eq!(fs::read(target).unwrap(), b"{}");
+}
+
+#[test]
+fn ultra_reconsent_only_survives_removal_without_credentials() {
+    for provider in [Some("google-ai-ultra"), Some("anthropic"), None] {
+        let root = tempfile::tempdir().unwrap();
+        let reg = isolated_registry(root.path());
+        let (id, dir) = isolated_account(&reg);
+        let db = rusqlite::Connection::open(dir.join("agent.db")).unwrap();
+        db.execute_batch("CREATE TABLE auth_credentials(provider TEXT, disabled_cause TEXT);")
+            .unwrap();
+        if let Some(provider) = provider {
+            db.execute("INSERT INTO auth_credentials VALUES (?1,NULL)", [provider])
+                .unwrap();
+        }
+        drop(db);
+        fs::write(dir.join(ULTRA_MARKER), b"{}").unwrap();
+        let pending = root.path().join(ULTRA_PENDING);
+        if provider == Some("google-ai-ultra") {
+            fs::write(&pending, b"{}").unwrap();
+            reg.list().unwrap();
+            assert!(!pending.exists());
+            fs::write(&pending, b"{}").unwrap();
+        }
+        assert!(reg.remove(&id).ok);
+        assert_eq!(pending.exists(), provider.is_none());
+    }
+}
+
 #[tokio::test]
 async fn fresh_install_returns_zero_accounts_and_probe_host_never_auto_registers() {
     let profile = tempfile::tempdir().unwrap();

@@ -12,10 +12,8 @@ export interface NextPromptView {
 	/** The bridge reports suggestions on for THIS tab (a paired host's tab follows the host's pref).
 	 * false while unknown or unsupported: the legacy `next-prompt` widget path stays. */
 	builtin: boolean;
-	/** The session's best candidate (the placeholder), only while the tab is ready and idle. */
-	best?: string;
-	/** The other candidates, shown as chips. */
-	chips: readonly string[];
+	/** Ranked suggestions, starting with the placeholder. */
+	candidates: readonly string[];
 	/** Inline completion is effective for this tab. */
 	inline: boolean;
 	/** The last failure, cleared by the next success; only while the built-in is on. */
@@ -41,7 +39,7 @@ function cancelInlineRequest(rpc: TabRpc): void {
 	void rpc.command({ type: "cancel_next_prompt", scope: "inline" }).catch(() => {});
 }
 
-const NO_CHIPS: readonly string[] = [];
+const NO_CANDIDATES: readonly string[] = [];
 
 export function useNextPrompt(): NextPromptView {
 	const rpc = useTabRpc();
@@ -55,16 +53,13 @@ export function useNextPrompt(): NextPromptView {
 	const builtin = config?.suggestions === true;
 	const inline = builtin && config?.inline === true;
 	const candidates =
-		status === "ready" && !isStreaming && !(builtin && stored?.widget) ? stored?.candidates : undefined;
-	const best = candidates?.[0];
-	const chips = useMemo(() => (candidates && candidates.length > 1 ? candidates.slice(1) : NO_CHIPS), [candidates]);
+		status === "ready" && !isStreaming && stored && builtin !== !!stored.widget ? stored.candidates : NO_CANDIDATES;
 	const unavailable = builtin ? (failure ?? undefined) : undefined;
 
 	return useMemo<NextPromptView>(
 		() => ({
 			builtin,
-			best,
-			chips,
+			candidates,
 			inline,
 			unavailable,
 			accepted: () => {},
@@ -85,6 +80,6 @@ export function useNextPrompt(): NextPromptView {
 				}
 			},
 		}),
-		[builtin, best, chips, inline, unavailable, rpc],
+		[builtin, candidates, inline, unavailable, rpc],
 	);
 }

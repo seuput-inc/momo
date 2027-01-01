@@ -163,6 +163,10 @@ pub struct RecordedToolCall {
 pub struct ConversationMessage {
     pub role: ConversationRole,
     pub content: String,
+    /// A steer has no input checkpoint of its own. Keep its receipt on the row so
+    /// it also follows the conversation when the provider renames the journal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) dispatch_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<TurnAttachment>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -173,6 +177,8 @@ pub struct ConversationMessage {
     pub tool_name: Option<String>,
     #[serde(default)]
     pub is_error: bool,
+    #[serde(skip)]
+    pub(crate) preview: Option<crate::agent::tool_output::Preview>,
     /// Local transcript only. Provider request builders select the content and tools explicitly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<Box<ReplyMeta>>,
@@ -200,10 +206,30 @@ impl ConversationMessage {
             return None;
         }
         match message.role.as_str() {
-            "user" => Some(Self::user(message.content.clone())),
+            "user" => {
+                let mut row = Self::user(message.content.clone());
+                if message.attribution.as_deref() == Some("agent") {
+                    row.dispatch_id = Some(crate::agent::journal::dispatch_turn_id(&row.content));
+                }
+                Some(row)
+            }
             "assistant" => Some(Self::assistant(message.content.clone())),
             _ => None,
         }
+    }
+
+    pub(crate) fn user_input(
+        content: String,
+        attachments: Vec<TurnAttachment>,
+        turn_id: Option<&str>,
+    ) -> Self {
+        let mut row = Self::user_with_attachments(content, attachments);
+        if row.attachments.is_empty() {
+            row.dispatch_id = turn_id
+                .filter(|id| crate::agent::journal::dispatch_matches(id, &row.content))
+                .map(str::to_owned);
+        }
+        row
     }
 
     pub fn user(content: impl Into<String>) -> Self {
@@ -216,6 +242,8 @@ impl ConversationMessage {
     ) -> Self {
         Self {
             reply: None,
+            preview: None,
+            dispatch_id: None,
             role: ConversationRole::User,
             content: content.into(),
             attachments,
@@ -229,6 +257,8 @@ impl ConversationMessage {
     pub fn assistant(content: impl Into<String>) -> Self {
         Self {
             reply: None,
+            preview: None,
+            dispatch_id: None,
             role: ConversationRole::Assistant,
             content: content.into(),
             attachments: Vec::new(),
@@ -245,6 +275,8 @@ impl ConversationMessage {
     ) -> Self {
         Self {
             reply: None,
+            preview: None,
+            dispatch_id: None,
             role: ConversationRole::Assistant,
             content: content.into(),
             attachments: Vec::new(),
@@ -263,6 +295,8 @@ impl ConversationMessage {
     ) -> Self {
         Self {
             reply: None,
+            preview: None,
+            dispatch_id: None,
             role: ConversationRole::Tool,
             content: output.into(),
             attachments: Vec::new(),
@@ -445,6 +479,13 @@ pub const fn default_model(provider: DirectApiProvider) -> Option<&'static str> 
     }
 }
 
+/// An app-wide helper must name its provider (e.g. "anthropic:claude-haiku-4-5").
+/// A per-session option is already scoped to its adapter.
+fn summary_model_for(provider: DirectApiProvider, setting: &str) -> Option<&str> {
+    let (owner, model) = setting.split_once(':')?;
+    (owner == provider.to_string()).then_some(model)
+}
+
 /// Resolves the streaming endpoint URL for `provider` and optional custom `base_url`.
 pub fn resolve_endpoint_url(provider: DirectApiProvider, base_url: Option<&str>) -> String {
     let suffix = match provider {
@@ -504,6 +545,16 @@ pub fn build_http_request_with_sub_provider(
     model_override: Option<&str>,
     sub_provider: Option<&str>,
 ) -> Result<DirectApiHttpRequest, AgentError> {
+    // Standalone calls lack tier metadata. Keep the changing loader last, as
+    // Toolset does, and sort the other definitions without touching live tiers.
+    fn key(tool: &ToolSchema) -> (bool, &str) {
+        (tool.name == "load_tools", &tool.name)
+    }
+    let mut ordered = std::borrow::Cow::Borrowed(tools);
+    if !tools.is_sorted_by(|a, b| key(a) <= key(b)) {
+        ordered.to_mut().sort_by(|a, b| key(a).cmp(&key(b)));
+    }
+    let tools = ordered.as_ref();
     build_request(
         provider,
         spec,
@@ -684,6 +735,17 @@ fn build_request(
                 tools,
                 max_tokens,
             );
+            // Route related turns consistently despite live memory, background
+            // notes and discovery. The provider validates the actual prefix.
+            // Custom gateways need not support Responses cache routing.
+            if prefix.conversation && !spec.ephemeral && base_url.is_none() {
+                let account = spec.account_id.as_deref().unwrap_or(&spec.session_id);
+                let standing = spec.system_prompt.as_deref().unwrap_or_default();
+                let stable = &standing[..prefix.system_bytes];
+                body["prompt_cache_key"] = Value::from(crate::sha256_hex(
+                    format!("momo:{}:{account}{stable}", account.len()).as_bytes(),
+                ));
+            }
             insert_service_tier(&mut body, spec.speed.openai_service_tier());
             body
         }
@@ -2576,9 +2638,10 @@ impl DirectSessionRuntime {
         };
         let size = |view: &ContextProjection| view.tokens(&view.view(messages), limits);
         let left = size(&next);
-        let smaller = left < size(&current);
+        let before = size(&current);
+        let smaller = left < before;
         let mut next = if smaller { next } else { current };
-        next.settle(left);
+        next.settle(left.min(before));
         // Its place in the queue comes first, so a listener that stopped reading holds off the change, not the news.
         let slots = self.event_tx.tx.reserve_many(2).await.ok();
         Some(Shortened {
@@ -2934,9 +2997,10 @@ impl AgentAdapter for DirectApiAdapter {
                 BackendId::DirectApi(provider),
                 &input.attachments,
             )?;
-            let message = ConversationMessage::user_with_attachments(
+            let message = ConversationMessage::user_input(
                 input.prompt.clone(),
                 input.attachments.clone(),
+                input.turn_id.as_deref(),
             );
             let turn_id = input.turn_id.clone();
             let my_gen = input.turn_gen;
@@ -3044,6 +3108,30 @@ impl AgentAdapter for DirectApiAdapter {
                     .or_else(|| default_model(provider))
                     .unwrap_or_default()
                     .to_owned();
+                // Explicit per-session option, in the same account and provider. An
+                // unavailable helper falls back to the local digest, never another account.
+                let configured = std::env::var("MOMO_DIRECT_SUMMARY_MODEL").ok();
+                let summary_model = turn_spec
+                    .isolated_env
+                    .get("MOMO_DIRECT_SUMMARY_MODEL")
+                    .or_else(|| turn_spec.env.get("MOMO_DIRECT_SUMMARY_MODEL"))
+                    .map(String::as_str)
+                    .or_else(|| {
+                        configured
+                            .as_deref()
+                            .and_then(|setting| summary_model_for(provider, setting))
+                    })
+                    .and_then(crate::agent::concrete_model)
+                    .filter(|id| *id != model)
+                    .map(str::to_owned);
+                let helper_window = summary_model.as_deref().and_then(|id| {
+                    context_window(
+                        &crate::accounts::shared_registry(),
+                        turn_spec.account_id.as_deref(),
+                        backend,
+                        &[id],
+                    )
+                });
                 let published = context_window(
                     &crate::accounts::shared_registry(),
                     turn_spec.account_id.as_deref(),
@@ -3091,7 +3179,11 @@ impl AgentAdapter for DirectApiAdapter {
                 };
                 cap_output(&mut initial_req, limits.output_beside(used));
                 // What the request being sent was estimated at, for the provider's own count to correct.
-                let mut sent_estimate = compaction::estimate(&wire, &limits);
+                let system = turn_spec
+                    .system_prompt
+                    .as_deref()
+                    .map_or(0, estimate_tokens);
+                let mut sent_input = compaction::breakdown(&wire, &limits, system);
                 drop(wire);
                 let mut budget = RoundBudget::new(
                     runtime
@@ -3126,6 +3218,7 @@ impl AgentAdapter for DirectApiAdapter {
                     (!pressed && !compacting && !reference.pending()).then_some(initial_req);
                 let mut mcp = DirectMcp::default();
                 let mut discovered = false;
+                let mut searched = false;
                 let mut attempt = 0;
                 // A request refused as too large: why, and what to say if it cannot be shortened.
                 let mut refused: Option<(Need, AgentEvent)> = None;
@@ -3154,21 +3247,27 @@ impl AgentAdapter for DirectApiAdapter {
                     }
                     if turn_spec.user_mcp.is_some() && input.permission_scope.is_none() {
                         if mode == ApprovalMode::ReadOnly {
+                            crate::agent::user_mcp::UserMcp::invalidate_stale(
+                                &turn_spec.cwd,
+                                &Default::default(),
+                            );
                             tools.truncate(local_count);
                             mcp = DirectMcp::default();
                             discovered = false;
+                            searched = false;
                         } else if !discovered
                             || local_changed
                             || !mcp.is_current(&turn_spec, backend)
                         {
                             tools.truncate(local_count);
+                            let selected = toolset.selected_servers();
                             tokio::select! {
                                 biased;
                                 _ = &mut cancel_rx => {
                                     runtime.finish_interrupted(&input).await;
                                     break;
                                 },
-                                found = DirectMcp::discover(&turn_spec, backend, &mut tools) => mcp = found,
+                                found = DirectMcp::discover_selected(&turn_spec, backend, &mut tools, &selected, searched) => mcp = found,
                             }
                             if mode != runtime.current_approval_mode()
                                 || grants != runtime.allow_session_grants.load(Ordering::SeqCst)
@@ -3234,29 +3333,55 @@ impl AgentAdapter for DirectApiAdapter {
                                     && local_catalog().0 == tools[..local_count]
                                     && (!discovered || mcp.is_current(&turn_spec, backend))
                             };
-                            let build = |wire: &[ConversationMessage], include_tools: bool| {
-                                let mut prefix = toolset.prefix(system_bytes);
-                                if !include_tools {
-                                    prefix.tools = &[];
-                                    prefix.stable_tools = 0;
-                                }
-                                let mut request = build_request(
-                                    provider,
-                                    &turn_spec,
-                                    wire,
-                                    prefix,
-                                    api_key.as_deref(),
-                                    input.model_override.as_deref(),
-                                    effective_sub_provider.as_deref(),
-                                )?;
-                                let used = runtime_bg.projection.relock().tokens(wire, &limits);
-                                cap_output(&mut request, limits.output_beside(used));
-                                Ok(request)
-                            };
+                            let summary_limits = helper_window.map(|window| {
+                                Limits::new(
+                                    window.min(limits.window),
+                                    limits.output,
+                                    limits.overhead,
+                                )
+                            });
+                            let summary_limits = summary_limits.as_ref().unwrap_or(&limits);
+                            let build =
+                                |wire: &[ConversationMessage],
+                                 include_tools: bool,
+                                 helper: Option<&str>| {
+                                    let mut prefix = toolset.prefix(system_bytes);
+                                    if !include_tools {
+                                        prefix.tools = &[];
+                                        prefix.stable_tools = 0;
+                                    }
+                                    let mut auxiliary;
+                                    let spec = if helper.is_some() {
+                                        auxiliary = turn_spec.clone();
+                                        auxiliary.effort = None;
+                                        auxiliary.speed = SpeedMode::Standard;
+                                        &auxiliary
+                                    } else {
+                                        &turn_spec
+                                    };
+                                    let mut request = build_request(
+                                        provider,
+                                        spec,
+                                        wire,
+                                        prefix,
+                                        api_key.as_deref(),
+                                        helper.or(input.model_override.as_deref()),
+                                        effective_sub_provider.as_deref(),
+                                    )?;
+                                    let limits = if helper.is_some() {
+                                        summary_limits
+                                    } else {
+                                        &limits
+                                    };
+                                    let used = runtime_bg.projection.relock().tokens(wire, limits);
+                                    cap_output(&mut request, limits.output_beside(used));
+                                    Ok(request)
+                                };
                             let summarizer = Summarizer {
                                 provider,
                                 transport: transport.as_ref(),
-                                build: &|wire| build(wire, current()),
+                                build: &|wire| build(wire, current(), summary_model.as_deref()),
+                                summary_limits,
                                 focus: input.compact.as_deref(),
                                 limits: &limits,
                             };
@@ -3341,8 +3466,8 @@ impl AgentAdapter for DirectApiAdapter {
                                     }
                                 }
                             }
-                            sent_estimate = compaction::estimate(&wire, &limits);
-                            match build(&wire, true) {
+                            sent_input = compaction::breakdown(&wire, &limits, system);
+                            match build(&wire, true, None) {
                                 Ok(req) => {
                                     if let (Some(slot), Some(level)) = (effort_event, &effort.level)
                                     {
@@ -3429,6 +3554,7 @@ impl AgentAdapter for DirectApiAdapter {
                                 AgentEvent::Usage { usage: value } if !value.is_empty() => {
                                     value.model =
                                         reported_model.clone().or_else(|| requested_model.clone());
+                                    value.input_breakdown = Some(sent_input);
                                     value.compact_at = Some(point);
                                     value.context_window = window;
                                     usage.push(value.clone())
@@ -3483,7 +3609,7 @@ impl AgentAdapter for DirectApiAdapter {
                         if let Overflow::Tokens(window) = why {
                             let learned = {
                                 let mut projection = runtime_bg.projection.relock();
-                                projection.refused(&model, *window, sent_estimate, listed);
+                                projection.refused(&model, *window, sent_input.total(), listed);
                                 projection.clone()
                             };
                             // A reopened conversation need not be refused to learn it again. Not worth a failed turn.
@@ -3584,6 +3710,9 @@ impl AgentAdapter for DirectApiAdapter {
                     for call in &mut outcome.tool_calls {
                         normalize_ui(&mut call.name);
                     }
+                    for reading in &mut outcome.usage {
+                        reading.input_breakdown = Some(sent_input);
+                    }
                     let reply = if !outcome.assistant_text.is_empty()
                         || !outcome.tool_calls.is_empty()
                     {
@@ -3621,7 +3750,7 @@ impl AgentAdapter for DirectApiAdapter {
                     });
                     let withdrawn = counted.max().and_then(|prompt| {
                         let mut projection = runtime_bg.projection.relock();
-                        let withdrawn = projection.measured(prompt, sent_estimate);
+                        let withdrawn = projection.measured(prompt, sent_input.total());
                         withdrawn.then(|| projection.clone())
                     });
                     for reading in &mut usage {
@@ -3832,7 +3961,7 @@ impl AgentAdapter for DirectApiAdapter {
                             Some(STEERED_TOOL_RESULT.to_owned())
                         } else if scope_denial.is_some() {
                             scope_denial
-                        } else if turn_spec.bot_coordinator
+                        } else if (turn_spec.bot_coordinator || turn_spec.user_mcp.is_some())
                             && call.name.starts_with("mcp__")
                             && !tools.iter().any(|tool| tool.name == call.name)
                         {
@@ -4001,8 +4130,25 @@ impl AgentAdapter for DirectApiAdapter {
                                     },
                                 ))
                                 .await;
+                            if call.name == "momo_find" {
+                                // The host search populated the shared metadata cache by
+                                // the next round. Never infer aliases from model output.
+                                searched = true;
+                                discovered = false;
+                            }
                             if toolset.is_loader(&call.name) {
-                                Some(toolset.load(&call.arguments, &mcp))
+                                let loaded = toolset.load(&call.arguments, &mcp);
+                                if !loaded.is_error
+                                    && call.arguments["names"].as_array().is_some_and(|names| {
+                                        names
+                                            .iter()
+                                            .filter_map(Value::as_str)
+                                            .any(|name| mcp.deferred.contains_key(name))
+                                    })
+                                {
+                                    discovered = false;
+                                }
+                                Some(loaded)
                             } else if call.name == "read_file"
                                 && input.permission_scope.is_none()
                                 && let Some(id) = call.arguments["path"].as_str().and_then(|path| {
@@ -4070,6 +4216,14 @@ impl AgentAdapter for DirectApiAdapter {
                                         Ok(ToolExecutionResult {
                                             output: result.text,
                                             is_error: result.is_error,
+                                        })
+                                    } else if mcp.server_fingerprint(&call.name).is_some()
+                                        && (runtime_bg.current_approval_mode() != mode
+                                            || !mcp.is_current(&turn_spec, backend))
+                                    {
+                                        Ok(ToolExecutionResult {
+                                            is_error: true,
+                                            output: "not_allowed".into(),
                                         })
                                     } else if let Some(result) =
                                         mcp.call(&call.name, &invocation.arguments).await
@@ -4156,21 +4310,16 @@ impl AgentAdapter for DirectApiAdapter {
                                     call.arguments["command"].as_str().unwrap_or_default();
                                 adaptive.observe(&call.name, command, &output, is_error);
                             }
-                            // The original still reaches the tool card and effort/budget
-                            // observations. Store the smaller model message for replay.
-                            let output = if !is_error
+                            // Never journal an expiring archive link in place of the result.
+                            let preview = if !is_error
                                 && call.name == "run_command"
                                 && output.starts_with("exit_code: 0\n")
                                 && tools.iter().any(|t| t.name == "read_file")
                                 && let Some(command) = call.arguments["command"].as_str()
                             {
-                                runtime_bg
-                                    .outputs
-                                    .shorten(command, &output, true)
-                                    .await
-                                    .unwrap_or(output)
+                                runtime_bg.outputs.preview(command, &output).await
                             } else {
-                                output
+                                None
                             };
                             let confirmed = TurnCheckpoint::tool_result(
                                 &call.call_id,
@@ -4178,12 +4327,13 @@ impl AgentAdapter for DirectApiAdapter {
                                 &output,
                                 is_error,
                             );
-                            let message = ConversationMessage::tool_result(
+                            let mut message = ConversationMessage::tool_result(
                                 call.call_id,
                                 call.name,
                                 output,
                                 is_error,
                             );
+                            message.preview = preview;
                             if let Err(error) = runtime_bg
                                 .journal(move |rt| {
                                     rt.record_step(Some(message), &[], false, Some(confirmed))
@@ -4266,8 +4416,11 @@ impl AgentAdapter for DirectApiAdapter {
             }
             let effort = RoundEffort::new(&input);
             let idle = steering.active.is_none();
-            let message =
-                ConversationMessage::user_with_attachments(input.prompt, input.attachments);
+            let message = ConversationMessage::user_input(
+                input.prompt,
+                input.attachments,
+                input.turn_id.as_deref(),
+            );
             let index = runtime
                 .journal(move |rt| rt.record_step(Some(message), &[], idle, None))
                 .await?;
@@ -5187,6 +5340,9 @@ pub mod tests {
         assert!(!body.contains("successful-marker"));
         assert!(body.contains("momo-output://"));
         assert!(body.contains("exit_code: 17") && body.contains("failure-marker"));
+        let original = json!(adapter.session_messages(&session).await).to_string();
+        assert!(original.contains("successful-marker"));
+        assert!(!original.contains("momo-output://"));
     }
 
     #[tokio::test]
@@ -6427,6 +6583,7 @@ pub mod tests {
                 ("outside", "read_file", &read_external),
             ]),
             scripted_round(&[]),
+            scripted_round(&[("r2", "read_file", &read_external)]),
             scripted_round(&[("w2", "write_file", &write_external)]),
             scripted_round(&[]),
         ]));
@@ -6998,10 +7155,12 @@ pub mod tests {
         let mut spec = SessionSpec::new("tab-r15-switch", ws.path());
         spec.initial_history = vec![
             crate::agent::types::HistoryMessage {
+                attribution: Some("agent".into()),
                 role: "user".into(),
                 content: "Remember codename ORION".into(),
             },
             crate::agent::types::HistoryMessage {
+                attribution: None,
                 role: "assistant".into(),
                 content: "Stored ORION.".into(),
             },
@@ -7023,6 +7182,12 @@ pub mod tests {
         assert_eq!(reloaded.len(), 2);
         assert_eq!(reloaded[0].content, "Remember codename ORION");
         assert_eq!(reloaded[1].content, "Stored ORION.");
+        let rows = crate::agent::journal::conversation_messages_to_omp_transcript_with_timestamps(
+            reloaded,
+            &[],
+        );
+        assert_eq!(rows[0]["attribution"], "agent");
+        assert!(rows[1].get("attribution").is_none());
     }
 
     #[tokio::test]

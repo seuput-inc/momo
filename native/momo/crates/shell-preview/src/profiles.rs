@@ -107,13 +107,9 @@ pub struct Store {
     revoked: Vec<(String, String)>,
 }
 
-/// A 32-character lowercase hex id: the only spelling a profile, an extension key or a staging token has.
-pub fn valid_id(id: &str) -> bool {
-    id.len() == 32
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
+#[path = "../../shell/src/preview_id.rs"]
+mod preview_id;
+pub use preview_id::valid_id;
 
 /// The session partition of profile `id`.
 pub fn partition(id: &str) -> String {

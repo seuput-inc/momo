@@ -89,9 +89,9 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       release: ${{ steps.meta.outputs.release }}
       has_prior_release: ${{ steps.meta.outputs.has_prior_release }}
-      ci_verified: ${{ steps.meta.outputs.ci_verified }}
+      ci_verified: ${{ steps.recheck.outputs.verified || steps.meta.outputs.ci_verified }}
       # Which green ci.yml run stood for the commit when `ci_verified` is true: `exact` (its own) or `parent`.
-      ci_verified_via: ${{ steps.meta.outputs.ci_verified_via }}
+      ci_verified_via: ${{ steps.recheck.outputs.verified == 'true' && 'exact' || steps.meta.outputs.ci_verified_via }}
       # Exact-commit dev CI runs eligible to supply checked intermediate binaries.
       windows_run: ${{ steps.meta.outputs.windows_run }}
       mac_memory_run: ${{ steps.meta.outputs.mac_memory_run }}
@@ -245,6 +245,14 @@ jobs:
               sleep 3
             done
           fi
+      # In 52806600226 CI finished at 17:51:19 UTC, between the first lookup (14s) and cleanup (31s).
+      - name: Recheck unfinished CI on the release commit
+        id: recheck
+        if: steps.meta.outputs.release == 'true' && steps.meta.outputs.ci_verified == 'false' && steps.meta.outputs.pending_ci != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PENDING_CI: ${{ steps.meta.outputs.pending_ci }}
+        run: node scripts/release-ci-verify.mjs --recheck || true
       - if: failure()
         run: bash scripts/ci-failure.sh
         env:
@@ -1001,11 +1009,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # In 52402111304 a cold Tauri cache held native test lint until +417 s.
-  # Start that lint immediately and give its slot to Tauri lint, the shortest later Mac job.
+  # Run 52933154054 waited 468 s for native test lint before starting 131 s of
+  # Tauri checks. Memory finished at 239 s while the update waited for the DMG.
   tauri-mac-clippy:
     name: tauri (${{ matrix.name }})
-    needs: [prepare, native-mac-clippy]
+    needs: [prepare, memory]
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 25
@@ -1269,7 +1277,7 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (2026-12-10)
         with:
           toolchain: "1.95"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -1530,11 +1538,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # Even on verified CI or a memory failure, join this run's verified, signed DMG.
-  # Memory's slot frees early enough to prepare while the DMG is packaged. In 52637438942
-  # waiting for the test lint left 30 s of preparation after the DMG.
+  # Reuse the Tauri lint slot even on failure. Publication still requires both
+  # checks and the update action independently joins this run's signed DMG.
   release-update-mac:
-    needs: [prepare, memory]
+    needs: [prepare, tauri-mac-clippy]
     if: >-
       !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' &&
       github.ref == 'refs/heads/main' && needs.prepare.outputs.has_prior_release == 'true'

@@ -2230,21 +2230,28 @@ mod tests {
         ctx.with(|p| json!({"pool":p.epoch,"entry":p.entry(tab).unwrap().seq,"turn":0}))
     }
 
-    /// The worker is taken up again while its checkout is read, or once the folders are out of it: whatever tells of it,
-    /// every folder is back in its place and nothing is deleted.
+    /// A finished worker's checkout with a build in it, its own tab at rest, and what asks for the build.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn a_worker_taken_up_again_during_the_reclaim_keeps_its_builds() {
+    struct Finished {
+        finished: Arc<std::sync::atomic::AtomicBool>,
+        args: Value,
+        tree: std::path::PathBuf,
+        tag: std::path::PathBuf,
+        _ask: momo_agentctl::reclaim::Ask,
+        _control: BuildControl,
+        ctx: crate::pool::state::Ctx,
+        _dirs: [tempfile::TempDir; 2],
+    }
+
+    #[cfg(unix)]
+    fn finished_worker() -> Finished {
         use crate::git::{repo_at, sh};
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-        if !isolated("a_worker_taken_up_again_during_the_reclaim_keeps_its_builds") {
-            return;
-        }
         let root = tempfile::tempdir().unwrap();
         let base = root.path().canonicalize().unwrap().join("repo");
         repo_at(&base);
-        let (_profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
-        let _control = build_control(&ctx);
+        let (profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
+        let control = build_control(&ctx);
         // The shared sweep pauses at the canonical checkout name, including /private on macOS.
         let home = momo_base::paths::momo_home().canonicalize().unwrap();
         let tree = momo_base::paths::workspaces_root(&home).join("repo/worker");
@@ -2262,6 +2269,95 @@ mod tests {
         let ask = momo_agentctl::reclaim::Ask::begin(move || item.load(SeqCst));
         let args = json!({"worktree":{"baseCwd":base,"branch":"worker","path":path},"tab":"other",
                           "closeTurn":ended_turn(&ctx, "other"),"ask":ask.id()});
+        Finished {
+            finished,
+            args,
+            tree,
+            tag,
+            _ask: ask,
+            _control: control,
+            ctx,
+            _dirs: [profile, root],
+        }
+    }
+
+    /// #1355: any process of the Mac can spoil the list of open files, and without a whole one the build stays. The
+    /// reclaim then ends before it comes to `judged`, or comes back there with the build in its place, though nobody
+    /// took the worker up.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_reclaim_without_a_whole_list_of_open_files_keeps_the_builds() {
+        use open_files::Files::{self, Failed, Partial, Unused};
+        // What the first and the second look get, how many lists that takes, and how often it comes to `judged`.
+        const UNSURE: [(&[Files], usize, usize); 4] = [
+            (&[Partial], 3, 0),
+            (&[Failed], 1, 0),
+            (&[Unused, Partial], 4, 2),
+            (&[Unused, Failed], 2, 2),
+        ];
+        if !isolated("a_reclaim_without_a_whole_list_of_open_files_keeps_the_builds") {
+            return;
+        }
+        let at_rest = finished_worker();
+        let Finished {
+            ctx,
+            args,
+            tree,
+            tag,
+            ..
+        } = &at_rest;
+        let path = tree.to_str().unwrap();
+        for (case, (files, reads, stops)) in UNSURE.into_iter().enumerate() {
+            let listed = open_files::show(tree, files);
+            let pauses = [pause(path), pause(path)];
+            let passed = async {
+                let mut came = 0;
+                for (reached, go) in pauses {
+                    if reached.await.is_err() {
+                        break;
+                    }
+                    came += 1;
+                    assert!(tag.exists(), "case {case}");
+                    go.send(()).unwrap();
+                }
+                came
+            };
+            let (kept, came) = tokio::join!(paused_at(path, aged_reclaim(ctx, args)), passed);
+            assert!(kept.unwrap().is_null(), "case {case}");
+            assert_eq!((listed.reads(), came), (reads, stops), "case {case}");
+            assert!(tag.exists(), "case {case}");
+            let beside = std::fs::read_dir(tree.parent().unwrap()).unwrap();
+            assert_eq!(beside.count(), 1, "case {case}: nothing left outside");
+        }
+        // Only the list kept it.
+        let listed = open_files::show(tree, &[Unused]);
+        assert_eq!(aged_reclaim(ctx, args).await.unwrap()["count"], 1);
+        assert_eq!(listed.reads(), 2);
+        assert!(!tag.exists());
+    }
+
+    /// The worker is taken up again while its checkout is read, or once the folders are out of it: whatever tells of it,
+    /// every folder is back in its place and nothing is deleted.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_worker_taken_up_again_during_the_reclaim_keeps_its_builds() {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !isolated("a_worker_taken_up_again_during_the_reclaim_keeps_its_builds") {
+            return;
+        }
+        let at_rest = finished_worker();
+        let Finished {
+            ctx,
+            args,
+            tree,
+            tag,
+            finished,
+            ..
+        } = &at_rest;
+        let path = tree.to_str().unwrap();
+        // Only a whole list lets every pass come as far as somebody takes the worker up.
+        #[cfg(target_os = "macos")]
+        let _files = open_files::show(tree, &[open_files::Files::Unused]);
         let worker = |change: &dyn Fn(&mut crate::pool::state::Entry)| {
             ctx.with(|p| change(p.entry_mut("other").unwrap()));
         };
@@ -2322,7 +2418,7 @@ mod tests {
                         go.send(()).unwrap();
                     }
                 };
-                let (kept, ()) = tokio::join!(paused_at(path, aged_reclaim(&ctx, &args)), taken_up);
+                let (kept, ()) = tokio::join!(paused_at(path, aged_reclaim(ctx, args)), taken_up);
                 assert!(kept.unwrap().is_null(), "{what} at {stage}");
                 assert!(tag.exists(), "{what} at {stage}");
                 change(false);
@@ -2338,7 +2434,7 @@ mod tests {
                 change(true);
                 drop(deleting);
             };
-            let (kept, ()) = tokio::join!(aged_reclaim(&ctx, &args), taken_up);
+            let (kept, ()) = tokio::join!(aged_reclaim(ctx, args), taken_up);
             assert!(kept.unwrap().is_null() && tag.exists(), "{what}");
             change(false);
         }
@@ -2354,9 +2450,9 @@ mod tests {
                         go.send(()).unwrap();
                         continue;
                     }
-                    let mut opening = Box::pin(removing::way(&ctx, path));
-                    let real = disk::real(&tree).await.unwrap();
-                    while !removing::wanted(&ctx, &real) {
+                    let mut opening = Box::pin(removing::way(ctx, path));
+                    let real = disk::real(tree).await.unwrap();
+                    while !removing::wanted(ctx, &real) {
                         tokio::select! {
                             _ = &mut opening => panic!("the open went into a checkout taken apart"),
                             () = tokio::time::sleep(std::time::Duration::from_millis(1)) => {}
@@ -2368,13 +2464,12 @@ mod tests {
                 }
                 (way.unwrap(), tag.exists())
             };
-            let (kept, (way, whole)) =
-                tokio::join!(paused_at(path, aged_reclaim(&ctx, &args)), open);
+            let (kept, (way, whole)) = tokio::join!(paused_at(path, aged_reclaim(ctx, args)), open);
             assert!(kept.unwrap().is_null() && whole, "at {stage}");
             assert!(matches!(way, removing::Way::Waited), "at {stage}");
         }
 
-        assert_eq!(aged_reclaim(&ctx, &args).await.unwrap()["count"], 1);
+        assert_eq!(aged_reclaim(ctx, args).await.unwrap()["count"], 1);
         assert!(!tag.exists());
     }
 

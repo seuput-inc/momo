@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { CODEX_PROBE_TIMEOUT, codexPickerSequence, hasCodexProbe } from "../../../scripts/tooling/test-codex-picker";
 import type { ModelInfo } from "../../shared/rpc-types";
 import { createModelStore } from "../stores/model";
@@ -43,7 +43,11 @@ describe("model snapshot", () => {
 	it("seeds an empty store with the last catalog and the session's last selection, never the catalog generation", () => {
 		const live = createModelStore();
 		live.setState({ availableModels: [model("a"), model("b")], model: model("a"), catalogGeneration: 7 });
+		const writes = vi.spyOn(localStorage, "setItem");
 		writeModelSnapshot(undefined, "path:/s.jsonl", live.getState());
+		expect(writes).toHaveBeenCalledTimes(3); // Catalog, selection, one shared index.
+		writeModelSnapshot(undefined, "path:/s.jsonl", live.getState());
+		expect(writes).toHaveBeenCalledTimes(3);
 		const next = createModelStore();
 		seedModelStore(next, undefined, "path:/s.jsonl");
 		expect(next.getState().availableModels.map(m => m.id)).toEqual(["a", "b"]);

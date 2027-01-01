@@ -979,6 +979,26 @@ describe("a room's live answers", () => {
 		expect(applyRoomLive(more ?? {}, { room: "r1", reset: true, live: [] })).toEqual({});
 	});
 
+	it("keeps every touch suggestion above the room field, even when there is only one", async () => {
+		const shell = await import("../../../hooks/use-shell-mode");
+		const input = vi.spyOn(shell, "useShellInput").mockReturnValue("touch");
+		try {
+			await draw(<BotRoom room={room({ lastSeq: 2 })} />);
+			const placeholder = box()?.getAttribute("placeholder");
+			for (const candidates of [["Check edge cases"], ["Check edge cases", "Show the diff", "Add tests"]]) {
+				await live({ room: "r1", reset: true, suggestion: { seq: 2, candidates } });
+				expect(box()?.getAttribute("placeholder")).toBe(placeholder);
+				expect($("[data-next-accept], .omp-prompt-hint")).toBeNull();
+				expect($$("[data-next-chip]").map(chip => chip.textContent)).toEqual(candidates);
+			}
+			await click($("[data-next-chip]"));
+			expect((box() as HTMLTextAreaElement).value).toBe("Check edge cases");
+		} finally {
+			await type("");
+			input.mockRestore();
+		}
+	});
+
 	it("shows only the completed room reply’s suggestions and fills the draft without posting", async () => {
 		const messages = [post(1, "owner", "Plan?", [turn("ada", "replied")]), post(2, "ada", "Ready.")];
 		const completed = room({ messages, lastSeq: 2 });
@@ -988,15 +1008,22 @@ describe("a room's live answers", () => {
 		await live({ room: "r1", suggestion: { ...suggestion, seq: 1 } });
 		expect($("[data-next-chip]")).toBeNull();
 		await live({ room: "r1", reset: true, suggestion });
-		expect($$("[data-next-chip]")).toHaveLength(2);
+		expect($$("[data-next-chip]")).toHaveLength(1);
+		expect(box()?.getAttribute("placeholder")).toBe("Check edge cases");
+		await key("Tab");
+		expect((box() as HTMLTextAreaElement).value).toBe("Check edge cases");
+		await type("");
 		await click($("[data-next-chip]"));
+		expect((box() as HTMLTextAreaElement).value).toBe("Show the diff");
+		await type("");
+		await key("¡", { altKey: true, code: "Digit1" });
 		expect((box() as HTMLTextAreaElement).value).toBe("Check edge cases");
 		expect(command.mock.calls.some(([request]) => request.action === "roomPost")).toBe(false);
 		await type("");
 		await draw(<BotRoom room={{ ...completed, lastSeq: 3 }} />);
 		expect($("[data-next-chip]")).toBeNull();
 		await live({ room: "r1", suggestion: { ...suggestion, seq: 3 } });
-		expect($$("[data-next-chip]")).toHaveLength(2);
+		expect($$("[data-next-chip]")).toHaveLength(1);
 		await live({ room: "r1", suggestion: null });
 		expect($("[data-next-chip]")).toBeNull();
 	});

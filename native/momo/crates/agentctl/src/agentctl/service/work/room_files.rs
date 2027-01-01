@@ -173,12 +173,7 @@ impl AgentControl {
 
     /// Ask the actual owner before sending anything. This action cannot post, charge
     /// a question or open a chat, including when an older host does not know it.
-    pub(super) fn room_attachment_check(
-        &self,
-        request: &Value,
-        device: &str,
-        device_name: &str,
-    ) -> R<Value> {
+    pub(super) fn room_attachment_check(&self, request: &Value, device: &str) -> R<Value> {
         let field = |key: &str| {
             request[key]
                 .as_str()
@@ -251,7 +246,7 @@ impl AgentControl {
                 if recipient.id != bot || recipient.moving.is_some() {
                     return fail("The group attachment recipient changed.");
                 }
-                Self::takes_messages(&recipient, Some(device), Some(device_name))?;
+                Self::takes_messages(&recipient)?;
                 let Some(author) = field("author").filter(|a| *a != bot) else {
                     return fail("Missing group attachment author.");
                 };
@@ -279,7 +274,7 @@ impl AgentControl {
                 {
                     return fail("That question belongs to another computer.");
                 }
-                let mut origin = route.as_ref().and_then(|r| r.origin.clone());
+                let origin = route.as_ref().and_then(|r| r.origin.as_deref());
                 if across.copies.host(device).is_some() {
                     if across.copies.current_bots(device).is_none() {
                         return refuse(
@@ -302,10 +297,9 @@ impl AgentControl {
                             return fail("The attachment author is not in this group.");
                         };
                         let mapped = sender["device"].as_str().filter(|source| *source != device);
-                        if route.is_some() && mapped != origin.as_deref() {
+                        if route.is_some() && mapped != origin {
                             return fail("The group attachment author changed computers.");
                         }
-                        origin = mapped.map(str::to_owned);
                     }
                 } else {
                     // Without a reverse subscription the authenticated owner supplies
@@ -315,9 +309,6 @@ impl AgentControl {
                     }
                     drop(across);
                     self.free_for(Some(device), room, &[bot.to_owned()])?;
-                }
-                if let Some(origin) = origin {
-                    Self::takes_messages(&recipient, Some(&origin), Some("the sending computer"))?;
                 }
             }
             _ => return fail("Invalid group attachment destination."),
@@ -382,21 +373,12 @@ impl AgentControl {
         {
             return fail("The group attachment sender or recipient changed.");
         }
-        if let Some(device) = &files.sender
-            && bot.device.is_some()
-        {
-            self.takes_all(std::slice::from_ref(bot), device, "the sending computer")?;
-        }
         if bot.device.is_none() {
             let recipient = self.bot_named(&bot.id)?;
             if recipient.id != bot.id || recipient.moving.is_some() {
                 return fail("The group attachment recipient changed.");
             }
-            Self::takes_messages(
-                &recipient,
-                files.sender.as_deref(),
-                Some("the sending computer"),
-            )?;
+            Self::takes_messages(&recipient)?;
         }
         Ok(Some(files))
     }
@@ -576,16 +558,11 @@ impl AgentControl {
     }
 
     /// One part of a file for a question to come (`roomFile {id, name, upload, index, last, dataBase64}`), from a
-    /// device the bot `id` takes messages from.
-    pub(super) async fn room_file_here(
-        &self,
-        request: &Value,
-        device: &str,
-        device_name: &str,
-    ) -> R<Value> {
+    /// paired computer. The upload remains scoped to that device.
+    pub(super) async fn room_file_here(&self, request: &Value, device: &str) -> R<Value> {
         let text = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or("");
         let bot = self.bot_named(text("id"))?;
-        Self::takes_messages(&bot, Some(device), Some(device_name))?;
+        Self::takes_messages(&bot)?;
         let (upload, name) = (text("upload"), text("name"));
         let index = request["index"].as_u64().filter(|index| *index < 1 << 32);
         let data = text("dataBase64");

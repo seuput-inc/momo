@@ -592,7 +592,7 @@ describe("botWorkRuns: work no chat row shows still turns the bot's arc", () => 
 		expect(botFacts(ada, [chat("/s/x")], 0, true).working).toBe(true);
 	});
 
-	it("marks a working item whose linked worker finished and is idle as pending review", () => {
+	it("recognizes a linked worker's done report while the item is idle", () => {
 		const baseSummary = {
 			id: "i1",
 			bot: "a",
@@ -654,6 +654,19 @@ describe("botWorkRuns: work no chat row shows still turns the bot's arc", () => 
 	});
 	const built = worker("/s/build.jsonl", { branch: "momo/agent/agent-755", worktree: "/w/755" });
 
+	it("keeps an idle CI wait and an old lookup's done report in progress until review is assigned", () => {
+		const lookup = worker("/s/lookup.jsonl", { throwaway: true });
+		const waiting = row({ workerPresence: "idle" });
+		const reported = row({
+			workerDone: true,
+			links: [...waiting.links, { kind: "session", ref: lookup.session, state: "done" }],
+		});
+		expect(botWorkCounts([waiting], [built]).counts).toMatchObject({ working: 1, review: 0 });
+		expect(botWorkCounts([reported], [built, lookup]).counts).toMatchObject({ working: 1, review: 0 });
+		expect(itemWork(reported, { worker: { ...built, reviewer: true } }, false)).toBe("review");
+		expect(itemWork({ ...reported, reviewPassed: true }, {}, false)).toBe("merge");
+	});
+
 	it("tells the worker an item's branch is from, from the sessions that review it there (#762)", () => {
 		const links: Item["links"] = [
 			{ kind: "session", ref: built.session },
@@ -672,7 +685,7 @@ describe("botWorkRuns: work no chat row shows still turns the bot's arc", () => 
 			expect(itemWork(item, found, true)).toBe("reviewing");
 			const ended = itemWorkerIndex([built, { ...reviewer, state: "idle" }])(item);
 			expect(ended.worker).toBe(built);
-			expect(itemWork(item, ended, false)).toBe("review");
+			expect(itemWork(item, ended, false)).toBeUndefined();
 		}
 		// The worker's tab closed after its report: its branch still waits, and a review of it still shows.
 		const closed = itemWorkerIndex([{ ...built, state: "closed" }, look])(row({}));
@@ -759,10 +772,10 @@ describe("botWorkRuns: work no chat row shows still turns the bot's arc", () => 
 			]) {
 				const found = itemWorkerIndex(workers)(item);
 				expect(found).toEqual({ worker: holder, reviewer: undefined, guests: [] });
-				expect(itemWork(item, found, false)).toBe("review");
+				expect(itemWork(item, found, false)).toBeUndefined();
 				// The other one counts by itself, not as this item's.
 				const { counts } = botWorkCounts([item], workers);
-				expect(counts).toMatchObject({ review: 1, working: 1 });
+				expect(counts).toMatchObject({ review: 0, working: 2 });
 			}
 		}
 		// Without a word on the reservation (an older host) a link means the bot's own computer.
@@ -902,6 +915,6 @@ describe("botWorkRuns: work no chat row shows still turns the bot's arc", () => 
 		const wake = Date.parse(snoozedUntil);
 		const items = [row({ snoozedUntil })];
 		expect(botWorkCounts(items, [built], false, wake - 1).counts).toMatchObject({ waiting: 1, review: 0 });
-		expect(botWorkCounts(items, [built], false, wake).counts).toMatchObject({ waiting: 0, review: 1 });
+		expect(botWorkCounts(items, [built], false, wake).counts).toMatchObject({ waiting: 0, working: 1, review: 0 });
 	});
 });

@@ -450,20 +450,26 @@ impl Store {
     ) -> Result<Reply, Refusal> {
         let key = key(sender, destination, &request.id)?;
         let store = self.clone();
-        blocking(move || store.apply(&key, request)).await
+        blocking(move || store.apply(&key, request, lock)).await
     }
 
-    fn apply(&self, key: &str, request: Request) -> Result<Reply, Refusal> {
+    fn apply(
+        &self,
+        key: &str,
+        request: Request,
+        admit: impl FnOnce(&Path) -> Result<File, Refusal>,
+    ) -> Result<Reply, Refusal> {
         request.validate()?;
         let _root = self.init()?;
         let dir = self.root.join(key);
-        // Lock order is always admission, then slot. Parts and extraction
-        // need only the slot. A refused offer creates no per-transfer files.
-        let _admission = if matches!(
+        // Begin holds admission from before mkdir through the first receipt.
+        // Cancel must wait for that receipt before checking the slot, or it
+        // can mistake a new transfer for an abandoned, empty directory.
+        let admission = if matches!(
             request.command,
-            Command::Begin { .. } | Command::Resume { .. }
+            Command::Begin { .. } | Command::Resume { .. } | Command::Cancel
         ) {
-            Some(lock(&self.root)?)
+            Some(admit(&self.root)?)
         } else {
             None
         };
@@ -477,6 +483,10 @@ impl Store {
             let _slot = lock(&dir)?;
             receipt.save(&dir)?;
             return Ok(Reply::Ready { received: 0 });
+        }
+        if matches!(request.command, Command::Cancel) {
+            // Don't stall unrelated offers while waiting for a busy slot.
+            drop(admission);
         }
         let _guard = directory(&dir)?.for_receipts()?;
         let _slot = lock(&dir)?;

@@ -132,7 +132,7 @@ async function cleanUp(session: AgentSession, params: unknown): Promise<{ text: 
 }
 
 /**
- * Stock `resolveLocalSpeechModelId` (tts/vocalizer.ts), on the speech chain stock's `tools/tts` resolves (with
+ * Stock `resolveLocalSpeechModelId` (tts/vocalizer.ts), on the speech chain stock's `tools/media-speech` resolves (with
  * `wantsMp3` false it is that function's own `resolveRoleChain` over `roleCandidatePool`): omp's bundle does not
  * export `tts/vocalizer`, and an import of it is a second copy whose role chain reads other settings' slots.
  */
@@ -140,7 +140,7 @@ async function localSpeechModelId(
 	session: Pick<AgentSession, "settings" | "modelRegistry">,
 	fallback: { key: string },
 ): Promise<string> {
-	const { resolveSpeechCandidates } = await import("./omp/pi-coding-agent/tools/tts");
+	const { resolveSpeechCandidates } = await import("./omp/pi-coding-agent/tools/media-speech");
 	const local = resolveSpeechCandidates(session.settings, session.modelRegistry, false).find(
 		candidate => candidate.model.api === "local-inference",
 	);

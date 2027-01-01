@@ -1272,6 +1272,143 @@ async fn settled_pass(control: &AgentControl) {
 }
 
 #[tokio::test]
+async fn missing_worker_wakes_home_in_one_batch_per_absence_even_across_restarts() {
+    let root = Scratch::new();
+    let files = kept_files(&root);
+    let folder = root.0.join("Ada").to_string_lossy().into_owned();
+    let clock = Arc::new(AtomicU64::new(1_800_000_000_000));
+    let start = || {
+        let now = clock.clone();
+        rig_files_at(
+            bot_world(&folder),
+            Caps::default(),
+            &files,
+            Arc::new(move || now.load(Ordering::SeqCst) as f64),
+            bots_main(Default::default(), |_, _| None),
+        )
+    };
+    let (control, asked) = start();
+    let bot = control.create_bot("Ada", None, None).unwrap();
+    control.observe_bots();
+    for (title, status) in [
+        ("Unassigned", "working"),
+        ("Asleep", "working"),
+        ("Idle", "working"),
+        ("Review", "review"),
+        ("Merge", "merge"),
+        ("Finished", "working"),
+    ] {
+        item_call(
+            &control,
+            json!({"action":"add","title":title,"status":status}),
+        )
+        .await;
+    }
+    let id = |number: &str| {
+        control
+            .items()
+            .find(&bot.id, number)
+            .unwrap()
+            .unwrap()
+            .id
+            .clone()
+    };
+    let sleeping = id("#2");
+    let finished = id("#6");
+    for (id, session) in [
+        (&sleeping, "/s/work.jsonl"),
+        (&id("#3"), "/s/sender.jsonl"),
+        (&finished, "/s/closed.jsonl"),
+    ] {
+        control
+            .items()
+            .change(id, |row| {
+                row.work = Some(
+                    serde_json::from_value(json!({
+                        "generation":1, "requestedBy":"bot1", "effectKey":"open", "session":session
+                    }))
+                    .unwrap(),
+                );
+                if id == &finished {
+                    let event =
+                        row.event("2027-01-01T00:00:00Z", "bot", "worker", Some("Finished"));
+                    event.link = Some(session.into());
+                    event.state = Some("done".into());
+                }
+            })
+            .unwrap();
+    }
+    let mut world = bot_world(&folder);
+    world["tabs"][3]["status"] = json!("asleep");
+    let show = |control: &AgentControl, version, world: &Value| {
+        crate::ports::apply_state(control.host.port(), version, &world.to_string()).unwrap();
+    };
+    show(&control, 1, &world);
+    settled_pass(&control).await;
+    const HALF_HOUR: u64 = 30 * 60_000;
+    clock.fetch_add(HALF_HOUR - 1, Ordering::SeqCst);
+    settled_pass(&control).await;
+    assert_eq!(notices(&asked, "momo_item done").len(), 1);
+    assert!(notices(&asked, "30 minutes").is_empty());
+    // A busy Home defers delivery without restarting the clock.
+    world["tabs"][1]["busy"] = json!(true);
+    show(&control, 2, &world);
+    clock.fetch_add(1, Ordering::SeqCst);
+    settled_pass(&control).await;
+    assert!(notices(&asked, "30 minutes").is_empty());
+    world["tabs"][1]["busy"] = json!(false);
+    show(&control, 3, &world);
+    settled_pass(&control).await;
+    settled_pass(&control).await;
+    let mail = notices(&asked, "30 minutes");
+    assert_eq!(mail.len(), 1, "{mail:?}");
+    assert_eq!(mail[0]["tabId"], "bot1");
+    assert_eq!(mail[0]["delivery"]["triggerTurn"], true);
+    let content = mail[0]["content"].as_str().unwrap();
+    assert!(
+        content.contains("#1") && content.contains("#2"),
+        "{content}"
+    );
+    for excluded in ["#3", "#4", "#5", "#6", "momo_item done"] {
+        assert!(!content.contains(excluded), "{content}");
+    }
+    assert_eq!(control.items().get(&sleeping).unwrap().status, "working");
+    control.host.port().close();
+    quit(control).await;
+    let (control, asked) = start();
+    show(&control, 1, &world);
+    settled_pass(&control).await;
+    item_call(
+        &control,
+        json!({"action":"set","item":"1","title":"Edited"}),
+    )
+    .await;
+    clock.fetch_add(HALF_HOUR, Ordering::SeqCst);
+    settled_pass(&control).await;
+    assert!(notices(&asked, "30 minutes").is_empty());
+    // An old item which just lost its worker needs a full new 30 minutes.
+    world["tabs"][3]["status"] = json!("ready");
+    show(&control, 2, &world);
+    settled_pass(&control).await;
+    world["tabs"].as_array_mut().unwrap().pop();
+    show(&control, 3, &world);
+    settled_pass(&control).await;
+    clock.fetch_add(HALF_HOUR - 1, Ordering::SeqCst);
+    settled_pass(&control).await;
+    assert!(notices(&asked, "30 minutes").is_empty());
+    clock.fetch_add(1, Ordering::SeqCst);
+    settled_pass(&control).await;
+    let mail = notices(&asked, "30 minutes");
+    assert_eq!(mail.len(), 1);
+    let content = mail[0]["content"].as_str().unwrap();
+    assert!(
+        !content.contains("#1") && content.contains("#2"),
+        "{content}"
+    );
+    assert_eq!(count(&asked, "spawn", None), 0);
+}
+
+#[tokio::test]
 async fn parallel_planned_wakes_once_per_ready_set_and_respects_a_hold() {
     use crate::agentctl::service::sessions::queue::{host_budget, set_test_budget};
     let root = Scratch::new();

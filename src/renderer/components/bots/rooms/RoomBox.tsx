@@ -39,7 +39,12 @@ import { useFolderAttach } from "../../attachments/use-folder-attach";
 import { Button, IconButton, InlineNotice, MenuButton, OptionRow, PopoverSurface, Tooltip } from "../../common";
 import { FIELD_SIZING_SUPPORTED, fitFieldHeight } from "../../layout/composer/field-height";
 import { keepFocus } from "../../layout/composer/keep-focus";
-import { chipIndexForCode, NextPromptChips, type NextPromptChipsHandle } from "../../layout/composer/NextPromptChips";
+import {
+	NextPromptChips,
+	type NextPromptChipsHandle,
+	PromptHint,
+	takePromptKey,
+} from "../../layout/composer/NextPromptChips";
 import { sendSlot } from "../../layout/composer/send-slot";
 import { LONG_DRAFT_CHARS, useDraftValue } from "../../layout/composer/use-draft-value";
 import { useStopHint } from "../../layout/composer/use-stop-hint";
@@ -149,8 +154,10 @@ export function RoomBox({
 	const { text, files, posting, mention, retryFolders } = useRoomDraft(room);
 	const key = roomKey(room);
 	const suggestion = useRoomLive(state => (state.room === key ? state.suggestion : undefined));
-	const chips =
+	const candidates =
 		!onStop && !posting && away === undefined && suggestion?.seq === room.lastSeq ? suggestion.candidates : undefined;
+	const best = !touch && !text && !files.length ? candidates?.[0] : undefined;
+	const hintId = useId();
 	const chipsRef = useRef<NextPromptChipsHandle>(null);
 	const [caret, setCaret] = useState(text.length);
 	const [index, setIndex] = useState(0);
@@ -366,10 +373,10 @@ export function RoomBox({
 					</div>
 				</PopoverSurface>
 			)}
-			{chips && chips.length > 0 && (
+			{candidates && candidates.length > (touch ? 0 : 1) && (
 				<NextPromptChips
 					away={!!text || !!files.length}
-					chips={chips}
+					candidates={candidates}
 					handleRef={chipsRef}
 					onPick={pick}
 					onReturn={focusField}
@@ -420,7 +427,7 @@ export function RoomBox({
 					focusField={focusField}
 					onRemove={id => removeRoomFile(room, id)}
 				/>
-				<div className="px-3 pt-2.5 pb-1" data-composer-field-row>
+				<div className={cx("px-3 pt-2.5 pb-1", best && "relative")} data-composer-field-row>
 					<textarea
 						aria-activedescendant={at >= 0 ? `${listId}-${at}` : undefined}
 						aria-autocomplete="list"
@@ -440,27 +447,7 @@ export function RoomBox({
 						}}
 						onKeyDown={event => {
 							if (isImeKeyEvent(event)) return;
-							if (
-								chips?.length &&
-								!text &&
-								!files.length &&
-								!touch &&
-								!event.ctrlKey &&
-								!event.shiftKey &&
-								!event.metaKey
-							) {
-								const index = event.altKey ? chipIndexForCode(event.code) : undefined;
-								if (index !== undefined && chips[index]) {
-									event.preventDefault();
-									pick(chips[index]);
-									return;
-								}
-								if (!event.altKey && event.key === "ArrowDown") {
-									event.preventDefault();
-									chipsRef.current?.focusFirst();
-									return;
-								}
-							}
+							if (best && candidates && takePromptKey(event, candidates, pick, chipsRef.current)) return;
 							const option = options[at];
 							if (option && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
 								event.preventDefault();
@@ -479,11 +466,14 @@ export function RoomBox({
 						}}
 						onPaste={paste}
 						onSelect={event => setCaret(event.currentTarget.selectionStart)}
-						placeholder={t("bots.groups.postPlaceholder", { name: room.name })}
+						aria-describedby={best ? hintId : undefined}
+						title={best}
+						placeholder={best ?? t("bots.groups.postPlaceholder", { name: room.name })}
 						ref={field}
 						role="combobox"
 						rows={1}
 					/>
+					{best && <PromptHint id={hintId} />}
 				</div>
 				<div className="omp-composer-toolbar flex min-h-10 flex-nowrap items-center gap-0.5 px-1.5 pb-2">
 					<IconButton

@@ -11,10 +11,10 @@ import type { AgentMessage } from "../../../shared/rpc-types";
 import { replyEffort } from "../../lib/reply-metadata";
 import type { HistoryRow } from "./chat-stream-utils";
 import { drawsMessageActions } from "./MessageBubble";
-import { readUsage } from "./UsageRow";
+import { readUsage, type TokenCounts } from "./token-counts";
 import { isWorkReply } from "./work/work-turn";
 
-export interface TurnUsage {
+export interface TurnUsage extends TokenCounts {
 	/** The model of the turn's last reply (the one the line sits under); empty when the message names none. */
 	model: string;
 	provider: string;
@@ -27,11 +27,6 @@ export interface TurnUsage {
 	models: readonly string[];
 	/** Requests that recorded usage. */
 	requests: number;
-	/** Sent tokens that were not read from cache (input and cache writes), as the usage row counts them. */
-	input: number;
-	output: number;
-	cacheRead: number;
-	cacheWrite: number;
 }
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
@@ -45,6 +40,9 @@ const sameTurnUsage = (a: TurnUsage, b: TurnUsage) =>
 	a.output === b.output &&
 	a.cacheRead === b.cacheRead &&
 	a.cacheWrite === b.cacheWrite &&
+	a.inputBreakdown?.system === b.inputBreakdown?.system &&
+	a.inputBreakdown?.tools === b.inputBreakdown?.tools &&
+	a.inputBreakdown?.conversation === b.inputBreakdown?.conversation &&
 	a.models.length === b.models.length &&
 	a.models.every((model, index) => b.models[index] === model);
 
@@ -102,6 +100,13 @@ export function turnUsageRows(
 			current.usage.output += usage.output;
 			current.usage.cacheRead += usage.cacheRead;
 			current.usage.cacheWrite += usage.cacheWrite;
+			if (usage.inputBreakdown) {
+				current.usage.inputBreakdown ??= { system: 0, tools: 0, conversation: 0 };
+				const sum = current.usage.inputBreakdown;
+				sum.system += usage.inputBreakdown.system;
+				sum.tools += usage.inputBreakdown.tools;
+				sum.conversation += usage.inputBreakdown.conversation;
+			}
 		}
 		const selector = model && text(message.provider) ? `${text(message.provider)}/${model}` : model;
 		if (selector && !current.usage.models.includes(selector)) current.usage.models.push(selector);

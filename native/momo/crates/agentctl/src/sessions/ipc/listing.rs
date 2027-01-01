@@ -665,6 +665,75 @@ async fn scratch(
         .map_err(|_| Fault::new("sessions_unavailable", "The session index has closed"))
 }
 
+/// FX22 for a worker checkout. Never request a stock scan: the selected backend may
+/// work while OMP cannot start. Do not publish these partial rows to any other reader.
+pub async fn worker_folders() -> Result<Vec<String>, Fault> {
+    let index = binding();
+    let name = index
+        .index
+        .as_deref()
+        .ok_or_else(|| Fault::new("sessions_unavailable", "No session index"))?;
+    let stock = publication(&format!("index:{name}"), None).await?;
+    let owner = publication("owner", None).await?;
+    blocking(move || worker_folders_from(index, stock, owner)).await
+}
+
+fn worker_folders_from(
+    index: Binding,
+    stock: Option<Publication>,
+    owner: Option<Publication>,
+) -> Result<Vec<String>, Fault> {
+    use crate::agent::{AgentError, BackendId, journal::JournalStore};
+    use crate::sessions::{catalog_watch, stored};
+
+    let fresh = |page: Option<Publication>| page.filter(|p| p.fresh).and_then(|p| p.copy);
+    // With OMP disabled stock_rows can publish an empty list without reading disk.
+    let stock = fresh(stock).filter(|_| {
+        index.bots.is_none() || crate::accounts::has_enabled_account_for(BackendId::Omp)
+    });
+    let owner = fresh(owner);
+    let mut folders: HashSet<_> = stock
+        .iter()
+        .chain(owner.iter())
+        .flat_map(|copy| &copy.sessions)
+        .filter_map(|row| {
+            row["cwd"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
+        .collect();
+    if stock.is_none() {
+        let root = index
+            .sessions_root
+            .ok_or_else(|| Fault::new("sessions_unavailable", "No session index folder"))?;
+        stored::worktree_folders(&root, &mut folders).map_err(Fault::io)?;
+    }
+    if owner
+        .as_ref()
+        .and_then(|copy| copy.sources.as_ref())
+        .is_none_or(|sources| sources["native"] != true)
+    {
+        let profile = index
+            .profile
+            .ok_or_else(|| Fault::new("sessions_unavailable", "No session profile"))?;
+        let store = JournalStore::new(profile.join("agent-journals"));
+        for (_, read) in catalog_watch::catalog_headers(&store).map_err(Fault::io)? {
+            match read {
+                Ok(Some((header, _))) => {
+                    if let Some(cwd) = header.cwd {
+                        folders.insert(cwd.to_string_lossy().into_owned());
+                    }
+                }
+                Err(error @ AgentError::Transport { .. }) => return Err(Fault::io(error)),
+                // A malformed journal isn't a session. A disappearing one has no folder left to claim.
+                Ok(None) | Err(_) => {}
+            }
+        }
+    }
+    Ok(folders.into_iter().collect())
+}
+
 pub(super) async fn list_known(ctx: IpcContext, folders: bool) -> Result<Value, Fault> {
     let index = binding();
     let stock = stock_rows(&ctx, &index).await;
@@ -1032,6 +1101,55 @@ pub async fn summary_facts(ctx: IpcContext) -> Result<Value, Fault> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_checkout_uses_only_fresh_sources_and_propagates_storage_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("agent-journals");
+        let index = Binding {
+            sessions_root: Some(file.clone()),
+            profile: Some(dir.path().to_owned()),
+            ..Default::default()
+        };
+        assert!(
+            worker_folders_from(index.clone(), None, None)
+                .unwrap()
+                .is_empty()
+        );
+        std::fs::write(&file, "not a directory").unwrap();
+        let page = |cwd: &str, fresh: bool, sources| {
+            Some(Publication {
+                at: Revision {
+                    id: 1,
+                    generation: 1,
+                },
+                fresh,
+                copy: Some(Arc::new(Edition::new(
+                    "1".into(),
+                    vec![json!({"cwd":cwd})],
+                    sources,
+                ))),
+            })
+        };
+        let stock = || page("stock", true, None);
+        let native = |ready| page("native", true, Some(json!({"native":ready})));
+        let mut folders = worker_folders_from(index.clone(), stock(), native(true)).unwrap();
+        folders.sort();
+        assert_eq!(folders, ["native", "stock"]);
+        let stale = page("old", false, None);
+        assert_eq!(
+            worker_folders_from(index.clone(), stale, native(true))
+                .unwrap_err()
+                .code,
+            "io"
+        );
+        assert_eq!(
+            worker_folders_from(index, stock(), native(false))
+                .unwrap_err()
+                .code,
+            "io"
+        );
+    }
 
     #[test]
     fn a_later_prompt_or_person_close_cancels_the_worker_close() {

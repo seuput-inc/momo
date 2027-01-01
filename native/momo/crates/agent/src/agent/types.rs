@@ -642,6 +642,9 @@ impl ResumeHandle {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryMessage {
+    /// Local provenance accompanies the text across account changes. Never included in a provider prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<String>,
     pub role: String,
     pub content: String,
 }
@@ -827,6 +830,10 @@ pub struct TurnAttachment {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnInput {
+    /// Local receipt for a worker instruction accepted inside an existing turn.
+    /// A steer does not own the running turn's ID.
+    #[serde(skip)]
+    pub steer_dispatch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -922,6 +929,7 @@ impl TurnInput {
             live_memory_patch: None,
             room_roster: None,
             bot_work: None,
+            steer_dispatch: None,
             capabilities_start: None,
             turn_context_start: None,
             speed: None,
@@ -1163,6 +1171,23 @@ pub enum UsageScope {
     Subagent,
 }
 
+/// Estimated shares of a single projected prompt. The renderer scales these
+/// weights to the provider's measured input before adding requests together.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputBreakdown {
+    pub system: u64,
+    pub tools: u64,
+    pub conversation: u64,
+}
+
+impl InputBreakdown {
+    pub(crate) fn total(self) -> u64 {
+        self.system
+            .saturating_add(self.tools)
+            .saturating_add(self.conversation)
+    }
+}
+
 /// Token accounting and optional cost reported for a turn or step.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1170,6 +1195,8 @@ pub struct TokenUsage {
     /// `None` on a reading without counts, and on one an older Momo recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<UsageScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_breakdown: Option<InputBreakdown>,
     /// The model that produced this call (never part of a cumulative provider baseline).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -1897,6 +1924,7 @@ mod tests {
                     reasoning_tokens: 12,
                     cost_usd: Some(0.0025),
                     context_tokens: None,
+                    input_breakdown: None,
                     context_estimated: false,
                     compact_at: None,
                     context_window: None,

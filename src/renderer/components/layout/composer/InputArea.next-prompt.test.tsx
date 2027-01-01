@@ -327,14 +327,15 @@ describe("InputArea suggestion chips", () => {
 		expect(buttons).toHaveLength(2);
 		expect(document.querySelectorAll(".omp-next-chips button")).toHaveLength(2);
 		expect(buttons[0]?.getAttribute("aria-label")).toBe(
-			translate("input.chips.chip", { index: 1, text: "second option" }),
+			translate("input.chips.chip", { index: 2, text: "second option" }),
 		);
 		expect(buttons[1]?.getAttribute("aria-label")).toBe(
-			translate("input.chips.chip", { index: 2, text: "third option" }),
+			translate("input.chips.chip", { index: 3, text: "third option" }),
 		);
+		expect(buttons[0]?.querySelector(".omp-next-chip-text")?.textContent).toBe("second option");
 		expect(buttons[0]?.getAttribute("title")).toBe("second option");
 		expect(buttons[0]?.getAttribute("type")).toBe("button");
-		expect(buttons[0]?.querySelector("kbd")?.textContent).toMatch(/1$/);
+		expect(buttons[0]?.querySelector("kbd")?.textContent).toMatch(/2$/);
 		// Between the menus and the box: the group precedes the composer box inside the anchor.
 		const anchor = document.querySelector(".omp-composer-anchor") as unknown as { children: TestElement[] };
 		const order = Array.from(anchor.children).map(child => child.getAttribute("class") ?? "");
@@ -380,30 +381,38 @@ describe("InputArea suggestion chips", () => {
 		expect(focusLog.at(-1)).toBe(findTextarea());
 	});
 
-	it("Alt+1..2 fill chip text by physical key, also from a focused chip", async () => {
+	it.each([true, false])("numbers all candidates with inline completion %s", async inline => {
 		await mount();
-		await setBuiltin();
-		await suggest("best one", "second option", "third option");
-		// macOS ⌥2 types "™": only `code` identifies the chip.
-		expect((await press({ key: "™", code: "Digit2", altKey: true })).prevented).toBe(true);
-		expect(useComposerStore.getState().draft).toBe("third option");
-
+		await setBuiltin({ inline });
+		await suggest("best one");
+		expect(document.querySelector(".omp-next-chips")).toBeNull();
+		expect((await press({ key: "¡", code: "Digit1", altKey: true })).prevented).toBe(true);
+		expect(useComposerStore.getState().draft).toBe("best one");
+		expect((await press({ key: "¡", code: "Digit1", altKey: true })).prevented).toBe(false);
 		await typeInto("");
-		await press({ key: "¡", code: "Digit1", altKey: true }, chipButtons()[1]);
-		expect(useComposerStore.getState().draft).toBe("second option");
-
-		// No third chip: Alt+3 leaves the key alone.
-		await typeInto("");
+		await suggest("best one", "second option");
+		expect(chipButtons()).toHaveLength(1);
 		expect((await press({ key: "£", code: "Digit3", altKey: true })).prevented).toBe(false);
+		await press({ key: "™", code: "Digit2", altKey: true });
+		expect(useComposerStore.getState().draft).toBe("second option");
+		await typeInto("");
+		await suggest("best one", "second option", "third option");
+		await press({ key: "¡", code: "Digit1", altKey: true }, chipButtons()[1]);
+		expect(useComposerStore.getState().draft).toBe("best one");
+		await typeInto("");
+		await setBuiltin({ suggestions: false, inline });
+		expect(placeholder()).not.toBe("best one");
+		expect(chipButtons()).toHaveLength(0);
+		expect((await press({ key: "¡", code: "Digit1", altKey: true })).prevented).toBe(false);
 	});
 
-	it("shows at most three chips; Alt+3 fills the fourth candidate and nothing claims Alt+4", async () => {
+	it("shows at most two chips; Alt+3 fills the third candidate and nothing claims Alt+4", async () => {
 		await mount();
 		await setBuiltin();
 		await suggest("Best", "Second idea", "Third idea", "Fourth idea", "Fifth idea");
-		expect(chipButtons()).toHaveLength(3);
+		expect(chipButtons()).toHaveLength(2);
 		expect((await press({ key: "£", code: "Digit3", altKey: true })).prevented).toBe(true);
-		expect(useComposerStore.getState().draft).toBe("Fourth idea");
+		expect(useComposerStore.getState().draft).toBe("Third idea");
 		await typeInto("");
 		expect((await press({ key: "¢", code: "Digit4", altKey: true })).prevented).toBe(false);
 	});

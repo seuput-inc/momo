@@ -13,10 +13,12 @@ import {
 	ITEM_EVENT_KINDS,
 	ITEM_EVIDENCE_SOURCES,
 	ITEM_EVIDENCE_STATUSES,
+	ITEM_LANDINGS,
 	ITEM_LINK_KINDS,
 	ITEM_LINK_STATES,
 	ITEM_STAGES,
 	ITEM_STATUSES,
+	ITEM_WORKER_PRESENCE,
 	WORKER_STARTS,
 } from "../../shared/bots";
 import type { ItemsV2Reply, ItemsV2Request } from "../../shared/items-v2";
@@ -85,6 +87,8 @@ const row: Fields = {
 	...usage,
 	startup,
 	reviewPassed: maybeTrue,
+	landing: maybe(is(...ITEM_LANDINGS)),
+	workerPresence: maybe(is(...ITEM_WORKER_PRESENCE)),
 	id: key,
 	bot: key,
 	number: positive,

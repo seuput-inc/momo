@@ -149,7 +149,7 @@ describe("InputArea prompt suggestions on touch", () => {
 		await suggest("best one", "second option");
 		expect(placeholder()).toBe("best one");
 		expect(chipButtons().map(button => button.textContent?.replace(/⌥\d$/, ""))).toEqual(["second option"]);
-		expect(chipButtons()[0]?.getAttribute("aria-keyshortcuts")).toBe("Alt+1");
+		expect(chipButtons()[0]?.getAttribute("aria-keyshortcuts")).toBe("Alt+2");
 		expect(document.body.textContent).toContain(translate("input.suggestion.accept"));
 		expect(document.querySelector(".omp-next-chips")?.getAttribute("data-touch")).toBeNull();
 	});

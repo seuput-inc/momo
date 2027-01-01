@@ -27,9 +27,9 @@ use crate::relock::Relock;
 
 /// How many of an opener's children are read at once: each read runs several gits, and an opener's whole family was
 /// read together on every push and every 10 s sweep (#786).
-const REVIEW_PARALLEL: usize = 4;
+pub(super) const REVIEW_PARALLEL: usize = 4;
 /// Recheck even without a stamp change. Edits in place below the top folder may move no stamp.
-const RECHECK: Duration = Duration::from_secs(60);
+pub(super) const RECHECK: Duration = Duration::from_secs(60);
 const MAX_CHILDREN: usize = 512;
 
 type FileStamp = Option<(u64, SystemTime)>;
@@ -43,8 +43,8 @@ struct ChildKey {
     run: Option<u64>,
 }
 
-#[derive(PartialEq, Eq)]
-struct CheckoutStamp {
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct CheckoutStamp {
     own: Vec<FileStamp>,
     parent: ReviewParent,
 }
@@ -137,7 +137,7 @@ fn git_dir(checkout: &Path) -> Option<PathBuf> {
 /// read from the file system without git: the worktree's top folder (a file made or removed there), its git folder's
 /// `HEAD`, `index` and `HEAD` log, the branch's ref and log, `packed-refs`, `FETCH_HEAD`, the remote ref folders, and the parent checkout's `HEAD`, `index` and `HEAD` log. None when either
 /// is no git checkout this computer can read.
-fn checkout_stamp(worktree: &WorktreeRef) -> Option<CheckoutStamp> {
+pub(super) fn checkout_stamp(worktree: &WorktreeRef) -> Option<CheckoutStamp> {
     let tree = Path::new(&worktree.path);
     let own = git_dir(tree)?;
     let parent = git_dir(Path::new(&worktree.base_cwd))?;
@@ -161,6 +161,9 @@ fn checkout_stamp(worktree: &WorktreeRef) -> Option<CheckoutStamp> {
     let head = std::fs::read_to_string(parent.join("HEAD")).ok()?;
     let mut paths = vec![
         common.join("config"),
+        common.join("refs/heads/dev"),
+        common.join("refs/heads/main"),
+        common.join("refs/tags"),
         common.join("packed-refs"),
         common.join("FETCH_HEAD"),
         parent.join("HEAD"),

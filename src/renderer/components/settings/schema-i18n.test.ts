@@ -5,10 +5,16 @@ describe("schemaSettingText", () => {
 	// Advanced rows without stock `ui` text showed their raw keys in both languages.
 	it("names the Advanced rows stock leaves unlabelled in English and Korean", () => {
 		for (const path of [
+			"auth.broker.extensions",
 			"auth.encrypt",
-			"toolInterceptor.rules",
+			"auth.gateway.extensions",
 			"modelPreset",
+			"plugins.doctor.loadExtensions",
 			"providers.antigravity-cli.conversationSweep",
+			"spotlight.experiment.find",
+			"task.agentSpotlightOverrides",
+			"toolInterceptor.rules",
+			"tools.textToolCallModels",
 		]) {
 			for (const lang of ["en", "ko"] as const) {
 				const text = schemaSettingText(lang, path);

@@ -728,6 +728,7 @@ impl RoomRecord {
         self.reviews.remove(bot);
         for turn in self.open_turns_mut(Some(bot)) {
             turn.state = "stopped".to_owned();
+            turn.awaiting_receipt = false;
             turn.clear_pending_ui();
         }
     }

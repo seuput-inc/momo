@@ -317,25 +317,184 @@ pub(super) fn journal_match(
     header: &JournalHeader,
     tokens: &[super::snippet::Token],
 ) -> Option<String> {
-    let first = tokens.first()?;
     let history = store.catalog_history(&header.journal_id).ok()?;
-    if history.backend != Some(header.backend) || history.cwd != header.cwd {
+    if !read_of(&history, header) {
         return None;
     }
-    let lines: Vec<_> = history
-        .messages
-        .iter()
-        .flat_map(|message| message.content.lines())
-        .map(|line| (line, super::snippet::lowercase(line)))
+    match_messages(&history, tokens).map(|(_, line)| line)
+}
+
+fn match_messages(
+    history: &crate::agent::journal::JournalSnapshot,
+    tokens: &[super::snippet::Token],
+) -> Option<(usize, String)> {
+    let first = tokens.first()?;
+    let mut matched = vec![false; tokens.len()];
+    let mut best = None;
+    let mut solved = false;
+    for (position, message) in history.messages.iter().enumerate() {
+        if message.role == crate::agent::backends::direct_api::ConversationRole::Tool {
+            continue;
+        }
+        let lines = message
+            .content
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        for line in crate::redact::secret_lines(&lines) {
+            let lower = super::snippet::lowercase(&line);
+            for (seen, token) in matched.iter_mut().zip(tokens) {
+                *seen |= token.contains(&lower);
+            }
+            if !solved && first.contains(&lower) {
+                let fix = super::search::resolution(&line);
+                if best.is_none() || fix {
+                    solved = fix;
+                    best = Some((position + 1, line.chars().take(200).collect()));
+                }
+            }
+        }
+    }
+    if matched.iter().all(|hit| *hit) {
+        best
+    } else {
+        None
+    }
+}
+
+pub(super) fn retain_authorized(
+    profile: &Path,
+    bots: Value,
+    hidden: &[String],
+    hits: &mut Vec<Value>,
+    here: impl Fn(&str) -> bool,
+) -> Result<(), Fault> {
+    let (audience, store) = Audience::load(Scope {
+        profile: profile.to_owned(),
+        bots: serde_json::from_value(bots).map_err(Fault::invalid_params)?,
+    })?;
+    hits.retain(|hit| {
+        let Some(path) = hit["path"].as_str() else {
+            return false;
+        };
+        !path.starts_with(JOURNAL)
+            || referenced_header(&store, path).is_some_and(|header| {
+                audience.native_visible(&header, |_, _| false)
+                    && !journal_hidden(hidden, path, &header)
+                    && header
+                        .cwd
+                        .as_deref()
+                        .and_then(Path::to_str)
+                        .is_some_and(&here)
+            })
+    });
+    Ok(())
+}
+
+/// Start with the same audience and hidden aliases as the owner's agent list.
+/// The database cannot introduce a reference or supply any returned text.
+pub(super) fn search_visible(
+    profile: PathBuf,
+    bots: Value,
+    hidden: Vec<String>,
+    query: &str,
+    here: impl Fn(&str) -> bool,
+) -> Result<Vec<Value>, Fault> {
+    use super::search::index;
+    let tokens = super::snippet::Query::Text(query.to_owned()).tokens();
+    if tokens.is_empty() {
+        return Ok(vec![]);
+    }
+    let scope = Scope {
+        profile: profile.clone(),
+        bots: serde_json::from_value(bots).map_err(Fault::invalid_params)?,
+    };
+    let (audience, store) = Audience::load(scope)?;
+    let filter = AgentFilter {
+        hidden,
+        held: HashSet::new(),
+        search: None,
+    };
+    let paths: Vec<_> = native_rows(&profile, &audience, &store, Some(&filter))
+        .rows
+        .into_iter()
+        .filter(|(_, row)| {
+            row["agentHidden"] != true
+                && !row["botChatId"].is_string()
+                && row["cwd"].as_str().is_some_and(&here)
+        })
+        .map(|(path, _)| path)
         .collect();
-    if !tokens
-        .iter()
-        .all(|token| lines.iter().any(|(_, lower)| token.contains(lower)))
-    {
-        return None;
+    let read = |path: &str| {
+        let header = referenced_header(&store, path)?;
+        if !audience.native_visible(&header, |_, _| false)
+            || journal_hidden(&filter.hidden, path, &header)
+            || !header
+                .cwd
+                .as_deref()
+                .and_then(Path::to_str)
+                .is_some_and(&here)
+        {
+            return None;
+        }
+        store
+            .catalog_history(&header.journal_id)
+            .ok()
+            .filter(|history| read_of(history, &header))
+    };
+    let mut hits = Vec::new();
+    let mut checked = HashSet::new();
+    let mut find = |path: &str, history: &crate::agent::journal::JournalSnapshot| {
+        if let Some((end, snippet)) = match_messages(history, &tokens) {
+            hits.push(json!({"path":path,"snippet":snippet,"read":{"session":path,"before":end.to_string(),"limit":5}}));
+        }
+    };
+    let matches = index::expression(query.to_lowercase().split(crate::fs::order::is_js_space))
+        .and_then(|expr| {
+            let mut db = index::Index::open(&profile)?;
+            db.refresh(&expr, |writer| {
+                for path in &paths {
+                    let Some(file) = transcript_file(Some(&profile), path) else {
+                        continue;
+                    };
+                    let Ok(meta) = file.symlink_metadata() else {
+                        continue;
+                    };
+                    if !meta.is_file() || momo_base::fs::disk::linked(&meta) {
+                        continue;
+                    }
+                    writer.record(&crate::sha256_hex(path.as_bytes()), &meta, || {
+                        let history = read(path)?;
+                        // Refresh and verify in one replay on a cold hit.
+                        checked.insert(path.as_str());
+                        find(path, &history);
+                        let mut body = String::new();
+                        for msg in history.messages {
+                            if msg.role
+                                != crate::agent::backends::direct_api::ConversationRole::Tool
+                            {
+                                body.push_str(&msg.content.to_lowercase());
+                                body.push('\n');
+                            }
+                        }
+                        Some(body)
+                    })?;
+                }
+                Ok(())
+            })
+            .ok()
+        });
+    for path in &paths {
+        if !checked.contains(path.as_str())
+            && matches
+                .as_ref()
+                .is_none_or(|set| set.contains(&crate::sha256_hex(path.as_bytes())))
+            && let Some(history) = read(path)
+        {
+            find(path, &history);
+        }
     }
-    let (line, _) = lines.iter().find(|(_, lower)| first.contains(lower))?;
-    Some(line.chars().take(200).collect())
+    Ok(hits)
 }
 
 fn pending_alias(header: &JournalHeader) -> Option<(&str, String, String)> {
@@ -1181,8 +1340,14 @@ pub(super) fn history(input: Lookup) -> Result<Vec<Value>, Fault> {
         snapshot.messages,
         &snapshot.message_timestamps,
     );
-    // Reconstruct provenance on read. Leave the journal and the turn boundaries intact.
-    if !snapshot.recovered_corrupt_tail {
+    // Keep a recovered prefix readable, without allowing its receipts to authorize retirement.
+    if snapshot.recovered_corrupt_tail {
+        for row in &mut rows {
+            if let Some(fields) = row.as_object_mut() {
+                fields.remove("attribution");
+            }
+        }
+    } else {
         // Checkpoints index the original messages. Refuse an inconsistent projection
         // so retirement cannot mistake a missing or shifted prompt for a notice.
         if rows.len() != message_count {
@@ -1196,20 +1361,45 @@ pub(super) fn history(input: Lookup) -> Result<Vec<Value>, Fault> {
             row["attribution"] = json!("continuation");
         }
         for (index, row) in rows.iter_mut().enumerate() {
-            // receive_mail binds item mail to a specific worker and wakes it with
-            // exactly this envelope. A pasted marker or an extra word stays protected.
+            // A fresh acceptance checkpoint binds a wake to exactly one row.
+            // A pasted marker or an extra word stays protected.
             let expected = snapshot.mail_inputs.get(&index).and_then(|key| {
                 let mail = snapshot.mail.get(key)?;
                 let id = mail.details["id"].as_str()?;
-                let session = mail.details["itemSession"].as_str()?;
                 let body = mail.content.as_str()?;
+                if !mail.wakes_turn()
+                    || !mail.accepted
+                    || key.strip_prefix("momo-mail:")? != crate::sha256_hex(id.as_bytes())
+                {
+                    return None;
+                }
+                if let Some(run) = id.strip_prefix("wake-").filter(|run| !run.is_empty()) {
+                    use crate::agentctl::rules::mail::{Mail, mail_text};
+                    let wake = Mail::wake(
+                        run,
+                        mail.details["fromTitle"].as_str()?,
+                        "",
+                        mail.details["text"].as_str()?,
+                        0.,
+                    );
+                    return (mail.details["kind"] == "note"
+                        && mail.details["from"] == "momo"
+                        && mail.details.get("itemSession").is_none_or(|session| {
+                            session
+                                .as_str()
+                                .and_then(|id| AdapterRegistry::journal_id(header.backend, id))
+                                .as_ref()
+                                == Some(&header.journal_id)
+                        })
+                        && body == mail_text(&wake))
+                    .then(|| format!("[{key}]\n{body}"));
+                }
+                let session = mail.details["itemSession"].as_str()?;
                 let request = id.strip_prefix("item-mail:")?;
-                (mail.wakes_turn()
-                    && request.len() == 64
+                (request.len() == 64
                     && request
                         .bytes()
                         .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-                    && key.strip_prefix("momo-mail:")? == crate::sha256_hex(id.as_bytes())
                     && AdapterRegistry::journal_id(header.backend, session)? == header.journal_id
                     && crate::agentctl::service::wrap::parse_agent_message(body).is_some())
                 .then(|| format!("[{key}]\n{body}"))
@@ -1220,13 +1410,7 @@ pub(super) fn history(input: Lookup) -> Result<Vec<Value>, Fault> {
                     || snapshot.mail_inputs.get(&index).is_some_and(|head| {
                         crate::sidecar::accepted_report(body, head, &snapshot.mail)
                     })
-                    || dispatch.is_some_and(|id| {
-                        let expected = crate::agent::journal::dispatch_turn_id(body);
-                        id == &expected
-                            || id.rsplit_once(':').is_some_and(|(digest, generation)| {
-                                digest == expected && generation.parse::<u64>().is_ok()
-                            })
-                    })
+                    || dispatch.is_some_and(|id| crate::agent::journal::dispatch_matches(id, body))
             };
             if row["role"] == "user"
                 && let Some([block]) = row["content"].as_array().map(Vec::as_slice)
@@ -1824,7 +2008,7 @@ mod tests {
     }
 
     #[test]
-    fn worker_history_requires_the_exact_accepted_item_mail_before_retirement() {
+    fn worker_history_requires_exact_accepted_item_or_schedule_mail_before_retirement() {
         use crate::agent::journal::{SessionMail, TurnCheckpoint};
         use crate::agentctl::service::{
             text::saved_transcript_ending, types::AgentMessage, wrap::wrap_agent_message,
@@ -1881,6 +2065,44 @@ mod tests {
             let messages: Vec<AgentMessage> = serde_json::from_value(json!(rows)).unwrap();
             saved_transcript_ending(&messages)
         };
+        // A routine delivers a waking Note, independently of any item binding.
+        use crate::agentctl::rules::mail::{Mail, mail_details, mail_text};
+        let note = Mail::wake("run", "Daily", "", "Check", 1.);
+        let wake_key = format!("momo-mail:{}", crate::sha256_hex(note.id.as_bytes()));
+        let wake_body = mail_text(&note);
+        let wake = format!("[{wake_key}]\n{wake_body}");
+        let mut receipt = SessionMail {
+            key: wake_key.clone(),
+            content: json!(wake_body),
+            details: mail_details(&note),
+            ..mail.clone()
+        };
+        receipt.details["wakeScope"] = json!("none");
+        let scheduled =
+            |mail: &SessionMail| ending(Some(mail), &wake_key, &wake, false).person_prompted;
+        assert!(!scheduled(&receipt));
+        assert!(ending(None, &wake_key, &wake, false).person_prompted);
+        assert!(ending(Some(&receipt), "turn", &wake, false).person_prompted);
+        assert!(ending(Some(&receipt), &wake_key, &format!("{wake} extra"), false).person_prompted);
+        assert!(ending(Some(&receipt), &wake_key, &wake, true).person_prompted);
+        let mut other = receipt.clone();
+        other.details["from"] = json!("someone");
+        assert!(scheduled(&other));
+        other = receipt.clone();
+        other.details["itemSession"] = json!("another");
+        assert!(scheduled(&other));
+        other = receipt.clone();
+        other.details["text"] = json!("changed");
+        assert!(scheduled(&other));
+        other = receipt.clone();
+        other.details["id"] = json!("wake-other");
+        assert!(scheduled(&other));
+        other = receipt.clone();
+        other.wake = false;
+        assert!(scheduled(&other));
+        other = receipt.clone();
+        other.accepted = true;
+        assert!(scheduled(&other));
         let done = ending(Some(&mail), &key, &prompt, false);
         assert!(done.replied);
         assert!(!done.person_prompted);
@@ -2086,6 +2308,53 @@ mod tests {
         assert_eq!(messages[0]["role"], "user");
         query["sessionRef"] = json!("momo-journal:../other");
         assert!(history(serde_json::from_value(query).unwrap()).is_err());
+    }
+
+    #[test]
+    fn indexed_native_search_rechecks_scope_aliases_and_refreshes_on_append() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path();
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let id = cli_journal_id(backend, "fixture");
+        let store = JournalStore::new(profile.join("agent-journals"));
+        let mut header = JournalHeader::new(&id, backend);
+        header.cwd = Some(profile.to_owned());
+        header
+            .metadata
+            .insert("catalogNativeId".into(), "fixture".into());
+        store.create_new(&header).unwrap();
+        message(&store, &id);
+        let path = journal_ref(backend, &id);
+        let search = |q: &str, hidden: Vec<String>, here: bool| {
+            search_visible(
+                profile.to_owned(),
+                scope(profile)["bots"].clone(),
+                hidden,
+                q,
+                |_| here,
+            )
+            .unwrap()
+        };
+        assert!(search("기화", vec![], true).is_empty());
+        store
+            .append_entry(
+                &id,
+                &JournalEntry::Message {
+                    seq: 2,
+                    timestamp_ms: 2,
+                    message: ConversationMessage::user("동기화 오류 수정 완료"),
+                },
+            )
+            .unwrap();
+        for _ in 0..2 {
+            let hits = search("기화 오류", vec![], true);
+            assert_eq!(hits.len(), 1, "{hits:?}");
+            assert_eq!(hits[0]["path"], path);
+            assert_eq!(hits[0]["read"]["before"], "2");
+        }
+        assert!(search("기화", vec![path], true).is_empty());
+        assert!(search("기화", vec!["fixture".into()], true).is_empty());
+        assert!(search("기화", vec![], false).is_empty());
     }
 
     #[test]

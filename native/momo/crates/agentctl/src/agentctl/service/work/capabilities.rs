@@ -183,6 +183,10 @@ pub(in crate::agentctl::service) async fn approval(
     if target.backend.is_none_or(|id| id == BackendId::Omp) {
         return ApprovalMode::Ask;
     }
+    live_approval(control, target).await
+}
+
+async fn live_approval(control: &AgentControl, target: &ControlTab) -> ApprovalMode {
     if !current(&control.host.state(), target) || control.turn_scope_of(target).is_some() {
         return ApprovalMode::ReadOnly;
     }
@@ -325,7 +329,7 @@ pub(super) fn binding_servers(
     }
     (
         mcp.server_capabilities(target.backend.unwrap_or(BackendId::Omp)),
-        fingerprints(mcp),
+        mcp.server_fingerprints(),
     )
 }
 
@@ -340,23 +344,6 @@ pub(super) fn inventory(
 
 /// Snapshot of the metadata visible to a local session.
 pub struct Capabilities(pub Vec<Capability>);
-
-// Keep only fingerprints across tools/list. In Full Access a project
-// definition can shadow a user server of the same name. Downgrading to Ask
-// must not let the project's tools through under the user's server name.
-fn fingerprints(mcp: UserMcp) -> BTreeMap<String, String> {
-    mcp.servers
-        .into_iter()
-        .map(|server| {
-            let name = server.name.clone();
-            let one = UserMcp {
-                servers: vec![server],
-                ..Default::default()
-            };
-            (name, one.fingerprint())
-        })
-        .collect()
-}
 
 struct Discovered {
     bot: Option<String>,
@@ -399,14 +386,12 @@ impl AgentControl {
     // Only explicit searches enter discovery. Never hold bot_moves across
     // a server request: the owner must be able to revoke access while it runs.
     async fn discover_user_tools(&self, caller: &ControlTab) -> Option<Discovered> {
-        let backend = caller.backend.filter(|id| *id != BackendId::Omp)?;
+        let backend = caller.backend?;
         if !caller.status.is_up() || caller.hidden {
             return None;
         }
-        let mode = approval(self, caller).await;
-        if mode == ApprovalMode::ReadOnly {
-            return None;
-        }
+        // Even an empty projection must invalidate previously admitted names.
+        let mode = live_approval(self, caller).await;
         let control = self.clone();
         let target = caller.clone();
         let (spec, bot, admitted) = tokio::task::spawn_blocking(move || {
@@ -416,10 +401,8 @@ impl AgentControl {
                 return None;
             }
             let (mut source, bot) = source(&control, &target);
-            let admitted = fingerprints(projection(&source, &target, mode, Purpose::ToolsList));
-            if admitted.is_empty() {
-                return None;
-            }
+            let admitted =
+                projection(&source, &target, mode, Purpose::ToolsList).server_fingerprints();
             // Projection already applied the live bot allowlist and removed
             // unsafe keys. Pin that intersection, even for an unrestricted bot.
             source.allowed = Some(admitted.keys().cloned().collect());
@@ -456,7 +439,11 @@ impl AgentControl {
         caller: &ControlTab,
         found: Option<Discovered>,
     ) -> Capabilities {
-        let mode = approval(self, caller).await;
+        let mode = if found.is_some() {
+            live_approval(self, caller).await
+        } else {
+            approval(self, caller).await
+        };
         let control = self.clone();
         let target = caller.clone();
         let home = self.tab_home_skills(caller).await;
@@ -473,24 +460,22 @@ impl AgentControl {
                 {
                     return None;
                 }
-                if mode != ApprovalMode::ReadOnly {
-                    // CLI session metadata can include a project override
-                    // even when tools/list is limited to user definitions.
-                    let live = if matches!(target.backend, Some(BackendId::ProviderCli(_)))
-                        && mode != ApprovalMode::FullAccess
-                    {
-                        fingerprints(projection(&source, &target, mode, Purpose::ToolsList))
-                    } else {
-                        fingerprints(mcp)
+                // Approval and bot grants can change while tools/list is pending.
+                // Compare the actual discovery projection, including a downgrade
+                // that replaces a project definition with a user server.
+                let live = if mode == ApprovalMode::FullAccess {
+                    mcp.server_fingerprints()
+                } else {
+                    projection(&source, &target, mode, Purpose::ToolsList).server_fingerprints()
+                };
+                UserMcp::invalidate_stale(std::path::Path::new(&target.cwd), &live);
+                rows.extend(found.tools.into_iter().filter(|cap| {
+                    let CapabilityKind::Mcp { server } = &cap.kind else {
+                        return false;
                     };
-                    rows.extend(found.tools.into_iter().filter(|cap| {
-                        let CapabilityKind::Mcp { server } = &cap.kind else {
-                            return false;
-                        };
-                        live.get(server)
-                            .is_some_and(|id| found.admitted.get(server) == Some(id))
-                    }));
-                }
+                    live.get(server)
+                        .is_some_and(|id| found.admitted.get(server) == Some(id))
+                }));
             }
             Some(inventory(skills.into_iter(), rows))
         })
@@ -512,7 +497,13 @@ pub async fn find(
     if limit == 0 {
         return vec![];
     }
-    let tools = control.discover_user_tools(caller).await;
+    // The shared finder asks for an unranked OMP inventory before doing
+    // its own scoped search. Do not project MCP summaries twice.
+    let tools = if query.is_empty() && caller.backend == Some(BackendId::Omp) {
+        None
+    } else {
+        control.discover_user_tools(caller).await
+    };
     control
         .session_capabilities(caller, tools)
         .await

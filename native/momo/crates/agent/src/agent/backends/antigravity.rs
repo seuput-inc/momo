@@ -2189,6 +2189,7 @@ fn parse_antigravity_usage(obj: &Map<String, Value>) -> TokenUsage {
             .or_else(|| obj.get("costUsd"))
             .and_then(Value::as_f64),
         context_tokens: None,
+        input_breakdown: None,
         context_estimated: false,
         compact_at: None,
         context_window: obj
@@ -7233,6 +7234,7 @@ mod tests {
                 reasoning_tokens: 48,
                 cost_usd: None,
                 context_tokens: Some(19_728),
+                input_breakdown: None,
                 context_estimated: false,
                 compact_at: None,
                 context_window: None,
@@ -10414,6 +10416,7 @@ done"#;
             first
                 .initial_history
                 .push(crate::agent::types::HistoryMessage {
+                    attribution: None,
                     role: "user".into(),
                     content: "Blocked report from worker".into(),
                 });

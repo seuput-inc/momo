@@ -29,7 +29,7 @@ use crate::agent::context_window::{
     UNKNOWN_WINDOW, compaction_point, estimate_tokens, output_cap, overflow,
 };
 use crate::agent::types::{
-    AgentError, AgentEvent, DirectApiProvider, TokenUsage, TurnFinishReason,
+    AgentError, AgentEvent, DirectApiProvider, InputBreakdown, TokenUsage, TurnFinishReason,
 };
 
 /// The journal metadata of the latest compaction: a [`ContextProjection`], or the `[end, pruned]` an older Momo wrote.
@@ -145,7 +145,6 @@ pub(super) struct ContextProjection {
     ratio: Option<f64>,
     /// Occupancy the latest compaction left. A conversation that cannot get under the point is not compacted again
     /// for every message it gains.
-    #[serde(skip)]
     floor: u64,
     /// The window of a model whose provider refused less than the catalog promises.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -199,7 +198,11 @@ impl ContextProjection {
     /// The conversation as the provider is sent it.
     pub fn view(&self, history: &[ConversationMessage]) -> Vec<ConversationMessage> {
         let mut wire = self.project(history);
-        reference_reads(&mut wire);
+        let old = self
+            .pruned
+            .saturating_sub(self.end)
+            .saturating_add(usize::from(!self.summary.is_empty()));
+        reference_reads(&mut wire, old);
         wire
     }
 
@@ -220,6 +223,9 @@ impl ContextProjection {
         }
         for (at, message) in history.iter().enumerate().skip(end) {
             let mut message = message.clone();
+            if let Some(preview) = message.preview.take().and_then(|p| p.live()) {
+                message.content = preview;
+            }
             if at < self.pruned {
                 shorten(&mut message);
             }
@@ -318,20 +324,32 @@ impl ContextProjection {
         limits: &Limits,
         need: Need,
     ) -> Plan {
-        let used = self.tokens(&self.view(messages), limits);
+        let wire = self.view(messages);
+        let used = self.tokens(&wire, limits);
         if need == Need::Pressure
             && (used <= limits.point
-                || (self.floor > 0 && used <= self.floor.saturating_add(limits.point / 10)))
+                || (self.floor > 0
+                    && used
+                        < limits
+                            .window
+                            .saturating_sub(limits.output.unwrap_or(UNSTATED_OUTPUT))
+                    && used <= self.floor.saturating_add(limits.point / 10)))
         {
             return Plan::Fits;
         }
         let paired = paired_tool_history(messages);
         let history = paired.as_deref().unwrap_or(messages);
+        // Weigh only what was sent. A large journal entry represented by a
+        // short receipt must not push recent messages out of the protected tail.
+        let retained = &wire[usize::from(!self.summary.is_empty())..];
+        let tail_start = |keep| self.end + self.tail(retained, keep);
         let enough = limits.point / 5 * 4;
-        if need == Need::Pressure {
+        // A provider can reject less than its listed window. Try pruning
+        // before paying for a summary, reserving strict recovery for a second refusal.
+        if matches!(need, Need::Pressure | Need::Refused { strict: false }) {
             let protect = PRUNE_PROTECT.min(limits.point / 4);
             let next = Self {
-                pruned: self.pruned.max(self.tail(history, protect)),
+                pruned: self.pruned.max(tail_start(protect)),
                 ..self.clone()
             };
             let left = next.tokens(&next.view(messages), limits);
@@ -354,9 +372,7 @@ impl ContextProjection {
                 .find(|&at| at <= wanted && at > self.end)
         };
         let latest = latest_request(history).unwrap_or(0);
-        let tail = self
-            .tail(history, keep)
-            .min(history.len().saturating_sub(1));
+        let tail = tail_start(keep).min(history.len().saturating_sub(1));
         let cut = match need {
             // Asked for: everything before the latest message goes, however short it is.
             Need::Asked => fold(tail.max(latest)),
@@ -377,7 +393,12 @@ impl ContextProjection {
             next.images = self.images.max(latest);
         }
         let left = cut.unwrap_or(self.end).min(history.len());
-        let tail = self.scaled(history[left..].iter().map(message_tokens).sum());
+        let tail = self.scaled(
+            retained[left.saturating_sub(self.end)..]
+                .iter()
+                .map(message_tokens)
+                .sum(),
+        );
         if tail > room / 2 || matches!(need, Need::Refused { strict: true }) {
             next.pruned = history.len();
         }
@@ -425,7 +446,7 @@ impl ContextProjection {
         }
         .project(part);
         if self.tokens(&short, limits) <= limit {
-            reference_reads(&mut short);
+            reference_reads(&mut short, usize::MAX);
             return short;
         }
         let room = limit.saturating_sub(self.scaled(limits.overhead)) / 4 * 3;
@@ -442,7 +463,7 @@ impl ContextProjection {
             &BTreeSet::new(),
         ))];
         bounded.extend_from_slice(&short[from..]);
-        reference_reads(&mut bounded);
+        reference_reads(&mut bounded, usize::MAX);
         bounded
     }
 
@@ -505,6 +526,7 @@ pub(super) struct Summarizer<'a> {
     /// What the person asked the summary to keep, on a compaction they started.
     pub focus: Option<&'a str>,
     pub limits: &'a Limits,
+    pub summary_limits: &'a Limits,
 }
 
 impl Summarizer<'_> {
@@ -520,7 +542,7 @@ impl Summarizer<'_> {
         need: Need,
         usage: &mut Vec<TokenUsage>,
     ) -> ContextProjection {
-        let limits = self.limits;
+        let limits = self.summary_limits;
         let paired = paired_tool_history(messages);
         let history = paired.as_deref().unwrap_or(messages);
         let mut text = None;
@@ -549,7 +571,7 @@ impl Summarizer<'_> {
         let text = text
             .as_deref()
             .filter(|text| estimate_tokens(text) < replaced);
-        next.fold(history, cut, text, limits.point);
+        next.fold(history, cut, text, self.limits.point);
         next
     }
 
@@ -559,7 +581,11 @@ impl Summarizer<'_> {
         usage: &mut Vec<TokenUsage>,
     ) -> Result<String, AgentError> {
         // An answer cut off at the request's own limit is no summary, so it is told how much fits.
-        let tokens = self.limits.output.unwrap_or(MAX_SUMMARY).min(MAX_SUMMARY);
+        let tokens = self
+            .summary_limits
+            .output
+            .unwrap_or(MAX_SUMMARY)
+            .min(MAX_SUMMARY);
         let mut prompt = format!(
             "{SUMMARY_PROMPT}\n\nWrite at most {} words.",
             (tokens / 2).max(50)
@@ -582,7 +608,11 @@ impl Summarizer<'_> {
             }
             let (tx, rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
             // Outlives the request below, so it hears what a Stop makes the request say last.
-            let mut bill = Bill { rx, usage };
+            let mut bill = Bill {
+                rx,
+                usage,
+                model: request.body["model"].as_str(),
+            };
             let stream = async {
                 let tx = tx;
                 self.transport
@@ -625,6 +655,7 @@ impl Summarizer<'_> {
 struct Bill<'u> {
     rx: mpsc::Receiver<AgentEvent>,
     usage: &'u mut Vec<TokenUsage>,
+    model: Option<&'u str>,
 }
 
 impl Bill<'_> {
@@ -642,7 +673,12 @@ impl Bill<'_> {
                     retryable,
                 });
             }
-            AgentEvent::Usage { usage } if !usage.is_empty() => self.usage.push(usage),
+            AgentEvent::Usage { mut usage } if !usage.is_empty() => {
+                if usage.model.is_none() {
+                    usage.model = self.model.map(str::to_owned);
+                }
+                self.usage.push(usage);
+            }
             _ => {}
         }
         None
@@ -667,13 +703,36 @@ fn whole(outcome: &RoundOutcome) -> bool {
 
 /// Tokens of `wire` and of what every request carries beside it, before the provider's own count corrects them.
 pub(super) fn estimate(wire: &[ConversationMessage], limits: &Limits) -> u64 {
-    limits
-        .overhead
-        .saturating_add(wire.iter().map(message_tokens).sum())
+    breakdown(wire, limits, 0).total()
+}
+
+pub(super) fn breakdown(
+    wire: &[ConversationMessage],
+    limits: &Limits,
+    system: u64,
+) -> InputBreakdown {
+    let mut parts = InputBreakdown {
+        system,
+        tools: limits.overhead.saturating_sub(system),
+        conversation: 0,
+    };
+    for message in wire {
+        if message.role == ConversationRole::Tool {
+            parts.tools += message_tokens(message);
+        } else {
+            parts.conversation += content_tokens(message);
+            parts.tools += call_tokens(message);
+        }
+    }
+    parts
 }
 
 /// What `message` takes of a context, estimated.
 pub(in crate::agent::backends) fn message_tokens(message: &ConversationMessage) -> u64 {
+    content_tokens(message) + call_tokens(message)
+}
+
+fn content_tokens(message: &ConversationMessage) -> u64 {
     let attachments = message
         .attachments
         .iter()
@@ -683,10 +742,14 @@ pub(in crate::agent::backends) fn message_tokens(message: &ConversationMessage) 
             Some(data) => data.len() as u64 * 3 / 16,
             None => 16,
         });
+    12 + estimate_tokens(&message.content) + attachments.sum::<u64>()
+}
+
+fn call_tokens(message: &ConversationMessage) -> u64 {
     let calls = message.tool_calls.iter().map(|call| {
         16 + estimate_tokens(&call.name) + estimate_tokens(&call.arguments.to_string())
     });
-    12 + estimate_tokens(&message.content) + attachments.sum::<u64>() + calls.sum::<u64>()
+    calls.sum()
 }
 
 /// About how many bytes of prose `tokens` tokens are.
@@ -731,7 +794,7 @@ fn shorten(message: &mut ConversationMessage) {
 
 /// Only an actual, complete read on this wire can supply a later result. Compare all the inputs (including the
 /// range and byte cap) and the output bytes. The journal and tool execution never see these references.
-fn reference_reads(wire: &mut [ConversationMessage]) {
+fn reference_reads(wire: &mut [ConversationMessage], old: usize) {
     let mut calls = HashMap::new();
     let mut results = HashSet::new();
     for (at, message) in wire.iter().enumerate() {
@@ -750,7 +813,10 @@ fn reference_reads(wire: &mut [ConversationMessage]) {
             calls.insert(id, None);
         }
     }
-    let mut originals: HashMap<&Value, (&str, &str)> = HashMap::new();
+    let mut originals: HashMap<(&str, &Value), (&str, &str)> = HashMap::new();
+    // Only success inside the frozen pruning boundary retires a failure.
+    // Later results must not rewrite the prefix between compactions.
+    let mut failures: HashMap<(&str, &Value), Vec<usize>> = HashMap::new();
     let mut replacements = Vec::new();
     for (at, message) in wire.iter().enumerate() {
         if message.role != ConversationRole::Tool {
@@ -763,35 +829,52 @@ fn reference_reads(wire: &mut [ConversationMessage]) {
             continue;
         };
         let args = &call.arguments;
+        let name = call.name.as_str();
+        let Some(fields) = args.as_object() else {
+            continue;
+        };
         if asked >= at
-            || call.name != "read_file"
-            || args["path"]
-                .as_str()
-                .is_none_or(|path| path.is_empty() || path.contains(PRUNED))
+            || !super::is_read_only_tool(name)
+            || message.tool_name.as_deref() != Some(name)
+            || fields
+                .values()
+                .filter_map(Value::as_str)
+                .any(|s| s.contains(PRUNED))
+            || (name == "read_file" && args["path"].as_str().is_none_or(str::is_empty))
         {
             continue;
         }
+        let key = (name, args);
         let content = message.content.as_str();
         // The workspace and archived readers append their preview and byte-cap markers on a final line.
         let tail = content.lines().next_back().unwrap_or_default();
         if message.is_error
-            || message.tool_name.as_deref() != Some("read_file")
             || content.contains(PRUNED)
-            || tail.starts_with("[Preview. File has ")
-            || tail.starts_with("[truncated")
+            || tail.contains("[Preview. ")
+            || tail.contains("[truncated")
         {
-            originals.remove(args);
+            originals.remove(&key);
+            if at < old && message.is_error && content.len() > DIGEST_EDGES {
+                failures.entry(key).or_default().push(at);
+            }
             continue;
         }
-        if let Some(&(source, original)) = originals.get(args)
+        if at < old
+            && let Some(resolved) = failures.remove(&key)
+        {
+            for index in resolved {
+                replacements.push((index, excerpt(&wire[index].content, DIGEST_EDGES)));
+            }
+        }
+        if let Some(&(source, original)) = originals.get(&key)
             && content == original
         {
-            let reference = format!("[Same read_file result as call {source:?}]");
+            let reference = format!("[Same {name} result as call {source:?}]");
             if reference.len() < content.len() {
                 replacements.push((at, reference));
             }
         } else {
-            originals.insert(args, (id, content));
+            originals.insert(key, (id, content));
         }
     }
     for (at, reference) in replacements {

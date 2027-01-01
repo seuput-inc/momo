@@ -11,6 +11,15 @@ export interface Draft {
 	leader: string;
 }
 
+type Device = { value: string; label: string; disabled?: boolean };
+
+export function missingMember(rows: ReturnType<typeof matchMembers>, devices: Device[]) {
+	return rows.some(
+		({ source }) =>
+			!source?.bot || (source.device && !devices.some(entry => entry.value === source.device && !entry.disabled)),
+	);
+}
+
 export function TransferPlan({
 	room,
 	devices,
@@ -24,7 +33,7 @@ export function TransferPlan({
 	busy,
 }: {
 	room: Room;
-	devices: { value: string; label: string; disabled?: boolean }[];
+	devices: Device[];
 	draft: Draft;
 	change: (next: Draft) => void;
 	deviceName: (id?: string) => string;
@@ -59,7 +68,7 @@ export function TransferPlan({
 	);
 	const leaders = [...new Map(eligible.map(bot => [bot.id, bot])).values()];
 	const target = devices.find(entry => entry.value === device && !entry.disabled);
-	const missing = rows.some(row => !row.source?.bot);
+	const missing = missingMember(rows, devices);
 	const ready =
 		target &&
 		!missing &&

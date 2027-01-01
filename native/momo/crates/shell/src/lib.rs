@@ -6,6 +6,7 @@ pub mod facts;
 pub mod hotkey;
 pub mod launcher;
 pub mod migrate;
+pub mod preview_vault;
 pub mod startup;
 
 #[cfg(windows)]

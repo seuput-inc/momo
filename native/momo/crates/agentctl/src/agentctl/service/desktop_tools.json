@@ -291,6 +291,10 @@
             ],
             "description": "true isolates a git worktree and branch. For owner-requested system maintenance use false in a stable folder outside bot folders and code checkouts. Worker keeps its own approval mode."
           },
+          "memory_relief": {
+            "type": "boolean",
+            "description": "Only for owner-approved RAM cleanup or urgent light checks on fresh local items outside Git (worktree false or throwaway)."
+          },
           "throwaway": {
             "type": "boolean",
             "description": "One-off including failures. No reopen. Bot reviews retire by default. Requires delivery, idle, untouched, no pending asks and a clean merged checkout."
@@ -311,8 +315,7 @@
                     "minLength": 1,
                     "maxLength": 64
                   },
-                  "maxItems": 16,
-                  "description": "Local skills for the first message."
+                  "maxItems": 16
                 },
                 "mcp": {
                   "type": "array",
@@ -321,8 +324,7 @@
                     "minLength": 1,
                     "maxLength": 80
                   },
-                  "maxItems": 64,
-                  "description": "MCP references in the first message grant no access."
+                  "maxItems": 64
                 },
                 "message": {
                   "type": "string"
@@ -357,17 +359,18 @@
                       "type": "object",
                       "properties": {
                         "branch": {
-                          "type": "string",
-                          "description": "Defaults to momo/agent/<slug>."
+                          "type": "string"
                         },
                         "base": {
-                          "type": "string",
-                          "description": "Same refs and default as worktree.base."
+                          "type": "string"
                         }
                       },
                       "additionalProperties": false
                     }
                   ]
+                },
+                "memory_relief": {
+                  "type": "boolean"
                 },
                 "throwaway": {
                   "type": "boolean"
@@ -1193,7 +1196,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Paired device names/ids whose agents may message this bot. [] allows local only."
+            "description": "Device names/ids for files, Home and groups. All peers can message."
           },
           "session": {
             "type": "string",
@@ -2229,6 +2232,9 @@
             }
           ]
         },
+        "memory_relief": {
+          "type": "boolean"
+        },
         "throwaway": {
           "type": "boolean"
         },
@@ -2323,6 +2329,9 @@
                     "additionalProperties": false
                   }
                 ]
+              },
+              "memory_relief": {
+                "type": "boolean"
               },
               "throwaway": {
                 "type": "boolean"

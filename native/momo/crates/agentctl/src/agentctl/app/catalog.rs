@@ -1850,17 +1850,22 @@ async fn h_sessions_search<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done {
     let mut payload = Map::new();
     payload.insert("query".into(), json!(arg(&args, "query")));
     payload.insert("scope".into(), json!(scope_of(&args)));
+    payload.insert("forAgents".into(), json!(true));
     let hits = ctx
         .invoke(SESSIONS_SEARCH, vec![with_caller_device(&ctx, payload)])
         .await?;
     Ok(ActionResult::text(lines_of(
         answer_rows(&hits, 30),
         |row| {
-            format!(
+            let mut line = format!(
                 "- {}: {}",
                 text_of(row.get("path")),
                 text_of(row.get("snippet"))
-            )
+            );
+            if let Some(read) = row.get("read").filter(|v| v.is_object()) {
+                line.push_str(&format!(" (momo_session_read {read})"));
+            }
+            line
         },
         "No matches.",
     )))

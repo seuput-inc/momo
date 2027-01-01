@@ -96,6 +96,7 @@ pub(super) struct Toolset {
     pub stable_count: usize,
     profile: Option<Profile>,
     deferred: BTreeSet<String>,
+    mcp_hints: BTreeMap<String, String>,
     // Media selections (including explicit loads) expire with this turn.
     media: BTreeSet<String>,
     session: SessionTools,
@@ -321,9 +322,21 @@ impl Toolset {
                 let _ = write!(descriptions, "\n{name} — {summary}");
             }
         }
+        if !profile.read_only && !profile.disabled && profile.scoped.is_none() {
+            for (name, summary) in &self.mcp_hints {
+                if spec.bot_coordinator && crate::agent::bot_guard::mcp_writer(name) {
+                    continue;
+                }
+                self.deferred.insert(name.clone());
+                if !searchable {
+                    use std::fmt::Write as _;
+                    let _ = write!(descriptions, "\n{name} — {summary}");
+                }
+            }
+        }
         if !self.deferred.is_empty() {
             if searchable {
-                descriptions.insert_str(0, " Search Momo tools with momo_find.");
+                descriptions.insert_str(0, " Search Momo and MCP tools with momo_find.");
             }
             self.schemas.push(ToolSchema {
                 name: LOAD.into(),
@@ -337,7 +350,18 @@ impl Toolset {
         old_profile != Some(profile) || old_schemas != self.schemas
     }
 
-    pub fn finish_discovery(&self, catalog: &[ToolSchema], mcp: &DirectMcp) -> bool {
+    pub fn selected_servers(&self) -> BTreeSet<String> {
+        self.session
+            .relock()
+            .loaded
+            .values()
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    pub fn finish_discovery(&mut self, catalog: &[ToolSchema], mcp: &DirectMcp) -> bool {
+        self.mcp_hints.clone_from(&mcp.deferred);
         let mut session = self.session.relock();
         let before = session.loaded.len();
         session.loaded.retain(|name, server| {
@@ -1315,6 +1339,13 @@ mod tests {
             .unwrap();
         let events = finished_turn(session.events_mut().unwrap()).await;
         let stale = pending.call(FIND, &json!({})).await.unwrap();
+        let launches = || {
+            std::fs::read_to_string(dir.path().join("launches"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        assert_eq!(launches(), 1);
         std::fs::write(&permissions, "null").unwrap();
         adapter
             .send_turn(&session, TurnInput::text("restored"))
@@ -1331,13 +1362,8 @@ mod tests {
             is_error: true, output: Some(output), ..
         } if output.contains("not_allowed")))
         );
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("launches"))
-                .unwrap()
-                .lines()
-                .count(),
-            1
-        );
+        // Without a finder, regrant must discover fresh names.
+        assert_eq!(launches(), 2);
         assert!(!requests[2].body["tools"].to_string().contains(FIND));
         assert!(requests[4].body["tools"].to_string().contains(FIND));
         assert!(!offers_find(&requests[4]));
@@ -1508,3 +1534,6 @@ mod tests {
         assert_eq!(offered, [false, true, true, true, false, true]);
     }
 }
+
+#[cfg(all(test, unix))]
+mod discovery;

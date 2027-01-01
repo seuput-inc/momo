@@ -628,7 +628,7 @@ describe("SidebarBots", () => {
 		const items = [
 			item(1, "planned"),
 			item(2, "working", { reviewPassed: true }),
-			item(3, "working", { workerDone: true }),
+			item(3, "working", { stage: "review", workerDone: true }),
 			item(4, "working", { workerDone: true, sessionLinks: ["worker-tab"] }),
 			item(5, "working", { workerDone: true, live: true }),
 			item(6, "waiting", { sessionLinks: ["waiting"] }),
@@ -661,7 +661,7 @@ describe("SidebarBots", () => {
 		expect(detail?.querySelectorAll("[data-working-arc]")).toHaveLength(1);
 	});
 
-	it("keeps same-id hosts separate, omits zeroes and updates when a worker finishes", async () => {
+	it("keeps same-id hosts separate and updates only when review is requested", async () => {
 		const here = bot("a", "Ada");
 		const there = bot("a", "Rex", { device: "studio" });
 		const bots = [here, there];
@@ -676,13 +676,18 @@ describe("SidebarBots", () => {
 			state.items[0] = item(1, "working", { workerDone: true });
 			useBotsStore.setState({ state });
 		});
+		expect(labels()).toEqual(["In progress 1", "Waiting 1"]);
+		await act(async () => {
+			state.items[0] = item(1, "working", { workerDone: true, stage: "review" });
+			useBotsStore.setState({ state });
+		});
 		expect(labels()).toEqual(["In review 1", "Waiting 1"]);
 		expect(container.querySelectorAll("[data-item-glyph]")).toHaveLength(2);
 	});
 
 	it.each([
-		[null, undefined, "In review 1"],
-		["feature", undefined, "In review 1"],
+		[null, undefined, "In progress 1"],
+		["feature", undefined, "In progress 1"],
 		["feature", true, "Ready to merge 1"],
 	] as const)("only announces a merge for an approved branch (%s, %s)", async (branch, reviewPassed, expected) => {
 		const ada = bot("a", "Ada", { workers: [worker("w", { state: "idle", branch, itemId: "item-1" })] });
@@ -691,7 +696,7 @@ describe("SidebarBots", () => {
 		});
 		await render([entry(ada, botFacts(ada, [], 0))]);
 		expect(container.querySelector('[data-bot-row="a"]')?.getAttribute("title")).toBe(expected);
-		const glyph = reviewPassed ? "merge" : "review";
+		const glyph = reviewPassed ? "merge" : "working";
 		expect(container.querySelector(`[data-item-glyph="${glyph}"]`)?.parentElement?.textContent).toBe("1");
 	});
 

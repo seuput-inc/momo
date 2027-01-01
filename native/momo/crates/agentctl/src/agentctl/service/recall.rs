@@ -14,11 +14,11 @@ use super::ptc::{self, RESPONSE_BYTES};
 use super::text::{content_text, saved_id_of_path, utc_date};
 use super::types::{AgentMessage, ControlTab, StoredSession, Tool};
 use super::{AgentControl, home_repo};
+use crate::sessions::search::resolution;
 
 mod bot;
 mod offsets;
 
-const NATIVE_WINDOW: usize = 32;
 const EXCERPT: usize = 240;
 
 fn owner_text(text: &str) -> bool {
@@ -131,41 +131,50 @@ impl Matches {
         &mut self,
         query: &Keywords,
         row: &StoredSession,
-        messages: impl Iterator<Item = (bool, String)>,
+        messages: impl Iterator<Item = (bool, String, Option<usize>)>,
         limit: usize,
     ) {
         let mut found = Vec::new();
-        let mut best = 2;
-        for (owner, text) in messages {
-            if row.native_handle.is_some() && !owner && !found.is_empty() {
-                break;
-            }
+        let mut best = 4;
+        for (owner, text, end) in messages {
             if owner && !owner_text(&text) {
                 continue;
             }
-            if let Some((link, snippet)) = query.snippet(&text) {
-                let rank = if owner { if link { 0 } else { 1 } } else { 2 };
-                // Keep only this journal's best rank. An assistant repeating
-                // the owner's link must not claim that excerpt first.
-                if rank < best {
-                    found.clear();
-                    best = rank;
-                }
-                if rank == best && found.len() < limit && !found.contains(&snippet) {
-                    found.push(snippet);
-                    if found.len() == limit && best == 0 {
-                        break;
-                    }
+            let Some((link, snippet)) = query.snippet(&text) else {
+                continue;
+            };
+            let rank = if owner && link {
+                0
+            } else if resolution(&snippet) {
+                1
+            } else if owner {
+                2
+            } else {
+                3
+            };
+            if rank < best {
+                found.clear();
+                best = rank;
+            }
+            if rank == best && found.len() < limit && !found.iter().any(|(s, _)| s == &snippet) {
+                found.push((snippet, end));
+                if found.len() == limit && best == 0 {
+                    break;
                 }
             }
         }
         if found.is_empty()
             && let Some((_, snippet)) = query.snippet(&row.title)
         {
-            found.push(snippet);
+            found.push((snippet, None));
         }
-        self.hits
-            .extend(found.into_iter().map(|s| (best, journal_hit(row, &s))));
+        self.hits.extend(found.into_iter().map(|(snippet, end)| {
+            let mut hit = journal_hit(row, &snippet);
+            if let Some(end) = end {
+                hit["read"] = json!({"session":row.id,"before":end.to_string(),"limit":5});
+            }
+            (best, hit)
+        }));
     }
 }
 
@@ -235,6 +244,90 @@ fn memory_hits(
 }
 
 impl AgentControl {
+    async fn search_journals(
+        &self,
+        query: &str,
+        bot_rows: &[StoredSession],
+        native: Vec<&StoredSession>,
+        limit: usize,
+    ) -> R<(Vec<(u8, Value)>, bool, bool)> {
+        let profile = self.bots().profile().map(Path::to_owned);
+        let mut matches = Vec::new();
+        let mut unavailable = false;
+        let mut partial = false;
+        for row in bot_rows.iter().chain(native) {
+            let messages = if row.native_handle.is_some() {
+                None
+            } else {
+                // A cached match never grants access. The owner opens the journal
+                // through the same permission and alias checks as transcript reads.
+                let Ok(messages) = self
+                    .host
+                    .ask::<Vec<AgentMessage>>("memory.journal", json!({"sessionPath":row.path}))
+                    .await
+                else {
+                    unavailable = true;
+                    continue;
+                };
+                Some(messages)
+            };
+            let root = profile.clone();
+            let terms = Keywords::new(query);
+            let row = row.clone();
+            let found = tokio::task::spawn_blocking(move || {
+                let mut found = Matches::default();
+                if let Some(messages) = messages {
+                    let visible =
+                        messages
+                            .into_iter()
+                            .enumerate()
+                            .rev()
+                            .filter_map(|(position, m)| {
+                                if !matches!(m.role.as_str(), "user" | "assistant")
+                                    || m.synthetic == Some(true)
+                                    || m.attribution.as_deref() == Some("agent")
+                                {
+                                    return None;
+                                }
+                                Some((
+                                    m.role == "user",
+                                    content_text(m.content.as_ref()),
+                                    (row.tab_id.is_none() && row.bot_chat_id.is_none())
+                                        .then_some(position + 1),
+                                ))
+                            });
+                    found.search(&terms, &row, visible, limit);
+                } else if root
+                    .as_deref()
+                    .and_then(|root| found.search_bot(&terms, &row, root, limit))
+                    .is_none()
+                {
+                    return None;
+                }
+                Some(found)
+            })
+            .await
+            .map_err(|_| Fail::other("Journal search interrupted"))?;
+            let Some(found) = found else {
+                unavailable = true;
+                continue;
+            };
+            partial |= found.partial;
+            if found.hits.is_empty() {
+                continue;
+            }
+            matches.extend(found.hits);
+            matches.sort_by_key(|(rank, _)| *rank);
+            let mut unique = unique_excerpts();
+            matches.retain(|(_, hit)| unique(hit));
+            matches.truncate(limit);
+            if matches.len() == limit && matches.last().is_some_and(|(rank, _)| *rank == 0) {
+                break;
+            }
+        }
+        Ok((matches, partial, unavailable))
+    }
+
     pub(super) async fn recall_tool(&self, caller: &ControlTab, args: Recall) -> R<String> {
         let query = args.query.trim();
         let folder = args
@@ -298,7 +391,7 @@ impl AgentControl {
             && folder.is_none_or(|cwd| cwd == Path::new(&caller.cwd));
         let listed = self.host.ask::<Vec<ListedSession>>(
             "stored",
-            json!({"query":(journals && !bot_scope).then_some(query)}),
+            json!({"forAgents":true,"query":(journals && !bot_scope).then_some(query)}),
         );
         // Home is always bound to the live project. A Memory project, folder
         // override or date filter does not name a Home search scope.
@@ -336,7 +429,7 @@ impl AgentControl {
             state
                 .tabs
                 .iter()
-                .filter(|t| t.hidden)
+                .filter(|t| t.device.is_none() && t.hidden)
                 .filter_map(|t| saved_id_of_path(t.session_path.as_deref())),
         );
         let mut notes = Vec::new();
@@ -355,7 +448,7 @@ impl AgentControl {
         let mut hits = memory_hits(&pages, limit, in_range, |id| {
             !hidden.contains(id)
                 && actor.as_deref() != Some(id)
-                && state.deleted_at_id(id).is_none()
+                && state.deleted_local_id(id).is_none()
         });
         let mut rows = if journals || super::ptc::active() {
             state.stored_rows(None, None, rows)
@@ -371,8 +464,11 @@ impl AgentControl {
             bot_rows.retain(|row| !hidden.contains(&row.id) && in_range(&row.modified));
             let mut native = Vec::new();
             let mut stock = Vec::new();
-            let mut unique_stock = unique_excerpts();
             let needle = query.to_lowercase();
+            // Port hosts may only implement stock search. YouTube aliases also
+            // match URLs without the literal query in the transcript.
+            let terms = Keywords::new(query);
+            let indexed = self.host.native_services() && !bot_scope && !terms.youtube;
             for row in &rows {
                 let here = folder.map_or_else(
                     || {
@@ -391,30 +487,27 @@ impl AgentControl {
                     || caller.session_path.as_deref() == Some(&row.path)
                     || own_journal.as_ref() == Some(&row.path)
                     || row.tab_id.as_ref() == Some(&caller.tab_id)
-                    || state.deleted_at_id(&row.id).is_some()
+                    || state.deleted_local_id(&row.id).is_some()
+                    || state.deleted_at_path(&row.path, None).is_some()
+                    || row.bot_chat_id.is_some()
                     || bot_rows.iter().any(|bot| bot.path == row.path)
                 {
                     continue;
                 }
                 if row.path.starts_with("momo-journal:") {
-                    native.push(row);
-                } else if stock.len() < limit
-                    && let Some(text) = row.snippet.as_ref().or_else(|| {
-                        [&row.title, &row.first_message]
-                            .into_iter()
-                            .find(|text| text.to_lowercase().contains(&needle))
-                    })
-                {
-                    let hit = journal_hit(row, text);
-                    if unique_stock(&hit) {
-                        stock.push(hit);
+                    if !indexed || row.snippet.is_some() || terms.locate(&row.title).is_some() {
+                        native.push(row);
                     }
+                } else if let Some(text) = row.snippet.as_ref().or_else(|| {
+                    [&row.title, &row.first_message]
+                        .into_iter()
+                        .find(|text| text.to_lowercase().contains(&needle))
+                }) {
+                    let hit = journal_hit(row, text);
+                    stock.push((if resolution(text) { 1 } else { 4 }, hit));
                 }
             }
             native.sort_by(|a, b| b.modified.cmp(&a.modified));
-            if native.len() > NATIVE_WINDOW {
-                notes.push("Searched the 32 most recently modified native journals in range.");
-            }
             let current = |row: &StoredSession| {
                 own_journal.as_ref() == Some(&row.path)
                     || caller.session_path.as_ref() == Some(&row.path)
@@ -424,86 +517,52 @@ impl AgentControl {
                     .cmp(&current(a))
                     .then_with(|| b.modified.cmp(&a.modified))
             });
-            let mut matches = Vec::new();
-            let mut unavailable = false;
-            let mut partial = false;
-            for row in bot_rows
-                .iter()
-                .chain(native.into_iter().take(NATIVE_WINDOW))
-            {
-                let messages = if row.native_handle.is_some() {
-                    None
-                } else {
-                    // Only the host may open stock files and ordinary journals.
-                    let Ok(messages) = self
-                        .host
-                        .ask::<Vec<AgentMessage>>("memory.journal", json!({"sessionPath":row.path}))
-                        .await
-                    else {
-                        unavailable = true;
-                        continue;
-                    };
-                    Some(messages)
-                };
-                let profile = self.bots().profile().map(Path::to_owned);
-                let keywords = Keywords::new(query);
-                let row = row.clone();
-                let result = tokio::task::spawn_blocking(move || {
-                    let mut found = Matches::default();
-                    if let Some(messages) = messages {
-                        found.search(
-                            &keywords,
-                            &row,
-                            messages.into_iter().rev().filter_map(|m| {
-                                if !matches!(m.role.as_str(), "user" | "assistant")
-                                    || m.synthetic == Some(true)
-                                    || m.attribution.as_deref() == Some("agent")
-                                {
-                                    return None;
-                                }
-                                Some((m.role == "user", content_text(m.content.as_ref())))
-                            }),
-                            limit,
-                        );
-                    } else {
-                        found.search_bot(&keywords, &row, profile.as_deref()?, limit)?;
-                    }
-                    Some(found)
-                })
-                .await
-                .map_err(|_| Fail::other("Journal search interrupted"))?;
-                if let Some(found) = result {
-                    partial |= found.partial;
-                    if found.hits.is_empty() {
-                        continue;
-                    }
-                    matches.extend(found.hits);
-                    matches.sort_by_key(|(rank, _)| *rank);
-                    // A later owner link can outrank an earlier copy from an assistant.
-                    let mut unique = unique_excerpts();
-                    matches.retain(|(_, hit)| unique(hit));
-                    matches.truncate(limit);
-                    if matches.len() == limit && matches.last().is_some_and(|(rank, _)| *rank == 0)
-                    {
-                        break;
-                    }
-                } else {
-                    unavailable = true;
-                }
-            }
+            let (mut matches, partial, unavailable) = self
+                .search_journals(query, &bot_rows, native, limit)
+                .await?;
             if partial {
                 notes.push("Some large journal entries exceeded the search budget.");
             }
             if unavailable {
                 notes.push("Some journals were unavailable.");
             }
-            matches.extend(hits.into_iter().map(|hit| (1, hit)));
+            matches.extend(hits.into_iter().map(|hit| (2, hit)));
+            matches.extend(stock);
             matches.sort_by_key(|(rank, _)| *rank);
-            hits = matches
-                .into_iter()
-                .map(|(_, hit)| hit)
-                .chain(stock)
-                .collect();
+            hits = matches.into_iter().map(|(_, hit)| hit).collect();
+            if hits.iter().any(|hit| {
+                hit["source"] == "journal" && !bot_rows.iter().any(|r| hit["session"] == r.id)
+            }) {
+                let latest = self.host.stored_rows(None, None, true).await?;
+                let state = self.host.state();
+                let visible: HashSet<_> = latest
+                    .iter()
+                    .filter(|row| {
+                        !row.hidden
+                            && row.bot_chat_id.is_none()
+                            && state.deleted_local_id(&row.id).is_none()
+                            && state.deleted_at_path(&row.path, None).is_none()
+                            && !state.tabs.iter().any(|tab| {
+                                tab.device.is_none()
+                                    && tab.hidden
+                                    && tab.session_path.as_deref() == Some(&row.path)
+                            })
+                    })
+                    .map(|row| (&row.id, &row.path, &row.cwd))
+                    .collect();
+                // A multi-step plan must still detect a replaced address at
+                // the next step, even when we suppress its excerpt here.
+                for removed in hits.extract_if(.., |hit| {
+                    hit["source"] == "journal"
+                        && !bot_rows.iter().any(|r| hit["session"] == r.id)
+                        && !rows.iter().any(|row| {
+                            hit["session"] == row.id
+                                && visible.contains(&(&row.id, &row.path, &row.cwd))
+                        })
+                }) {
+                    ptc::remember_recalled(&[removed], &rows)?;
+                }
+            }
             // A long scan can overlap a hide, deletion or transfer. Revalidate
             // the bot's private sources before returning any excerpts.
             if !bot_rows.is_empty() {
@@ -584,5 +643,108 @@ impl AgentControl {
         } else {
             Ok(raw)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        Files,
+        host::Caps,
+        tests::{port_for, rig_with_port, session_tab},
+        tuning::Tuning,
+    };
+    use super::*;
+
+    #[tokio::test]
+    async fn indexed_recall_drops_a_session_hidden_during_the_scan() {
+        let state =
+            json!({"enabled":true,"tabs":[session_tab("a","a.jsonl")],"windowOf":{"a":"w"}});
+        let (ctl, _) = rig_with_port(
+            port_for(state),
+            Caps::default(),
+            &Files::default(),
+            Tuning::default(),
+            |method, args| {
+                Ok(match method {
+                    "args.parse" => json!({"ok":true,"args":args["args"]}),
+                    "stored" => {
+                        json!([{"path":"momo-journal:old","id":"old","cwd":"/w","hidden":!args["query"].is_string()}])
+                    }
+                    "memory.journal" => json!([{"role":"assistant","content":"sensitive fix"}]),
+                    "memory.query" => Value::Null,
+                    _ => return Err(method.to_owned()),
+                })
+            },
+        );
+        let answer = ctl
+            .run("a", "momo_recall", json!({"query":"sensitive"}), None)
+            .await;
+        ctl.host.port().close();
+        assert!(
+            !answer.is_error && !answer.text.contains("sensitive"),
+            "{}",
+            answer.text
+        );
+    }
+
+    #[tokio::test]
+    async fn indexed_recall_finds_an_old_fix_after_32_newer_journals() {
+        let state = json!({"enabled":true,"tabs":[session_tab("a","a.jsonl")],"windowOf":{"a":"w"},
+            "deleted":{"byId":{"gone":1}}});
+        let (ctl, _) = rig_with_port(
+            port_for(state),
+            Caps::default(),
+            &Files::default(),
+            Tuning::default(),
+            |method, args| {
+                Ok(match method {
+                    "args.parse" => json!({"ok":true,"args":args["args"]}),
+                    "stored" => {
+                        let mut rows: Vec<_> = (0..35)
+                            .map(|i| {
+                                json!({
+                                    "id":i.to_string(),"path":format!("momo-journal:{i}"),
+                                    "cwd":"/w","modified":"2026-10-01"
+                                })
+                            })
+                            .collect();
+                        for id in ["hidden", "gone", "other", "fixed"] {
+                            rows.push(json!({
+                                "id":id,"path":format!("momo-journal:{id}"),
+                                "cwd":if id=="other"{"/other"}else{"/w"},
+                                "modified":"2026-01-02","hidden":id=="hidden"
+                            }));
+                        }
+                        json!(rows)
+                    }
+                    "memory.query" => Value::Null,
+                    "memory.journal" => match args["sessionPath"].as_str().unwrap() {
+                        "momo-journal:hidden" | "momo-journal:gone" | "momo-journal:other" => {
+                            panic!("excluded journal opened")
+                        }
+                        "momo-journal:fixed" => {
+                            json!([{"role":"user","content":"재현"},{"role":"assistant","content":"동기화 오류 원인을 수정했고 회귀 시험 통과"}])
+                        }
+                        "momo-journal:0" => json!([{"role":"user","content":"동기화 오류 문의"}]),
+                        _ => json!([]),
+                    },
+                    _ => return Err(method.to_owned()),
+                })
+            },
+        );
+        let result = ctl
+            .run(
+                "a",
+                "momo_recall",
+                json!({"query":"기화 오류","limit":1}),
+                None,
+            )
+            .await;
+        ctl.host.port().close();
+        assert!(!result.is_error, "{}", result.text);
+        let answer: Value = serde_json::from_str(&result.text).unwrap();
+        assert_eq!(answer["hits"][0]["session"], "fixed", "{answer}");
+        assert_eq!(answer["hits"][0]["read"]["before"], "2");
     }
 }

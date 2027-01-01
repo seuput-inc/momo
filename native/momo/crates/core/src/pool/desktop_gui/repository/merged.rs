@@ -109,6 +109,11 @@ impl Pending {
     // Observe the Git directory only. Compiling or removing output in a
     // checkout must never create another merge notification.
     async fn observe(&mut self, repo: &str) {
+        // An open watch keeps Windows from renaming the person's project folder. Momo's own merges wake the pass
+        // there, and the periodic scan finds the others.
+        if cfg!(windows) {
+            return;
+        }
         let root = Path::new(repo).join(".git");
         if self.watches.contains_key(&root) {
             return;
@@ -188,7 +193,9 @@ impl Pending {
                 }
             };
             for row in rows {
-                let Some(identity) = worktree::managed_worker(&home, &repo, Path::new(&row.path))
+                // Git prints `C:/x` on Windows. The inspection compares the path with the real one.
+                let path = read::native(&row.path);
+                let Some(identity) = worktree::managed_worker(&home, &repo, Path::new(&path))
                 else {
                     continue;
                 };
@@ -196,7 +203,7 @@ impl Pending {
                     repo: repo.clone(),
                     branch: row.name().to_owned(),
                     tip: row.tip,
-                    path: row.path,
+                    path,
                     identity,
                 });
             }
@@ -422,6 +429,108 @@ async fn monitor(ctx: &Ctx, scope: &Scope) -> R<()> {
         };
     }
     Ok(())
+}
+
+/// The pass as the desktop runs it, on the systems it runs on: from the paths Git prints to the deletion.
+#[cfg(all(test, any(windows, target_os = "macos")))]
+mod cargo_tests {
+    use super::super::tests::{build_control, isolated};
+    use super::{Git, Pending, Scope, default_git_runner, desktop_control, disk, worktree};
+    use crate::git::{repo_at, sh};
+    use crate::pool::desktop_resume::test_desktop_without_omp;
+    use momo_base::paths;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    const TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n";
+
+    /// A worker with a commit of its own, a Cargo build and another ignored folder.
+    fn worker(base: &Path, project: &Path, name: &str) -> PathBuf {
+        let tree = project.join(name);
+        let branch = format!("momo/agent/{name}");
+        let path = tree.to_str().unwrap();
+        sh(base, &["worktree", "add", "-qb", &branch, path]);
+        fs::write(tree.join(name), "work").unwrap();
+        sh(&tree, &["add", "-A"]);
+        sh(&tree, &["commit", "-qm", name]);
+        let target = tree.join("native/target");
+        fs::create_dir_all(target.join("debug/deps")).unwrap();
+        fs::write(target.join("CACHEDIR.TAG"), TAG).unwrap();
+        fs::write(target.join("debug/deps/app.d"), "deps").unwrap();
+        fs::create_dir(tree.join("notes")).unwrap();
+        fs::write(tree.join("notes/today.md"), "mine").unwrap();
+        fs::write(tree.join(".env"), "mine").unwrap();
+        tree
+    }
+
+    #[tokio::test]
+    async fn the_merged_pass_takes_an_idle_cargo_build_and_leaves_the_checkout() {
+        if !isolated("the_merged_pass_takes_an_idle_cargo_build_and_leaves_the_checkout") {
+            return;
+        }
+        let home = paths::momo_home().canonicalize().unwrap();
+        let home = PathBuf::from(disk::spelled(&home));
+        let base = home.join("repo");
+        repo_at(&base);
+        sh(&base, &["checkout", "-qb", "dev"]);
+        fs::write(base.join(".gitignore"), "target/\nnotes/\n.env\n").unwrap();
+        fs::create_dir(base.join("native")).unwrap();
+        fs::write(base.join("native/Cargo.toml"), "[workspace]\n").unwrap();
+        sh(&base, &["add", "-A"]);
+        sh(&base, &["commit", "-qm", "project"]);
+        let project = paths::workspaces_root(&home).join("repo");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join(paths::REPO_MARK), base.to_str().unwrap()).unwrap();
+        let [landed, read, open] =
+            ["landed", "read", "open"].map(|name| worker(&base, &project, name));
+        for name in ["landed", "read"] {
+            let branch = format!("momo/agent/{name}");
+            sh(&base, &["merge", "-q", "--no-edit", &branch]);
+        }
+        let built = |tree: &Path| tree.join("native/target/debug/deps/app.d").exists();
+        let reader = fs::File::open(read.join("native/target/debug/deps/app.d")).unwrap();
+
+        let (_profile, ctx) = test_desktop_without_omp();
+        let _control = build_control(&ctx);
+        let scope = Scope::detached();
+        let runner = worktree::local_runner(default_git_runner().await.unwrap());
+        let git = Git::new(runner.clone(), scope.clone());
+        let pass = async || {
+            let mut pass = Pending::default();
+            pass.discover(&ctx, &git, &runner, &scope).await.unwrap();
+            let found = pass.remaining.len();
+            desktop_control::LISTED
+                .scope(
+                    Box::new(|| serde_json::json!([])),
+                    pass.run(&ctx, &git, &scope),
+                )
+                .await
+                .unwrap();
+            (found, pass.remaining.len(), pass.readers.len())
+        };
+        // Both landed ones are looked at. The one somebody reads waits for its turn.
+        assert_eq!(pass().await, (2, 1, 1));
+        assert!(!landed.join("native/target").exists());
+        assert!(built(&read), "somebody reads it");
+        drop(reader);
+        // The first one is done with, also for the next launch.
+        assert_eq!(pass().await, (1, 0, 0));
+        assert!(!read.join("native/target").exists());
+        assert!(built(&open), "not merged");
+        for (tree, name) in [(&landed, "landed"), (&read, "read"), (&open, "open")] {
+            assert!(tree.join(".git").is_file() && tree.join("native/Cargo.toml").is_file());
+            for file in ["notes/today.md", ".env"] {
+                assert_eq!(fs::read_to_string(tree.join(file)).unwrap(), "mine");
+            }
+            let branch = format!("momo/agent/{name}");
+            assert!(!sh(&base, &["branch", "--list", &branch]).is_empty());
+        }
+        for entry in fs::read_dir(&project).unwrap() {
+            let name = entry.unwrap().file_name();
+            let name = name.to_str().unwrap();
+            assert!(!name.starts_with(".momo-aside-") && !name.starts_with(".momo-freed-"));
+        }
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]

@@ -19,7 +19,7 @@ use crate::agentctl::service::host::{BACKEND_CHANGED, Deadline, HostState, windo
 use crate::agentctl::service::js::one_line;
 use crate::agentctl::service::messages::sent_answer;
 use crate::agentctl::service::ptc::{self, OpStatus};
-use crate::agentctl::service::resolve::{DeviceScope, Wanted};
+use crate::agentctl::service::resolve::{DeviceScope, Wanted, local_device};
 use crate::agentctl::service::text::{
     folder_key, label, open_in_text, response_data, start_failure, with_dispatch,
 };
@@ -2737,6 +2737,24 @@ mod pool_bypass_tests {
 pub(super) fn follows_up(one: &OpenOne) -> bool {
     one.throwaway == Some(true)
         || one.model.as_deref().and_then(orchestration_role) == Some("review")
+}
+
+/// Scheduling hint only. A shared code checkout also uses worktree:false.
+/// Resolve links before checking the folder, outside the queue lock.
+pub(super) fn system_task(one: &OpenOne) -> bool {
+    one.memory_relief == Some(true)
+        && one.device.as_deref().is_none_or(local_device)
+        && one.reopen.is_none()
+        && one.restore != Some(true)
+        && one.item.is_some()
+        && (matches!(one.worktree, Some(WorktreeArg::Flag(false)))
+            || (one.worktree.is_none() && one.throwaway == Some(true)))
+        && one.folder.as_deref().map(Path::new).is_some_and(|folder| {
+            folder.is_absolute()
+                && folder
+                    .canonicalize()
+                    .is_ok_and(|path| path.is_dir() && dot_git(&path).is_none())
+        })
 }
 
 /// The `.git` of the checkout that holds `folder`: a folder in a main one, a file in a linked worktree.

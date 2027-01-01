@@ -1435,29 +1435,14 @@ fn execute(rt: &mut Runtime, forced_full: bool) -> i32 {
                         rt.run.state = State::Waiting;
                         rt.run.inputs = decided.as_ref().map(|d| d.2.clone());
                         rt.run.milestones.get_or_insert_default().queued_at = Some(queued_at);
-                        rt.save();
                     }
-                    let line = if let Some(reason) = w.pressure {
-                        format!("waiting before starting: {}", reason.label())
-                    } else if w.low_disk.is_empty() {
-                        format!(
-                            "waiting for a heavy slot ({} ahead, {} in use)",
-                            w.ahead,
-                            w.holders.len()
-                        )
-                    } else {
-                        let disks: Vec<String> = w
-                            .low_disk
-                            .iter()
-                            .map(|d| {
-                                format!("{} free on {} (needs {})", gb(d.free), d.path, gb(d.need))
-                            })
-                            .collect();
-                        format!(
-                            "waiting for disk space before starting: {}",
-                            disks.join(", ")
-                        )
-                    };
+                    let line = format!(
+                        "waiting before starting: {} ({} in use)",
+                        w.description(),
+                        w.holders.len()
+                    );
+                    rt.run.summary = Some(line.clone());
+                    rt.save();
                     rt.say(&line);
                 },
                 &|| cancel_file.exists(),
@@ -1494,6 +1479,7 @@ fn execute(rt: &mut Runtime, forced_full: bool) -> i32 {
             }
         }
         rt.run.inputs = None;
+        rt.run.summary = None;
         rt.run.state = State::Running;
         rt.save();
     }

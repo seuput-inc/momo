@@ -272,6 +272,7 @@ impl CliJournal {
                 (
                     i,
                     HistoryMessage {
+                        attribution: None,
                         role: role.into(),
                         content: message.content.clone(),
                     },

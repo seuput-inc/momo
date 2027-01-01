@@ -334,15 +334,36 @@
 	max-height: 1.5rem;
 }
 
-/* Prompt suggestions: the runner-up candidates sit above the composer box, each on
-   one line. Candidates are at most 40 CJK / 60 other characters (next-prompt-core),
-   so a chip is wide enough for a whole one and two that do not share a row wrap
-   to the next instead of squeezing each other; only a pane narrower than a chip
-   truncates it, and the full text is the title / accessible name. */
+/* Keep the placeholder fade inside the space left by the acceptance hint. */
+.omp-composer-input:has(+ .omp-prompt-hint) {
+	padding-inline-end: 6rem;
+	mask-origin: content-box;
+	mask-repeat: no-repeat;
+}
 
+.omp-composer-input:has(+ .omp-prompt-hint)::placeholder {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.omp-prompt-hint {
+	position: absolute;
+	inset-inline-end: var(--field-inset, var(--sc-space-3));
+	top: var(--field-top, 0.625rem);
+	display: flex;
+	align-items: center;
+	height: 1.5rem;
+}
+
+/* A narrow mouse window uses the phone shell, but still has a keyboard. */
+html[data-shell="phone"][data-input="mouse"] :is(.omp-next-chip, .omp-prompt-hint) kbd {
+	display: inline-flex;
+}
+
+/* The two runner-ups share one line. Their labels truncate before the shortcuts. */
 .omp-next-chips {
 	display: flex;
-	flex-wrap: wrap;
+	flex-wrap: nowrap;
 	gap: var(--sc-space-2);
 	min-width: 0;
 	margin-bottom: var(--sc-space-2);
@@ -361,7 +382,6 @@
 	align-items: center;
 	gap: var(--sc-space-2);
 	min-width: 0;
-	/* A Korean candidate of MAX_CANDIDATE_CHARS_CJK (48) shows whole beside its padding and number. */
 	max-width: min(100%, 52em);
 	height: var(--sc-control-sm);
 	padding-inline: var(--sc-space-3);

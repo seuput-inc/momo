@@ -20,12 +20,13 @@ use super::super::AgentControl;
 use super::super::host::{HostState, canonical_local_path_key};
 use super::super::sessions::TabClose;
 use super::super::text::waits;
-use super::super::types::{AgentMessage, ControlTab, StoredSession, TabStatus, WorktreeRef};
+use super::super::types::{ControlTab, StoredSession, TabStatus, WorktreeRef};
 use super::auto::{
-    FileStamp, SavedEnding, SavedFiles, failed_answer, same_worker_session, saved_stamp,
+    FileStamp, SavedEnding, SavedFiles, WorkerInput, failed_answer, same_worker_session,
+    saved_stamp,
 };
 use crate::agentctl::journal::bots::{BotRecord, BotWorker, WorkerOrigin};
-use crate::agentctl::journal::session_fates::{FateState, fate_by};
+use crate::agentctl::journal::session_fates::{FateState, SessionFate, fate_by};
 use crate::sessions::deleted;
 
 /// How long a session kept for a reason that can change (an unlanded worktree, a transcript that could not be read,
@@ -288,7 +289,103 @@ impl HostState {
     }
 }
 
+/// A receipt alone says nothing about completion. Only corroborate a local
+/// deletion for the very same profile, backend, account and saved session.
+fn deleted_marker(profile: &Path, row: &serde_json::Value, fate: &SessionFate) -> Option<String> {
+    use crate::agent::{
+        BackendId,
+        worker_scratch::{marker_name, session_key},
+    };
+    let path = row["path"].as_str()?;
+    if fate.state != FateState::Deleted
+        || fate.session.device.is_some()
+        // A locally stored conversation may be another host's worker.
+        // Legacy records without the opener's device cannot rule this out.
+        || fate.session.opened_by_device.as_deref() != Some("")
+        || fate.session.opened_by_session.as_deref().is_none_or(str::is_empty)
+        || fate.session.ids.is_empty()
+        || fate.session.path.as_deref() != Some(path)
+        || !row["device"].is_null()
+        || !row["handoff"].is_null()
+        || row["at"].as_f64().is_none_or(|at| at <= 0.0)
+    {
+        return None;
+    }
+    let (backend, account) = match &fate.session.native_handle {
+        Some(handle)
+            if handle.native_id == path
+                && !crate::agent::journal::is_pending_native_id(path)
+                && serde_json::from_value::<BackendId>(row["backend"].clone()).ok()
+                    == Some(handle.backend) =>
+        {
+            (handle.backend, handle.account_id())
+        }
+        None if row["backend"].is_null()
+            && Path::new(path).is_absolute()
+            && path.ends_with(".jsonl") =>
+        {
+            (BackendId::Omp, None)
+        }
+        _ => return None,
+    };
+    Some(marker_name(&session_key(profile, backend, account, path)?))
+}
+
+fn scratch_idle(path: &str, ids: &[String], users: &BuildUsers, state: &HostState) -> bool {
+    !users.damaged_receipts
+        && !users.uses_session(path)
+        && !ids.is_empty()
+        && ids
+            .iter()
+            .all(|id| !users.uses_session(id) && !state.holds_local_worker(id, path))
+}
+
 impl AgentControl {
+    pub fn deleted_scratch(&self, profile: &Path) -> crate::disk::temp_cleanup::worker::Deletions {
+        let mut deleted = crate::disk::temp_cleanup::worker::Deletions::new();
+        let rows = deleted::list();
+        let fates = self.fates();
+        if fates.damaged {
+            return deleted;
+        }
+        for row in rows {
+            let Some(path) = row["path"].as_str() else {
+                continue;
+            };
+            let Some(fate) = fates.of(path, None) else {
+                continue;
+            };
+            let Some(marker) = deleted_marker(profile, &row, &fate) else {
+                continue;
+            };
+            let path = path.to_owned();
+            let handle = fate.session.native_handle.as_ref();
+            let backend = handle.map(|h| h.backend);
+            let journal = super::super::sessions::native_history_ref(&path, handle);
+            let control = self.clone();
+            deleted.insert(
+                marker,
+                Arc::new(move || {
+                    let Some(users) = control.checkout_users() else {
+                        return false;
+                    };
+                    let state = control.host.state();
+                    state.enabled
+                        && scratch_idle(&path, &fate.session.ids, &users, &state)
+                        && !control.paired_worker_session(&path)
+                        && !control.host.holds(&path, None)
+                        && !control.owed_saved(&path, journal.as_deref().unwrap_or(&path))
+                        && !journal.as_deref().is_some_and(|id| {
+                            control.paired_worker_session(id) || control.host.holds(id, None)
+                        })
+                        && deleted::deleted_locally(&path, backend)
+                        && control.fates().of(&path, None).as_ref() == Some(&fate)
+                }),
+            );
+        }
+        deleted
+    }
+
     /// What keeps build output. Waiting for a dependency or an owner decision still holds the item's work. A linked file
     /// can be the only remaining reference to a checkout after a worker's tab and catalog row are gone.
     pub fn build_users(&self) -> Option<BuildUsers> {
@@ -458,6 +555,35 @@ impl AgentControl {
         }
     }
 
+    /// Local, read-only gates shared by the sweep and folder diagnostics.
+    fn retirement_hold(&self, tab: &ControlTab) -> Option<&'static str> {
+        if tab.busy
+            || tab.setup_pending
+            || tab.resuming
+            || tab.recovering()
+            || !matches!(
+                tab.status,
+                TabStatus::Ready | TabStatus::Asleep | TabStatus::Error | TabStatus::Exited
+            )
+        {
+            Some("working or recovering")
+        } else if waits(tab) || tab.cut_off.is_some() {
+            Some("waiting or interrupted")
+        } else if tab.looked || tab.viewing {
+            Some("in view")
+        } else if tab.user_touched {
+            Some("protected input")
+        } else if tab.hidden || tab.session_moved {
+            Some("hidden or moved")
+        } else if !self.children_of(&tab.tab_id).is_empty() {
+            Some("open children")
+        } else if self.owed(tab) {
+            Some("pending delivery")
+        } else {
+            None
+        }
+    }
+
     /// Which of the worker tabs `candidates` a retirement may close: resting as the tab path's auto-close requires
     /// (`auto_close_pass`), their items over, and, for one a relaunch brought back, nobody's typing in the saved
     /// transcript. `standing` reads whether a tab still stands as it did (`moved_from`) once that read is back.
@@ -471,24 +597,7 @@ impl AgentControl {
         let mut receipts = Receipts::new();
         for tab in candidates {
             // `close_orphans` asks part of this again as it closes; the rest is the tab path's own.
-            if tab.busy
-                || tab.setup_pending
-                || tab.resuming
-                || waits(&tab)
-                || tab.recovering()
-                || tab.cut_off.is_some()
-                || tab.looked
-                || tab.user_touched
-                || tab.hidden
-                || tab.viewing
-                || tab.session_moved
-                || !matches!(
-                    tab.status,
-                    TabStatus::Ready | TabStatus::Asleep | TabStatus::Error | TabStatus::Exited
-                )
-                || !self.children_of(&tab.tab_id).is_empty()
-                || self.owed(&tab)
-            {
+            if self.retirement_hold(&tab).is_some() {
                 continue;
             }
             if !tab.agent_worker && !tab.auto_closable {
@@ -564,7 +673,7 @@ impl AgentControl {
         }
         let saved = self.saved_ending(tab).await;
         if !saved.assigned_first
-            || saved.ending.person_prompted
+            || saved.input().protected()
             || saved.ending.waiting
             || !self.items().worker_reported(path, |sender, receiver, id| {
                 automatic_id(sender, receiver, &saved).as_deref() == Some(id)
@@ -648,7 +757,7 @@ impl AgentControl {
         saved: &SavedEnding,
         receipts: &mut Receipts,
     ) -> bool {
-        if saved.ending.waiting || saved.ending.person_prompted || !saved.ending.replied {
+        if saved.ending.waiting || saved.input().protected() || !saved.ending.replied {
             return false;
         }
         let mut candidates = Vec::new();
@@ -741,15 +850,16 @@ impl AgentControl {
         })
     }
 
-    /// What says whether the worker in a local `session` is done with its folder, as a cleanup has to know it: the items
-    /// it worked for as the board has them now, and whether the person typed into it (`typed`: this launch saw it).
-    /// The transcript tells of earlier launches; one that cannot be read tells nothing. None: no item's worker.
+    /// Read the same whole transcript as retirement, including earlier launches.
+    /// A live typing mark wins even when the catalog has not caught up yet.
     pub(in crate::agentctl::service) async fn work_facts(
         &self,
-        session: &str,
-        typed: bool,
-        messages: impl Future<Output = Vec<AgentMessage>>,
-    ) -> Option<String> {
+        tab: Option<&ControlTab>,
+        row: &StoredSession,
+    ) -> String {
+        let session = tab
+            .and_then(|tab| tab.session_path.as_deref())
+            .unwrap_or(&row.path);
         let worked: Vec<(String, u32, String)> = {
             let items = self.items();
             let worked = items.worked_for(session).map(|(item, finished)| {
@@ -760,10 +870,7 @@ impl AgentControl {
             });
             worked.collect()
         };
-        if worked.is_empty() {
-            return None;
-        }
-        let items: Vec<String> = {
+        let mut items: Vec<String> = {
             let bots = self.bots();
             let line = |(bot, number, status): &(String, u32, String)| {
                 let bot = bots.find(bot).map_or("a deleted bot", |bot| &bot.name);
@@ -771,22 +878,44 @@ impl AgentControl {
             };
             worked.iter().map(line).collect()
         };
-        let typed = if typed {
-            Some(true)
-        } else {
-            let messages = messages.await;
-            (!messages.is_empty()).then(|| {
-                self.worker_ending(Some(session), messages)
-                    .ending
-                    .person_prompted
-            })
+        if items.is_empty() {
+            items.push("no item binding".into());
+        }
+        let saved = match tab {
+            Some(tab) if tab.user_touched => None,
+            Some(tab) => Some(self.saved_ending(tab).await),
+            None => {
+                let messages = self.host.stored_messages(row).await.unwrap_or_default();
+                Some(self.worker_ending(Some(session), messages))
+            }
         };
-        let typed = match typed {
-            Some(true) => "the user typed into it",
-            Some(false) => "the user typed nothing into it",
-            None => "whether the user typed into it is not known",
+        let input = saved
+            .as_ref()
+            .map_or(WorkerInput::Protected, SavedEnding::input);
+        let reason = match input {
+            WorkerInput::Protected => Some("protected input"),
+            WorkerInput::Unknown => Some("history unavailable"),
+            WorkerInput::Automated => tab.and_then(|tab| self.retirement_hold(tab)).or_else(|| {
+                let ending = &saved.as_ref()?.ending;
+                if ending.waiting {
+                    Some("waiting for a response")
+                } else if !ending.replied {
+                    Some("last request unanswered")
+                } else {
+                    None
+                }
+            }),
         };
-        Some(format!("{}; {typed}", items.join("; ")))
+        if let Some(reason) = reason {
+            items.insert(0, format!("auto-close blocked ({reason})"));
+        }
+        let typed = match input {
+            WorkerInput::Protected => "the user typed into it",
+            WorkerInput::Automated => "the user typed nothing into it",
+            WorkerInput::Unknown => "whether the user typed into it is not known",
+        };
+        items.push(typed.into());
+        items.join("; ")
     }
 
     /// What the saved session's transcript is now: any change of it is a turn somebody had there since, the person's
@@ -834,7 +963,7 @@ impl AgentControl {
         let saved = self.saved_ending(tab).await;
         let kept = if saved.empty {
             now + STORED_RECHECK_MS
-        } else if saved.ending.person_prompted {
+        } else if saved.input().protected() {
             f64::INFINITY
         } else if !self.retirement_delivery(&key.1, &saved, receipts).await {
             now + STORED_RECHECK_MS
@@ -1006,7 +1135,7 @@ impl AgentControl {
             return Judged::Later;
         }
         let saved = self.worker_ending(Some(session), messages);
-        if saved.ending.person_prompted {
+        if saved.input().protected() {
             return Judged::Settled;
         }
         let finished = || self.stored_finished(session, &saved);
@@ -1214,6 +1343,72 @@ mod tests {
 
     use super::super::auto::tests::{append, boss, saved_file, saved_reads, saved_rig};
     use crate::agentctl::service::types::ControlTab;
+
+    #[test]
+    fn worker_scratch_deleted_native_receipt_is_account_and_backend_specific() {
+        use crate::agent::{BackendId, ProviderCliKind, ResumeHandle, worker_scratch::marker_name};
+        use crate::agentctl::journal::session_fates::parse_fate;
+        let profile = tempfile::tempdir().unwrap();
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let mut handle = ResumeHandle::new(backend, "thread");
+        handle.set_account_id("account");
+        let mut row = json!({"path":"thread", "at":1, "backend":backend});
+        let fate = parse_fate(&json!({"state":"deleted","path":"thread","ids":["kid"],
+            "nativeHandle":handle,"openedBySession":"opener","openedByDevice":""}))
+        .unwrap();
+        let key = json!([profile.path(), backend, "account", "thread"]).to_string();
+        assert_eq!(
+            super::deleted_marker(profile.path(), &row, &fate),
+            Some(marker_name(&key))
+        );
+        row["backend"] = json!(BackendId::ProviderCli(ProviderCliKind::ClaudeCode));
+        assert!(super::deleted_marker(profile.path(), &row, &fate).is_none());
+    }
+
+    #[test]
+    fn worker_scratch_requires_local_deletion_and_no_remaining_users() {
+        use crate::agent::{BackendId, worker_scratch::marker_name};
+        use crate::agentctl::journal::session_fates::parse_fate;
+        let profile = tempfile::tempdir().unwrap();
+        let path = profile.path().join("kid.jsonl");
+        let path = path.to_str().unwrap();
+        let mut row = json!({"path":path, "at":1});
+        let mut fate = parse_fate(&json!({"state":"closed","path":path,"ids":["kid"]})).unwrap();
+        let marker = |row: &serde_json::Value, fate: &super::SessionFate| {
+            super::deleted_marker(profile.path(), row, fate)
+        };
+        assert!(marker(&row, &fate).is_none());
+        fate.session.opened_by_session = Some("opener".into());
+        fate.session.opened_by_device = Some(String::new());
+        assert!(marker(&row, &fate).is_none());
+        fate.state = super::FateState::Deleted;
+        for device in [None, Some("other".into())] {
+            fate.session.opened_by_device = device;
+            assert!(marker(&row, &fate).is_none());
+        }
+        fate.session.opened_by_device = Some(String::new());
+        let key = json!([profile.path(), BackendId::Omp, null, path]).to_string();
+        assert_eq!(marker(&row, &fate), Some(marker_name(&key)));
+        row["handoff"] = json!({"id":"transfer"});
+        assert!(marker(&row, &fate).is_none());
+        row["handoff"] = json!(null);
+        row["device"] = json!("elsewhere");
+        assert!(marker(&row, &fate).is_none());
+        let ids = &fate.session.ids;
+        let mut users = super::BuildUsers::default();
+        let mut state = super::HostState::default();
+        assert!(super::scratch_idle(path, ids, &users, &state));
+        users.sessions.insert("kid".into());
+        assert!(!super::scratch_idle(path, ids, &users, &state));
+        users.sessions.clear();
+        users.sessions.insert(path.to_owned());
+        assert!(!super::scratch_idle(path, ids, &users, &state));
+        users.sessions.clear();
+        let mut tab: ControlTab = serde_json::from_value(boss()).unwrap();
+        tab.session_path = Some(path.to_owned());
+        state.tabs.push(tab);
+        assert!(!super::scratch_idle(path, ids, &users, &state));
+    }
 
     #[tokio::test]
     async fn unchanged_opener_files_reuse_receipts_across_sweeps_until_append() {

@@ -158,9 +158,9 @@ pub(in super::super) fn inspect_files(
     let identity = std::mem::take(&mut scan.files);
     scan.left = MAX_BYTES;
     scan.include(MEMORY_FILE, MEMORY_FILE, true);
-    for dir in ["memory", "memory/history"] {
+    for dir in MEMORY_DIRS {
         for path in scan.children(dir) {
-            if path == "memory/history" {
+            if MEMORY_DIRS.contains(&path.as_str()) {
                 continue;
             }
             if memory_path(&path) {

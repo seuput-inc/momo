@@ -91,6 +91,7 @@ export function sourceFiles(root = REPO_ROOT): string[] {
 		"src/shared/ipc-error-codes.ts",
 		"src/shared/ipc-types.ts",
 		"native/momo/crates/shell/src/idle_time.rs",
+		"native/momo/crates/shell/src/preview_id.rs",
 		"native/momo/crates/tauri-shell/src/native_labels.json",
 	];
 	// `confined`: every entry must be a real file or folder inside that folder, as crates/cli/build.rs requires of the

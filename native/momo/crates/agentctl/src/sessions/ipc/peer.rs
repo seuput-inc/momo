@@ -216,17 +216,12 @@ pub async fn request(ctx: IpcContext, method: &str, mut params: Value) -> Result
         "sessions.search" => {
             let index = binding();
             let cwd = folder(&index, &params)?;
-            let hidden = if params["forAgents"] == true {
-                hidden(&ctx)?
-            } else {
-                vec![]
-            };
             return search_local(
                 ctx,
                 params["query"].as_str().ok_or_else(invalid)?,
                 index,
                 cwd,
-                &hidden,
+                params["forAgents"] == true,
             )
             .await;
         }

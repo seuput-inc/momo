@@ -1254,6 +1254,14 @@ mod tests {
     }
 
     #[test]
+    fn bot_reports_default_to_inline_visuals() {
+        let rules = common_rules();
+        assert!(rules.contains("Default to momo_ui unprompted"));
+        assert!(rules.contains("one ImageCompare for before/after screenshots"));
+        assert!(!rules.to_ascii_lowercase().contains("a2ui"));
+    }
+
+    #[test]
     fn fixed_instructions_stay_compact_without_counting_the_bots_identity() {
         // Compare the rendered UTF-8, including discovery and cleanup guidance.
         // The bot's SOUL.md, first run and per-turn data have separate budgets.
@@ -1270,6 +1278,18 @@ mod tests {
                 text.len()
             );
         }
+    }
+
+    #[test]
+    fn related_work_stays_in_one_board_item() {
+        let rules = common_rules();
+        assert!(rules.contains(
+            "Reuse one related item for similar work, small checks, follow-up notes and plan steps"
+        ));
+        assert!(
+            rules.contains("Split only for independent parallel workers or separate deployments")
+        );
+        assert!(!rules.contains("Log each task/plan step"));
     }
 
     #[test]
@@ -1365,9 +1385,9 @@ mod tests {
             "Only seek elevation for items actually denied by the OS",
             "NEVER directly edit project code",
             "git worktree add",
-            "MUST break project work into items with momo_item",
+            "MUST delegate project work",
             "momo_session_open",
-            "ALWAYS prefer momo_session_open over built-in harness delegation tools (invoke_subagent, task, etc.)",
+            "ALWAYS prefer momo_session_open over harness tools (invoke_subagent, task). Never use those for code.",
             "momo skills get momo --reference orchestration",
             "1:1 parallel worker",
             "keep file ownership disjoint",
@@ -1827,6 +1847,7 @@ mod tests {
     #[test]
     fn the_chat_says_its_owners_turns_and_who_started_its_last_turn_with_quotes_and_pastes_cut() {
         let said = |role: &str, content: &str| HistoryMessage {
+            attribution: None,
             role: role.into(),
             content: content.into(),
         };

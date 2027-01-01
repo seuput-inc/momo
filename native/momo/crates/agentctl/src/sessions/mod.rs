@@ -36,7 +36,7 @@ mod raw;
 pub use momo_base::sessions::rules;
 #[cfg(test)]
 mod rules_tests;
-mod search;
+pub(crate) mod search;
 pub use search::open_checked;
 mod snippet;
 mod stored;
@@ -285,6 +285,7 @@ fn watch(call: &Call) -> Result<Reply, Fault> {
     let mut indexes = INDEXES.relock();
     let index = indexes.entry(params.index.clone()).or_default();
     index.wsl = wsl_root.map(|root| (root, call.events.clone()));
+    index.search.bind(params.profile.clone());
     index.native = params.profile.map(|profile| {
         let events = call.events.clone();
         let name = params.index.clone();

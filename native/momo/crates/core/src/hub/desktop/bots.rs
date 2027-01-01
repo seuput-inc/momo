@@ -140,7 +140,7 @@ pub(super) async fn request(
 }
 
 /// The folder of the bot `bot` of this computer, whose files the owner's pages show where the bot names them. For the
-/// paired computer `device` only while the bot takes messages from it.
+/// paired computer `device` only while the bot grants it file access.
 pub(crate) fn folder(bot: &str, device: Option<&str>) -> Option<String> {
     active()?.control()?.bot_folder(bot, device)
 }
@@ -271,7 +271,7 @@ async fn command(
     let asks = if !compact && matches!(request["action"].as_str(), Some("roomPost" | "roomRetry")) {
         // Refused before it is charged.
         control
-            .room_asks_here(&request, peer, name)
+            .room_asks_here(&request)
             .map_err(|e| service::fault_of(&e))?
     } else {
         1

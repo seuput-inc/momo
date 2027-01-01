@@ -11,6 +11,12 @@ describe("errorDetail", () => {
 		expect(errorDetail(response)).toBe(response.error);
 	});
 
+	it("directs legacy group refusals to a host update", () => {
+		const message = errorMessage(codedError("room_bot_reach", "Legacy host denied a message"));
+		expect(message).toContain("Update Momo");
+		expect(message).not.toContain("settings");
+	});
+
 	it("strips the Electron IPC wrapper and the error-class prefix", () => {
 		expect(
 			errorDetail(new Error("Error invoking remote method 'sessions:rename': Error: EACCES: permission denied")),

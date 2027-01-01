@@ -22,7 +22,7 @@ static PICKS: Mutex<VecDeque<Pick>> = Mutex::new(VecDeque::new());
 const TTL: Duration = Duration::from_secs(300);
 
 /// `path` opened as a regular file, never through a link or reparse point put in its place.
-fn regular_file(path: &Path) -> Result<File, Fault> {
+pub fn regular_file(path: &Path) -> Result<File, Fault> {
     let io_fault =
         |error, op| NodeError::new(&error, op, Some(&path.to_string_lossy())).fault(Codes::None);
     let mut options = std::fs::OpenOptions::new();

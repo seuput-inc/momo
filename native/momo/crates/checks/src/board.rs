@@ -369,6 +369,7 @@ pub struct PoolRow {
     pub limit: Option<usize>,
     pub running: usize,
     pub queued: usize,
+    pub waiters: Vec<crate::heavy::Waiter>,
     pub oldest_wait_ms: u64,
     pub holders: Vec<Holder>,
     /// Volumes below the free-space threshold used when admission is limited.
@@ -464,6 +465,7 @@ pub(crate) fn board(store: &Store, pool: &Pool, me: Option<&str>) -> Board {
             running: holders.len(),
             holders,
             queued: status.queue.len(),
+            waiters: status.waiters,
             oldest_wait_ms: pool.oldest_wait_ms(),
             low_disk: status.disk.into_iter().filter(Disk::low).collect(),
         }],

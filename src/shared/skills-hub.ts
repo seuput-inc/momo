@@ -43,6 +43,10 @@ export type HubSkill = SkillSource &
 		version: number;
 		learned: boolean;
 		generated: boolean;
+		pinned?: boolean;
+		stale?: boolean;
+		archived?: boolean;
+		duplicateOf?: string;
 		uses: number;
 		successRate: number | null;
 		successes: number;
@@ -92,8 +96,20 @@ export type SkillPreview = {
 	versions: { version: number; at: number | null; available: boolean; successes: number; failures: number }[];
 	patches: (SkillPatch & { reason: string | null; at: number | null })[];
 };
+export type SkillReviewReceipt = SkillSource & {
+	id: string;
+	action: "create" | "patch";
+	name: string;
+	added: string;
+	cwd: string;
+	digest: string;
+	pinned: boolean;
+};
+
 export type SkillHubParams = { cwd?: string } & (
 	| { action: "list" }
+	| { action: "reviewReceipt"; tabId: string; sessionPath?: string }
+	| { action: "undoReview"; tabId: string; sessionPath?: string; id: string }
 	| { action: "preview"; scope: "home" | "builtin"; name: string }
 	| { action: "scan"; source: string }
 	| (SkillSource & { action: "create"; name: string; description: string; body: string })
@@ -101,6 +117,7 @@ export type SkillHubParams = { cwd?: string } & (
 	| (SkillSource & { name: string; digest: string } & (
 				| { action: "delete" | "promote" | "preview" }
 				| { action: "toggle"; enabled: boolean }
+				| { action: "pin"; pinned: boolean }
 				| { action: "rollback"; version: number }
 				| { action: "save"; content: string }
 			))
@@ -108,9 +125,11 @@ export type SkillHubParams = { cwd?: string } & (
 
 export type SkillHubAnswer<P extends SkillHubParams> = P extends { action: "list" }
 	? SkillInventory
-	: P extends { action: "scan" }
-		? SkillReview
-		: P extends { action: "preview" }
-			? SkillPreview
-			: unknown;
+	: P extends { action: "reviewReceipt" }
+		? SkillReviewReceipt | null
+		: P extends { action: "scan" }
+			? SkillReview
+			: P extends { action: "preview" }
+				? SkillPreview
+				: unknown;
 export type SkillHubCall = <P extends SkillHubParams>(params: P) => Promise<SkillHubAnswer<P>>;

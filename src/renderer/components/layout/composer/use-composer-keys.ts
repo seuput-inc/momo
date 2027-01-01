@@ -19,7 +19,7 @@ import { useQueueStore } from "../../../stores/queue";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useUiStore } from "../../../stores/ui";
 import { useQueueActions } from "../../panels/use-queue-actions";
-import { chipIndexForCode, type NextPromptChipsHandle } from "./NextPromptChips";
+import { type NextPromptChipsHandle, takePromptKey } from "./NextPromptChips";
 import { plannedDeletion } from "./paste-marker-edit";
 import { arrowKeepsMenu } from "./use-completion-menu";
 import type { ComposerHistory } from "./use-composer-history";
@@ -47,8 +47,6 @@ export function useComposerKeys({
 	paste,
 	inline,
 	chips,
-	placeholderPrompt,
-	acceptSuggestion,
 	menu: menuHandle,
 	history,
 	expanded,
@@ -73,13 +71,10 @@ export function useComposerKeys({
 	/** The runner-up suggestion chips: shown, their texts, a pick, and the handle ↓ moves focus through. */
 	chips: {
 		shown: boolean;
-		list: readonly string[];
+		candidates: readonly string[];
 		pick: (chip: string) => void;
 		ref: RefObject<NextPromptChipsHandle | null>;
 	};
-	/** The suggestion shown as the placeholder (Tab / → take it), if any. */
-	placeholderPrompt: string | undefined;
-	acceptSuggestion: () => void;
 	menu: Pick<ComposerMenu, "menu" | "setMenu" | "dismiss" | "insert">;
 	history: ComposerHistory;
 	expanded: boolean;
@@ -216,26 +211,7 @@ export function useComposerKeys({
 			return;
 		}
 		if (!MODIFIER_KEYS.includes(e.key)) inline.drop();
-		if (chips.shown) {
-			const chipIndex = e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey ? chipIndexForCode(e.code) : undefined;
-			const chip = chipIndex === undefined ? undefined : chips.list[chipIndex];
-			if (chip !== undefined) {
-				e.preventDefault();
-				chips.pick(chip);
-				return;
-			}
-			if (e.key === "ArrowDown" && plainKey) {
-				e.preventDefault();
-				chips.ref.current?.focusFirst();
-				return;
-			}
-		}
-		if (placeholderPrompt !== undefined && text === "" && (e.key === "Tab" || e.key === "ArrowRight") && plainKey) {
-			e.preventDefault();
-			placeDraft(placeholderPrompt, placeholderPrompt.length);
-			acceptSuggestion();
-			return;
-		}
+		if (chips.shown && takePromptKey(e, chips.candidates, chips.pick, chips.ref.current, touchInput)) return;
 		if (menu && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
 			// An arrow that stays inside the token keeps the menu (it is derived again for the new caret);
 			// one that steps out of it, or extends a selection, closes it.

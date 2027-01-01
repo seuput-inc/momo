@@ -277,6 +277,7 @@ impl Input {
         lane: &mut Lane,
         receipt: &mut Option<Viewer>,
     ) -> Result<Option<Vec<u8>>, Fault> {
+        host::admit(&lane.host)?;
         let create = match self {
             Self::Line(line) => return Ok(Some(line)),
             Self::Dispose(params) => {
@@ -410,7 +411,6 @@ fn place_request(
     tuning: Tuning,
     bytes: Option<Vec<u8>>,
 ) -> Result<Placed, Fault> {
-    host::admit(&host)?;
     // A direct IPC caller borrows the desktop's lanes. Its disconnect must not end the desktop's PTYs.
     let owner = host::output(&host).unwrap_or_else(|| events.clone());
     let worker = tuning.worker.unwrap_or_else(|| Worker::of(&method));
@@ -762,7 +762,7 @@ struct Lane {
 
 impl Lane {
     fn start(host: String, worker: Worker, events: Events) -> mpsc::UnboundedSender<Msg> {
-        let (inbox, mut messages) = mpsc::unbounded_channel();
+        let (inbox, mut messages) = host::Inbox::channel(&host);
         let mut lane = Lane {
             host,
             worker,

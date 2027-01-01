@@ -5,8 +5,12 @@ import { cx, formatDuration, formatTokens, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { replyEffort } from "../../lib/reply-metadata";
 import { effortLabel } from "../../lib/thinking-label";
-import { averageTokensPerSecond, readMessageUsage } from "../../lib/turn-meter";
+import { averageTokensPerSecond } from "../../lib/turn-meter";
 import { ChatModelLabel } from "../settings/ModelLabel";
+import { TokenBreakdownButton } from "./TokenBreakdownButton";
+import { readUsage } from "./token-counts";
+
+export { readUsage };
 
 /**
  * The usage slice UsageRow renders: a full finalized assistant message or the
@@ -25,10 +29,6 @@ export interface UsageSource {
 	duration?: number;
 	ttft?: number;
 	timestamp?: string | number;
-}
-
-export function readUsage(message: UsageSource) {
-	return readMessageUsage(message.usage);
 }
 
 function formatCost(total: number): string {
@@ -171,6 +171,7 @@ export function UsageRow({ message }: { message: UsageSource }) {
 						{rateText}
 					</span>
 				)}
+				<TokenBreakdownButton counts={{ ...usage, input: totalInput }} turn={usage.aggregate} />
 			</div>
 		</div>
 	);

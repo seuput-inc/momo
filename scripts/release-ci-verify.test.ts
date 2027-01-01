@@ -319,6 +319,121 @@ describe("release-ci-verify", () => {
 		expect(stdout).not.toMatch(/::warning::|NOT READY/);
 	});
 
+	describe("prepare's one recheck after mac-main cleanup", () => {
+		const active = makeRun({ status: "in_progress", conclusion: null });
+		const options = { repository: REPO, sha: SHA, token: "test" };
+		const other = "0".repeat(40);
+		const git = () => `${SHA} ${other} ${"1".repeat(40)}`; // A merge like v0.18.68 has no eligible parent.
+		type Run = Record<string, unknown> & { status: string };
+		function api(runs: Run[], jobs = makeGreenJobs(), status = 200) {
+			const calls: string[] = [];
+			const fetchImpl = (async (url: string) => {
+				calls.push(url);
+				if (url.includes("/jobs?")) return Response.json(jobs);
+				const listed = runs.filter(run => !url.includes("status=completed") || run.status === "completed");
+				return Response.json({ total_count: listed.length, workflow_runs: listed }, { status });
+			}) as typeof fetch;
+			return { calls, fetchImpl };
+		}
+
+		it("keeps only unfinished runs of this SHA and does not retry a failed lookup or an existing verdict", async () => {
+			const first = (runs: Run[], status = 200) =>
+				verifyReleaseCi({
+					...options,
+					git,
+					includePending: true,
+					fetchImpl: api(runs, undefined, status).fetchImpl,
+				});
+			expect(
+				await first([
+					active,
+					{ ...active, id: 2, head_sha: other },
+					{ ...active, id: 3, event: "pull_request" },
+					makeRun({ id: 4, conclusion: "failure" }),
+				]),
+			).toMatchObject({ verified: false, pending: [active.id] });
+			for (const result of [
+				await first([]),
+				await first([active], 503),
+				await first([active, makeRun({ id: 5 })]),
+				await first([active, { ...active, id: "invalid" }]),
+			]) {
+				expect(!result.verified && result.pending?.length).toBeFalsy();
+			}
+		});
+
+		it("keeps the original parent verdict and never retries errors from git or the parent lookup", async () => {
+			const first = async (git: (args: string[]) => string, status = 200) => {
+				const fetchImpl = (async (url: string) => {
+					if (url.includes("/jobs?")) return Response.json(makeGreenJobs());
+					const parent = url.includes(`head_sha=${other}`);
+					const run = parent ? makeRun({ id: 8, head_sha: other }) : active;
+					return Response.json({ total_count: 1, workflow_runs: [run] }, { status: parent ? status : 200 });
+				}) as typeof fetch;
+				return verifyReleaseCi({ ...options, fetchImpl, git, includePending: true });
+			};
+			const eligible = (args: string[]) => (args[0] === "rev-list" ? `${SHA} ${other}` : "");
+			expect(await first(eligible)).toMatchObject({ verified: true, via: "parent", runId: 8 });
+			expect(await first(eligible, 503)).toMatchObject({ verified: false, pending: undefined });
+			expect(await first(() => "invalid")).toMatchObject({ verified: false, pending: undefined });
+			expect(
+				await first(() => {
+					throw new Error("unreadable checkout");
+				}),
+			).toMatchObject({ verified: false, pending: undefined });
+		});
+
+		it("accepts the same run finishing during cleanup without reading artifacts or considering new runs", async () => {
+			const run = makeRun({ head_branch: "dev", run_attempt: 1 });
+			const { fetchImpl, calls } = api([makeRun({ id: run.id + 1 }), run]);
+			const result = await verifyCiForSha({ ...options, fetchImpl, recheckIds: [active.id] });
+			expect(result).toMatchObject({ verified: true, runId: active.id });
+			expect(calls).toEqual([
+				expect.stringContaining(`ci.yml/runs?head_sha=${SHA}`),
+				expect.stringContaining(`/runs/${active.id}/jobs?`),
+			]);
+		});
+
+		it("leaves all release checks in place on uncertain or incomplete evidence", async () => {
+			const missing = makeGreenJobs();
+			missing.jobs.shift();
+			missing.total_count--;
+			for (const { fetchImpl, calls } of [
+				api([active]),
+				api([]),
+				api([makeRun({ conclusion: "failure" })]),
+				api([makeRun({ head_sha: other })]),
+				api([makeRun({ id: 2 })]),
+				api([makeRun()], undefined, 503),
+				api([makeRun()], missing),
+				api([makeRun()], makeGreenJobs([{ name: "static", conclusion: "skipped" }])),
+			]) {
+				const result = await verifyCiForSha({ ...options, fetchImpl, recheckIds: [active.id] });
+				expect(result.verified, calls.join(", ")).toBe(false);
+				expect(calls.filter(url => url.includes("ci.yml/runs"))).toHaveLength(1);
+			}
+		});
+
+		it("rechecks only pending IDs immediately after cleanup and keeps build outputs on the first step", () => {
+			const { steps, outputs } = yaml("workflows/release.yml").jobs.prepare;
+			const drain = steps.findIndex((step: { name?: string }) => step.name === "Cancel duplicate mac-main runs");
+			expect(drain).toBeGreaterThan(0);
+			const recheck = steps[drain + 1];
+			expect(recheck.id).toBe("recheck");
+			expect(recheck.if).toBe(
+				"steps.meta.outputs.release == 'true' && steps.meta.outputs.ci_verified == 'false' && steps.meta.outputs.pending_ci != ''",
+			);
+			expect(recheck.env.PENDING_CI).toBe(expr("steps.meta.outputs.pending_ci"));
+			expect(recheck.run.trim()).toBe("node scripts/release-ci-verify.mjs --recheck || true");
+			expect(outputs.ci_verified).toBe(expr("steps.recheck.outputs.verified || steps.meta.outputs.ci_verified"));
+			expect(outputs.ci_verified_via).toBe(
+				expr("steps.recheck.outputs.verified == 'true' && 'exact' || steps.meta.outputs.ci_verified_via"),
+			);
+			for (const key of ["mac_core_run", "mac_memory_run", "windows_run"])
+				expect(outputs[key]).toBe(expr(`steps.meta.outputs.${key}`));
+		});
+	});
+
 	it("tells release.yml which run holds each build and which builds need a cache lookup", () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "momo-ci-builds-"));
 		try {
@@ -905,7 +1020,7 @@ describe("release-ci-verify", () => {
 		expect(verified.run).toContain('"Prove the shipped app has no WebDriver server" --required');
 		expect(jobs["win-update-real"].strategy.matrix.mode).toEqual(["installer", "feed"]);
 		for (const [os, gate, updater, prerequisite] of [
-			["mac", "release-update-mac", "mac-update-candidate", "memory"],
+			["mac", "release-update-mac", "mac-update-candidate", "tauri-mac-clippy"],
 			["win", "win-update-real", "win-update-real", "build"],
 		]) {
 			expect(jobs[gate].needs).toEqual(["prepare", prerequisite]);
@@ -1281,7 +1396,7 @@ describe("release-ci-verify", () => {
 				{ total_count: workflow_runs.length, workflow_runs },
 				{ sha: SHA, repository: REPO },
 			);
-			expect(selected).toEqual({ ok: true, runs: [] });
+			expect(selected).toEqual({ ok: true, runs: [], pending: [13] });
 		});
 
 		it("refuses the whole page when any run entry is malformed, instead of passing over it", () => {

@@ -28,6 +28,18 @@ export const PREVIEW_HOST_PORT = "preview:host-port";
 export const PREVIEW_DEVICE = "preview:device";
 /** Opt-in persistent Preview profiles and their extensions (`preview-profiles.ts`): this computer's own window only. */
 export const PREVIEW_PROFILES = "preview:profiles";
+/** Native app window to the local shell only. The password travels once, on save. */
+export const PREVIEW_VAULT = "preview:vault";
+export interface PreviewVaultEntry {
+	id: string;
+	url: string;
+	account: string;
+	field: string;
+}
+export type PreviewVaultRequest =
+	| { action: "vaultList" }
+	| ({ action: "vaultSave"; secret: string } & Omit<PreviewVaultEntry, "id">)
+	| { action: "vaultRemove"; id: string };
 /**
  * Web viewers only (a paired phone or tablet): its page is an offscreen page on this computer streamed as JPEG
  * frames over the socket (the shell's stream, tauri-shell/src/preview/stream.rs). `POLL` acknowledges the last frame and holds until the
@@ -267,6 +279,8 @@ export interface PreviewApi {
 	device<R extends PreviewDeviceRequest>(request: R): Promise<PreviewDeviceResults[R["action"]]>;
 	/** Opt-in persistent profiles and their extensions; this computer's own window only (`preview-profiles.ts`). */
 	profiles<R extends PreviewProfilesRequest>(request: R): Promise<PreviewProfilesResults[R["action"]]>;
+	/** Present only on the desktop. All three actions return management metadata alone. */
+	vault?(request: PreviewVaultRequest): Promise<PreviewVaultEntry[]>;
 	/** The agent showed or updated a visual for a tab. */
 	onVisual(callback: (event: PreviewVisualEvent) => void): () => void;
 	/** A web viewer's streamed page (see `PREVIEW_STREAM_POLL`); a desktop window's calls are refused. */

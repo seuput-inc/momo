@@ -1,6 +1,6 @@
 /**
  * The composer's text field and what is drawn on it: the inline ghost continuation, the dictation overlay and the
- * Tab/→ hint of a suggestion shown as the placeholder; below it, the one-line hint row (Esc again, the command's
+ * Tab/⌥1 hint of a suggestion shown as the placeholder; below it, the one-line hint row (Esc again, the command's
  * argument hint, or why suggestions are unavailable). Typing writes the draft store; the composer's own writes
  * (use-composer-field.ts `placeDraft`) are only mirrored.
  */
@@ -14,6 +14,7 @@ import { useT } from "../../../lib/i18n";
 import { useInputHistoryStore } from "../../../stores/input-history";
 import { Kbd } from "../../common";
 import { FIELD_SIZING_SUPPORTED } from "./field-height";
+import { PromptHint } from "./NextPromptChips";
 import { LONG_DRAFT_CHARS, useDraftValue } from "./use-draft-value";
 
 export function ComposerField({
@@ -30,7 +31,7 @@ export function ComposerField({
 	onKeyDown,
 	onPaste,
 	placeholder,
-	suggestionHint,
+	suggestion,
 	expanded,
 	monospace,
 	enterKeyHint,
@@ -51,8 +52,8 @@ export function ComposerField({
 	onKeyDown: (e: KeyboardEvent<HTMLTextAreaElement>) => void;
 	onPaste: (e: ClipboardEvent<HTMLTextAreaElement>) => void;
 	placeholder: string;
-	/** The placeholder is a suggestion Tab / → take: their hint shows at the field's end. */
-	suggestionHint: boolean;
+	/** The visible suggestion has its acceptance hint at the end of the field. */
+	suggestion?: string;
 	expanded: boolean;
 	/** A `!` / `$` draft: the field types in monospace. */
 	monospace: boolean;
@@ -75,7 +76,7 @@ export function ComposerField({
 				aria-activedescendant={menuOpen ? `${listboxId}-${activeOption}` : undefined}
 				aria-autocomplete={menuOpen ? "list" : undefined}
 				aria-controls={menuOpen ? listboxId : undefined}
-				aria-describedby={suggestionHint ? suggestionHintId : undefined}
+				aria-describedby={suggestion ? suggestionHintId : undefined}
 				aria-label={t("input.ariaLabel")}
 				autoCapitalize={monospace ? "off" : "sentences"}
 				autoCorrect={monospace ? "off" : "on"}
@@ -142,11 +143,11 @@ export function ComposerField({
 				data-sizing={sized ? "content" : undefined}
 				data-long={text.length > LONG_DRAFT_CHARS || undefined}
 				placeholder={placeholder}
+				title={suggestion}
 				className={cx(
 					"omp-composer-input w-full resize-none bg-transparent text-sc-lg break-keep text-(--sc-text) outline-none placeholder:text-(--sc-text-subtle) focus-visible:outline-none",
 					expanded ? "min-h-0 flex-1" : sized ? "min-h-6" : "max-h-[40vh] min-h-6",
 					monospace && "font-mono",
-					suggestionHint && "pr-24",
 				)}
 			/>
 			{inline.ghost !== null && (
@@ -156,16 +157,7 @@ export function ComposerField({
 					<Kbd shortcut="Tab" />
 				</div>
 			)}
-			{suggestionHint && (
-				<span
-					className="pointer-events-none absolute top-2.5 right-3 flex h-6 items-center gap-1.5 text-sc-xs text-(--sc-text-subtle)"
-					id={suggestionHintId}
-				>
-					<Kbd shortcut="Tab" />
-					<Kbd shortcut="→" />
-					{t("input.suggestion.accept")}
-				</span>
-			)}
+			{suggestion && <PromptHint id={suggestionHintId} />}
 		</div>
 	);
 }

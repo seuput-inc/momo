@@ -1,4 +1,20 @@
 {
+	"preview.vault.ask": {
+		"en": "Allow Momo to fill this password once?",
+		"ko": "Momo가 이 비밀번호를 한 번 입력하도록 허용할까요?"
+	},
+	"preview.vault.details": {
+		"en": "Site  {url}\nAccount  {account}\nPassword field  {field}\n\nMomo opens a private Preview window for you. Only approve a site you trust with this password. The agent cannot see or control this window. You submit the form yourself.",
+		"ko": "사이트  {url}\n계정  {account}\n비밀번호 입력란  {field}\n\nMomo가 별도 비공개 미리보기 창을 열어요. 이 비밀번호를 맡길 수 있는 사이트만 허용하세요. 에이전트는 이 창을 보거나 제어할 수 없어요. 제출은 직접 해 주세요."
+	},
+	"preview.vault.deny": {
+		"en": "Deny",
+		"ko": "거절"
+	},
+	"preview.vault.allow": {
+		"en": "Fill once",
+		"ko": "한 번 입력"
+	},
 	"menu.about": {
 		"en": "About Momo",
 		"ko": "Momo 정보"
@@ -523,6 +539,18 @@
 	"stats.notRunning": {
 		"en": "The stats server isn't running. Restart Momo to bring it back.",
 		"ko": "통계 서버가 실행되고 있지 않아요. Momo를 다시 시작하면 복구돼요."
+	},
+	"updates.startFailed": {
+		"en": "Momo can’t read a required file.",
+		"ko": "Momo를 실행하는 데 필요한 파일을 읽을 수 없어요."
+	},
+	"updates.repairing": {
+		"en": "Momo is starting the downloaded installer to repair the app. Your settings and sessions will stay in place.",
+		"ko": "받아 둔 설치 파일로 Momo 복구를 시작해요. 설정과 세션은 그대로 유지돼요."
+	},
+	"updates.reinstall": {
+		"en": "Automatic repair couldn’t start. Download and run the latest Momo installer. You can keep your settings and sessions.",
+		"ko": "자동 복구를 시작하지 못했어요. 최신 Momo 설치 파일을 내려받아 실행해 주세요. 설정과 세션은 그대로 유지돼요."
 	},
 	"updates.checkFailed": {
 		"en": "Couldn't check for updates. Check your connection and try again.",

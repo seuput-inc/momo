@@ -91,24 +91,7 @@ pub(crate) async fn install_gh_for_connection() -> Result<Value, Fault> {
 /// Like the tabs' systemOmp: never run a package for a profile without an enabled omp account.
 /// While setup has no verified runtime, join the same profile-aware probe as its first detection.
 pub(crate) async fn system_omp() -> Result<SystemOmp, Fault> {
-    with_tools(|tools| {
-        Box::pin(async move {
-            let dir = std::path::PathBuf::from(&tools.opts.user_data);
-            if !omp_enabled(Some(dir)).await? {
-                tools.setup.borrow_mut().verified_omp = None;
-                return Err(Fault::new(
-                    "omp_unavailable",
-                    "No enabled omp account in this profile.",
-                ));
-            }
-            if let Some(runtime) = tools.setup.borrow().verified_omp.clone() {
-                return Ok(runtime);
-            }
-            let answer = tools.ask("ompResolution", json!({"fresh":false})).await?;
-            SystemOmp::from_resolution(&answer)
-        })
-    })
-    .await
+    with_tools(|tools| Box::pin(async move { setup::system_omp(&tools).await })).await
 }
 
 pub(crate) async fn omp_enabled(user_data: Option<std::path::PathBuf>) -> Result<bool, Fault> {

@@ -162,8 +162,8 @@ test("after a turn the best candidate is the placeholder, the others are chips, 
 		const group = page.getByRole("group", { name: TEXT.en.group });
 		await expect(group).toBeVisible();
 		await expect(chips(page)).toHaveCount(2);
-		await expect(chips(page).nth(0)).toHaveAccessibleName(TEXT.en.chip(1, CANDIDATES[1]));
-		await expect(chips(page).nth(1)).toHaveAccessibleName(TEXT.en.chip(2, CANDIDATES[2]));
+		await expect(chips(page).nth(0)).toHaveAccessibleName(TEXT.en.chip(2, CANDIDATES[1]));
+		await expect(chips(page).nth(1)).toHaveAccessibleName(TEXT.en.chip(3, CANDIDATES[2]));
 
 		// A click fills the composer and focuses it.
 		await chips(page).nth(0).click();
@@ -202,15 +202,11 @@ test("after a turn the best candidate is the placeholder, the others are chips, 
 		await expect(input).toBeFocused();
 		await expect(input).toHaveValue("");
 
-		// Alt+1 / Alt+2 fill chip 1 / 2; Alt+3 has no third chip here.
-		await page.keyboard.press("Alt+Digit1");
-		await expect(input).toHaveValue(CANDIDATES[1]);
-		await input.fill("");
-		await page.keyboard.press("Alt+Digit2");
-		await expect(input).toHaveValue(CANDIDATES[2]);
-		await input.fill("");
-		await page.keyboard.press("Alt+Digit3");
-		await expect(input).toHaveValue("");
+		for (const [index, candidate] of CANDIDATES.entries()) {
+			await page.keyboard.press(`Alt+Digit${index + 1}`);
+			await expect(input).toHaveValue(candidate);
+			await input.fill("");
+		}
 
 		// Typing hides the chips.
 		await input.pressSequentially("x");
@@ -230,9 +226,7 @@ test("after a turn the best candidate is the placeholder, the others are chips, 
 	}
 });
 
-// Reported: chips cut with "…" in the real app. A candidate is at most 48 characters in Korean (MAX_CANDIDATE_CHARS_CJK);
-// two chips that long take a row each and show whole, on one line, with the full text as the tooltip.
-test("the longest Korean candidates fit their chips whole, one line each, with the text as the tooltip", async () => {
+test("long Korean candidates share one row with ellipsis and the full text as the tooltip", async () => {
 	test.setTimeout(120_000);
 	const longest = [
 		"대화 언어를 꺼 둔 상태에서도 한국어 메시지면 한국어 제목이 바로 나오도록 다시 고쳐줘",
@@ -251,12 +245,14 @@ test("the longest Korean candidates fit their chips whole, one line each, with t
 			const label = chip.locator(".omp-next-chip-text");
 			await expect(label).toHaveText(text);
 			const fit = await label.evaluate(element => ({
-				truncated: element.scrollWidth > element.clientWidth,
+				ellipsis: getComputedStyle(element).textOverflow,
 				oneLine:
 					getComputedStyle(element).whiteSpace === "nowrap" && element.scrollHeight <= element.clientHeight + 1,
 			}));
-			expect(fit).toEqual({ truncated: false, oneLine: true });
+			expect(fit).toEqual({ ellipsis: "ellipsis", oneLine: true });
 		}
+		const tops = await shown.evaluateAll(items => items.map(item => item.getBoundingClientRect().top));
+		expect(new Set(tops).size).toBe(1);
 		await capture(page, "chips-longest-ko");
 		expect(launched.errors).toEqual([]);
 	} finally {
@@ -361,7 +357,7 @@ for (const language of variants(["en", "ko"] as const, () => false))
 				await runTurn(page, 1);
 				await expect(input).toHaveAttribute("placeholder", CANDIDATES[0]);
 				await expect(chips(page, language)).toHaveCount(2);
-				await expect(chips(page, language).nth(0)).toHaveAccessibleName(TEXT[language].chip(1, CANDIDATES[1]));
+				await expect(chips(page, language).nth(0)).toHaveAccessibleName(TEXT[language].chip(2, CANDIDATES[1]));
 				await capture(page, `${language}-${theme}-placeholder-chips`);
 
 				await input.click();

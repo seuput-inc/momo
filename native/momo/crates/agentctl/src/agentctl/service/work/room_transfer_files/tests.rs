@@ -552,3 +552,36 @@ fn ownership_preview_reports_all_bots_and_all_unsupported_files_without_contents
             .all(|s| !s.contains(&private) && !s.contains("private fixture text"))
     );
 }
+
+#[test]
+fn transfer_1415_restricts_journal_paths() {
+    for path in [
+        "memory/journal/../escape.md",
+        "/memory/journal/month.md",
+        "memory/journal/x.json",
+        "memory/other/x.md",
+        "memory/journal/a/b.md",
+        "memory/journal/..\\file.md",
+    ] {
+        assert!(!memory_path(path));
+    }
+}
+
+#[test]
+fn transfer_1415_rejects_linked_journals_and_non_files() {
+    let from = Side::new("source");
+    let file = from.seed();
+    let dir = from.folder().join("memory/journal");
+    fs::create_dir(&dir).unwrap();
+    fs::create_dir(dir.join("month.md")).unwrap();
+    assert!(from.bundle(&file).is_err());
+
+    let linked = Side::new("linked");
+    let file = linked.seed();
+    if crate::fs::disk::test_symlink(
+        &from.folder().join("memory/history"),
+        &linked.folder().join("memory/journal"),
+    ) {
+        assert!(linked.bundle(&file).is_err());
+    }
+}

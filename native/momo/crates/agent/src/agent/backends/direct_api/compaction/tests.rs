@@ -1442,3 +1442,285 @@ async fn every_round_marks_the_messages_the_next_one_sends_again() {
             .contains("cache_control")
     );
 }
+
+#[test]
+fn dcp_reuses_only_matching_complete_lookups() {
+    for name in ["grep", "glob", "list_dir"] {
+        let mut history = Vec::new();
+        for id in 0..6 {
+            history.push(call(id, name, json!({"pattern":"fix","path":"src"})));
+            history.push(ConversationMessage::tool_result(
+                id.to_string(),
+                name,
+                "x".repeat(20480),
+                false,
+            ));
+        }
+        let view = ContextProjection::default();
+        let wire = view.view(&history);
+        let before = estimate(&history, &LIMITS);
+        let after = estimate(&wire, &LIMITS);
+        eprintln!("{name} {before} -> {after} estimated tokens");
+        assert!(before - after > 25000);
+        assert_eq!(wire[1], history[1]);
+        assert_eq!(history[3].content.len(), 20480);
+        assert!(wire[3].content.contains(name));
+        assert!(tool_results_adjacent(&wire));
+        for marker in ["[Preview. Collected 20 matches]", "[truncated]"] {
+            let mut pair = history[..4].to_vec();
+            for at in [1, 3] {
+                pair[at].content.push_str(marker);
+            }
+            assert_eq!(view.view(&pair), pair);
+        }
+    }
+}
+
+#[test]
+fn dcp_holds_off_another_attempt_after_resume() {
+    let history = work(12, 8000);
+    let mut projection = ContextProjection::default();
+    projection.settle(23000);
+    let restored = ContextProjection::restore(&projection.cursor(), &history);
+    assert!(matches!(
+        plan(&restored, &history, Need::Pressure),
+        Plan::Fits
+    ));
+    assert!(!matches!(
+        plan(&restored, &history, Need::Asked),
+        Plan::Fits
+    ));
+}
+
+#[test]
+fn dcp_shortens_only_old_resolved_errors() {
+    let mut history = vec![ConversationMessage::user("look")];
+    for (id, name, error) in [
+        (0, "grep", true),
+        (1, "grep", false),
+        (2, "write_file", true),
+        (3, "grep", true),
+    ] {
+        history.push(call(id, name, json!({"pattern":"fix"})));
+        history.push(ConversationMessage::tool_result(
+            id.to_string(),
+            name,
+            if error {
+                format!("failed {}END", "한".repeat(2000))
+            } else {
+                "found".into()
+            },
+            error,
+        ));
+    }
+    let view = ContextProjection {
+        pruned: 6,
+        ..Default::default()
+    };
+    let wire = view.view(&history);
+    assert!(wire[2].content.contains(PRUNED));
+    assert!(wire[2].is_error && wire[2].content.ends_with("END"));
+    assert_eq!(wire[6], history[6]);
+    assert_eq!(wire[8], history[8]);
+    assert_eq!(view.view(&history[..3]), history[..3]);
+}
+
+#[tokio::test]
+async fn dcp_optional_summary_model_leaves_the_working_model_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = Provider::new(vec![
+        long("first"),
+        says("second"),
+        says("## Goal\\nShip"),
+        says("done"),
+    ]);
+    let adapter = adapter(dir.path(), &provider);
+    let mut setup = spec(dir.path());
+    setup.model = Some("main-model".into());
+    setup
+        .env
+        .insert("MOMO_DIRECT_SUMMARY_MODEL".into(), "small-model".into());
+    let mut session = adapter.start(setup).await.unwrap();
+    for text in ["the goal ".repeat(300), "next".into()] {
+        send_text(&adapter, &session, text).await;
+        finished_turn(session.events_mut().unwrap()).await;
+    }
+    adapter
+        .send_turn(&session, ask_to_compact(""))
+        .await
+        .unwrap();
+    let events = finished_turn(session.events_mut().unwrap()).await;
+    send_text(&adapter, &session, "continue").await;
+    finished_turn(session.events_mut().unwrap()).await;
+    let asked = provider.asked();
+    assert_eq!(
+        asked
+            .iter()
+            .map(|body| body["model"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["main-model", "main-model", "small-model", "main-model"]
+    );
+    assert!(events.iter().any(|event| matches!(event,AgentEvent::Usage{usage} if usage.model.as_deref()==Some("small-model"))));
+}
+
+#[test]
+fn dcp_stable_cache_key_ignores_a_turns_private_tail() {
+    let prefix = "standing instructions and skills ".repeat(200);
+    let request = |tail: &str, session: &str| {
+        let mut spec = SessionSpec::new(session, ".");
+        spec.system_prompt = Some(format!("{prefix}\n\n{tail}"));
+        build_request(
+            DirectApiProvider::OpenAi,
+            &spec,
+            &[ConversationMessage::user("go")],
+            PromptPrefix {
+                tools: &[],
+                stable_tools: 0,
+                system_bytes: prefix.len(),
+                conversation: true,
+            },
+            Some("test"),
+            None,
+            None,
+        )
+        .unwrap()
+        .body
+    };
+    let first = request("memory A", "one");
+    let next = request("memory B and schedule", "one");
+    let key = &first["prompt_cache_key"];
+    assert!(key.is_string());
+    assert_eq!(key, &next["prompt_cache_key"]);
+    assert_ne!(key, &request("memory A", "two")["prompt_cache_key"]);
+    assert!(
+        next["instructions"]
+            .as_str()
+            .unwrap()
+            .ends_with("memory B and schedule")
+    );
+}
+
+#[test]
+fn dcp_tries_light_pruning_before_an_overflow_summary() {
+    let history = work(12, 8_000);
+    let Plan::Shorten(next) = plan(
+        &ContextProjection::default(),
+        &history,
+        Need::Refused { strict: false },
+    ) else {
+        panic!("the old results alone free enough room");
+    };
+    let wire = next.view(&history);
+    assert_eq!(wire.last(), history.last());
+    assert!(estimate(&wire, &LIMITS) < LIMITS.point * 4 / 5);
+}
+
+#[test]
+fn dcp_standalone_tool_order_preserves_the_cache_prefix() {
+    let spec = SessionSpec::new("worker", ".");
+    let mut tools = LocalToolExecutor::new().list_tools();
+    let build = |tools: &[ToolSchema]| {
+        build_http_request(
+            DirectApiProvider::Anthropic,
+            &spec,
+            &[],
+            tools,
+            Some("test"),
+            None,
+        )
+        .unwrap()
+        .body["tools"]
+            .to_string()
+    };
+    let first = build(&tools);
+    tools.reverse();
+    let second = build(&tools);
+    let shared = first
+        .bytes()
+        .zip(second.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    eprintln!("shared tools prefix {shared} of {} bytes", first.len());
+    assert_eq!(shared, first.len());
+}
+
+#[tokio::test]
+async fn dcp_reports_the_same_prompt_weights_live_and_after_reopening() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = Provider::new(vec![says("answer")]);
+    let adapter = adapter(dir.path(), &provider);
+    let mut setup = spec(dir.path());
+    setup.system_prompt = Some("12345678".into());
+    let mut session = adapter.start(setup.clone()).await.unwrap();
+    send_text(&adapter, &session, "1234").await;
+    let events = finished_turn(session.events_mut().unwrap()).await;
+    let live = events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::Usage { usage } => crate::agent::message_usage::message_usage_json(
+                BackendId::DirectApi(DirectApiProvider::Anthropic),
+                usage,
+            ),
+            _ => None,
+        })
+        .unwrap();
+    let handle = adapter.hibernate(&mut session).await.unwrap();
+    let session = adapter.resume(handle, setup).await.unwrap();
+    let transcript = adapter.session_messages(&session).await;
+    let parts = &transcript.last().unwrap()["usage"]["inputBreakdown"];
+    assert_eq!(parts["system"], 2);
+    assert!(parts["tools"].as_u64().unwrap() > 0);
+    assert_eq!(parts["conversation"], 13);
+    assert_eq!(parts, &live["inputBreakdown"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn dcp_expired_receipts_restore_original_command_output() {
+    let archive = crate::agent::tool_output::Archive::default();
+    let raw = format!("exit_code: 0\nstdout:\n{}", "line\n".repeat(1200));
+    let mut result = ConversationMessage::tool_result("0", "run_command", &raw, false);
+    result.preview = archive.preview("cargo test", &raw).await;
+    let history = [
+        call(0, "run_command", json!({"command":"cargo test"})),
+        result,
+    ];
+    let view = ContextProjection::default();
+    assert!(view.view(&history)[1].content.contains("momo-output://"));
+    let saved = serde_json::to_string(&history).unwrap();
+    assert!(!saved.contains("momo-output://"));
+    let reopened: Vec<ConversationMessage> = serde_json::from_str(&saved).unwrap();
+    assert_eq!(view.view(&reopened)[1].content, raw);
+    tokio::time::advance(std::time::Duration::from_secs(3601)).await;
+    assert_eq!(view.view(&history)[1].content, raw);
+}
+
+#[test]
+fn summary_config_is_scoped_to_the_named_provider() {
+    let value = "openrouter:vendor/model";
+    assert_eq!(
+        summary_model_for(DirectApiProvider::OpenRouter, value),
+        Some("vendor/model")
+    );
+    assert_eq!(summary_model_for(DirectApiProvider::OpenAi, value), None);
+    assert_eq!(
+        summary_model_for(DirectApiProvider::Anthropic, "bare"),
+        None
+    );
+}
+
+#[tokio::test]
+async fn dcp_protects_the_sent_tail_even_when_the_original_log_is_large() {
+    let archive = crate::agent::tool_output::Archive::default();
+    let raw = format!("exit_code: 0\nstdout:\n{}", "line\n".repeat(20000));
+    let mut history = work(12, 8000);
+    let mut result = ConversationMessage::tool_result("99", "run_command", &raw, false);
+    result.preview = archive.preview("cargo test", &raw).await;
+    history.push(call(99, "run_command", json!({"command":"cargo test"})));
+    history.push(result);
+    let Plan::Shorten(next) = plan(&ContextProjection::default(), &history, Need::Pressure) else {
+        panic!("old results suffice");
+    };
+    let wire = next.view(&history);
+    assert_eq!(wire[24], history[24]);
+    assert!(wire[26].content.contains("momo-output://"));
+}

@@ -11,6 +11,7 @@ import { formatTokens, uiLocale } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { effortLabel } from "../../../lib/thinking-label";
 import { ChatModelLabel } from "../../settings/ModelLabel";
+import { TokenBreakdownButton } from "../TokenBreakdownButton";
 import type { TurnUsage } from "../turn-usage";
 
 export function TurnMeta({ usage }: { usage: TurnUsage }) {
@@ -59,6 +60,7 @@ export function TurnMeta({ usage }: { usage: TurnUsage }) {
 						{formatTokens(usage.output)}
 					</span>
 					{usage.cacheRead > 0 && <span>{t("chat.usage.cached", { tokens: formatTokens(usage.cacheRead) })}</span>}
+					<TokenBreakdownButton counts={usage} turn />
 				</span>
 			)}
 		</div>

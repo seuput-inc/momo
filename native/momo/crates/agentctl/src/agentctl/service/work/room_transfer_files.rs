@@ -37,15 +37,17 @@ fn portable(name: &str) -> bool {
         && uploads::safe_name(name) == name
 }
 
+const MEMORY_DIRS: [&str; 3] = ["memory", "memory/history", "memory/journal"];
+
 fn memory_path(rel: &str) -> bool {
     if rel == MEMORY_FILE {
         return true;
     }
-    let Some(name) = rel.strip_prefix("memory/") else {
+    let Some((dir, name)) = rel.rsplit_once('/') else {
         return false;
     };
-    let name = name.strip_prefix("history/").unwrap_or(name);
-    portable(name)
+    MEMORY_DIRS.contains(&dir)
+        && portable(name)
         && name.ends_with(".md")
         && name
             .bytes()
@@ -278,7 +280,7 @@ fn memory_paths(root: &Path) -> R<Vec<String>> {
     if main.try_exists().map_err(io_error)? {
         paths.push(MEMORY_FILE.to_owned());
     }
-    for dir in ["memory", "memory/history"] {
+    for dir in MEMORY_DIRS {
         let folder = bot_files::inside_dir(root, dir).map_err(|_| invalid())?;
         let entries = match fs::read_dir(folder) {
             Ok(entries) => entries,
@@ -368,18 +370,13 @@ pub(super) fn export(room: &str, root: &Path, files: &[RoomFile], bots: &Folders
 
 // Bot settings exposes topics directly under memory/. A conflicting main
 // memory or topic stays readable there without changing the receiving bot's
-// own instructions. Keep historical files under history/ as before. The key
+// own instructions. Keep history and journal entries in their folders. The key
 // depends on the source identity and relative path, never the display name
 // or content, so a changed file at the retry destination blocks publication.
 fn transferred_memory(room: &str, id: &str, path: &str) -> String {
     let key = crate::sha256_hex(format!("{room}\0{id}\0{path}").as_bytes());
-    let dir = if path.starts_with("memory/history/") {
-        "memory/history"
-    } else {
-        "memory"
-    };
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("memory", path));
     // The allowlist above restricts topic names to ASCII.
-    let name = path.rsplit('/').next().unwrap_or(path);
     let suffix = &name[name.len().saturating_sub(80)..];
     format!("{dir}/transfer-{}-{suffix}", &key[..24])
 }

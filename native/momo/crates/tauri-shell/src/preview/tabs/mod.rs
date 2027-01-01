@@ -11,6 +11,7 @@
 //! back as another job.
 
 mod agent;
+pub(super) use agent::VaultGrant;
 mod driver;
 mod layout;
 mod memory;
@@ -161,6 +162,7 @@ pub(crate) fn page_event(data: Value) -> EventRoute {
                 && data.pointer("/args/0/isMainFrame") == Some(&json!(true))
                 && data.pointer("/args/0/isSameDocument") != Some(&json!(true)));
         if leaves {
+            agent::leaving(wc);
             let _ = left().send(wc);
         }
         let args = data["args"].clone();

@@ -1012,6 +1012,7 @@ fn parse_codex_usage(usage: &Map<String, Value>) -> TokenUsage {
         reasoning_tokens,
         cost_usd: None,
         context_tokens: (ctx > 0).then_some(ctx),
+        input_breakdown: None,
         context_estimated: false,
         compact_at: None,
         context_window: usage

@@ -115,6 +115,69 @@ async fn computer_name() -> String {
     }
 }
 
+/// A local deletion is positive evidence. A closed or absent tab, a remote
+/// tombstone and a pending or completed handoff say nothing about expiry.
+fn deleted_owners(tombstones: &[Value], open: &Value) -> std::collections::HashSet<String> {
+    use crate::agent::BackendId;
+    let Some(open) = open
+        .as_array()
+        .filter(|paths| paths.iter().all(Value::is_string))
+    else {
+        return Default::default();
+    };
+    tombstones
+        .iter()
+        .filter_map(|row| {
+            if row.get("device").is_some()
+                || row.get("handoff").is_some()
+                || open.contains(&row["path"])
+            {
+                return None;
+            }
+            let session = row["path"].as_str().filter(|path| !path.is_empty())?;
+            let backend = match row.get("backend") {
+                None => BackendId::Omp,
+                Some(value) => serde_json::from_value(value.clone()).ok()?,
+            };
+            Some(crate::web::uploads::owner(
+                backend.canonical_name(),
+                session,
+            ))
+        })
+        .collect()
+}
+
+async fn sweep_uploads(profile: &Path, opts: &Value) {
+    use crate::web::uploads;
+    let deleted = crate::sessions::deleted::list();
+    if deleted.is_empty() {
+        return;
+    }
+    let Ok(open) = pool("windowSessionFiles", json!({})).await else {
+        return;
+    };
+    let now = crate::clock::now_ms() as i64;
+    let removed = uploads::open(profile)
+        .sweep_deleted(now, uploads::TTL_MS, deleted_owners(&deleted, &open))
+        .await;
+    if removed.count != 0 {
+        let (file, context) = runtime_log(profile, opts);
+        let report = upload_report(now, &removed);
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::logs::runtime::append(&file, &report, &context);
+        })
+        .await;
+    }
+}
+
+fn upload_report(now: i64, removed: &crate::web::uploads::Removed) -> Value {
+    json!({
+        "source": "disk-care",
+        "message": "Expired uploads removed",
+        "details": {"at": now, "count": removed.count, "bytes": removed.bytes, "reason": "expired_deleted_sessions"}
+    })
+}
+
 impl Services {
     fn mobile_params(&self) -> Value {
         json!({"platform":match self.opts["platform"].as_str(){Some("win32")=>"win32",Some("darwin")=>"darwin",_=>"other"},
@@ -166,14 +229,15 @@ impl Services {
             owner.bind_desktop(peer_request);
         }
         let scope = self.scope.clone();
-        let events = self.events.clone();
+        let profile = self.profile.clone();
+        let opts = self.opts.clone();
         *self.web.sweep.relock() = Some(tokio::spawn(async move {
             let mut every = tokio::time::interval(Duration::from_secs(3600));
             loop {
                 tokio::select! {
                     biased;
                     _=scope.on_cancel()=>break,
-                    _=every.tick()=>{let _=dispatch("web.uploads.sweep",user.clone(),events.clone()).await;}
+                    _ = every.tick() => sweep_uploads(&profile, &opts).await,
                 }
             }
         }));
@@ -624,6 +688,81 @@ pub(super) fn peer_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn expiry_requires_all_local_owners_deleted_and_logs_only_totals() {
+        use crate::web::uploads::{self, Limits, TTL_MS};
+        let profile = tempfile::tempdir().unwrap();
+        let store = uploads::open(profile.path());
+        let now = crate::clock::now_ms() as i64;
+        let upload = store
+            .store(
+                now,
+                Limits::default(),
+                "private-device",
+                "private-name.txt",
+                b"secret".to_vec(),
+            )
+            .await
+            .ok()
+            .unwrap();
+        let deleted = [json!({"path":"one"}), json!({"path":"two"})];
+        for session in ["one", "two"] {
+            let missing = store
+                .for_turn(
+                    vec![upload.path.clone()],
+                    vec![],
+                    "omp",
+                    Some(session.to_owned()),
+                )
+                .await
+                .unwrap();
+            assert!(missing.is_empty());
+        }
+        let later = now + TTL_MS + 60_000;
+        for keys in [
+            deleted_owners(&deleted, &Value::Null),
+            deleted_owners(&deleted, &json!(["two"])),
+            deleted_owners(&deleted[..1], &json!([])),
+            deleted_owners(
+                &[
+                    deleted[0].clone(),
+                    json!({"path":"two","device":"elsewhere"}),
+                ],
+                &json!([]),
+            ),
+            deleted_owners(
+                &[deleted[0].clone(), json!({"path":"two","handoff":{}})],
+                &json!([]),
+            ),
+            deleted_owners(
+                &[
+                    deleted[0].clone(),
+                    json!({"path":"two","backend":{"kind":"provider_cli","provider":"codex"}}),
+                ],
+                &json!([]),
+            ),
+        ] {
+            assert_eq!(store.sweep_deleted(later, TTL_MS, keys).await.count, 0);
+            assert!(Path::new(&upload.path).exists());
+        }
+        let keys = deleted_owners(&deleted, &json!([]));
+        let removed = store.sweep_deleted(later, TTL_MS, keys.clone()).await;
+        assert!(!Path::new(&upload.path).exists());
+        assert_eq!(store.sweep_deleted(later, TTL_MS, keys).await.count, 0);
+        let report = upload_report(later, &removed);
+        assert_eq!(
+            report["details"],
+            json!({"at":later, "count":1, "bytes":6, "reason":"expired_deleted_sessions"})
+        );
+        let (file, context) = runtime_log(profile.path(), &json!({}));
+        crate::logs::runtime::append(&file, &report, &context);
+        let line: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(line["details"], report["details"]);
+        for sensitive in ["private", "secret", "web-uploads", "one", "two"] {
+            assert!(!line.to_string().contains(sensitive));
+        }
+    }
 
     #[tokio::test]
     async fn a_removed_phone_leaves_no_files_behind() {

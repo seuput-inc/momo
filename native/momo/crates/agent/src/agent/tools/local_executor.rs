@@ -1,7 +1,7 @@
 //! Workspace-rooted [`ToolExecutor`] implementing core built-in tools for Direct LLM API turns:
 //! - `read_file` — bounded line-range and byte-capped file reader
 //! - `write_file` — atomic temp-file-and-persist writer inside the workspace
-//! - edit_file and apply_patch — exact UTF-8 replacements and unified diffs
+//! - edit_file and apply_patch — unique UTF-8 replacements and unified diffs
 //! - grep and glob — bounded workspace search respecting .gitignore
 //! - `list_dir` — deterministic, bounded directory listing
 //! - `run_command` — bounded stdout/stderr shell execution with timeout and `kill_on_drop`
@@ -10,6 +10,12 @@
 //! workspace root to block `..` traversal and symlink escapes unless explicitly permitted by
 //! [`LocalToolPolicy::allow_outside_workspace`].
 
+mod documents;
+mod history;
+mod matching;
+mod syntax;
+
+use history::{History, Reads};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read as _};
 use std::path::{Component, Path, PathBuf};
@@ -106,7 +112,7 @@ pub fn builtin_tool_schemas(include_run_command: bool) -> Vec<ToolSchema> {
         ),
         schema(
             "edit_file",
-            "Exact UTF-8 replacement. Multiple matches require replace_all.",
+            "Read first. Unique text, or replace_all for exact matches.",
             json!({
                 "path":{"type":"string"},"old_string":{"type":"string","minLength":1},
                 "new_string":{"type":"string"},"replace_all":{"type":"boolean"}
@@ -115,19 +121,19 @@ pub fn builtin_tool_schemas(include_run_command: bool) -> Vec<ToolSchema> {
         ),
         schema(
             "apply_patch",
-            "Apply one unified diff (---/+++ headers, @@ hunks) to an existing UTF-8 file.",
+            "Read first. One unified diff (---/+++, unique @@ hunks).",
             json!({"path":{"type":"string"},"patch":{"type":"string"}}),
             &["path", "patch"],
         ),
         schema(
             "read_file",
-            "UTF-8 up to max_bytes. Large reads preview unless end_line is set. Lines are 1-based.",
+            "UTF-8/PDF/Office/SQLite. 1-based lines. Set end_line to skip large previews.",
             json!({"path":path,"start_line":positive,"end_line":positive,"max_bytes":positive}),
             &["path"],
         ),
         schema(
             "write_file",
-            "Write a whole UTF-8 file atomically. create_dirs creates missing parents by default.",
+            "Atomic UTF-8. Read before overwriting. create_dirs defaults true.",
             json!({"path":path,"content":{"type":"string"},"create_dirs":{"type":"boolean"}}),
             &["path", "content"],
         ),
@@ -240,6 +246,7 @@ fn canonicalize_with_missing_tail(normalized: &Path) -> Result<PathBuf, AgentErr
 pub struct LocalToolExecutor {
     workspace_root: Option<PathBuf>,
     policy: LocalToolPolicy,
+    history: History,
 }
 
 impl LocalToolExecutor {
@@ -252,7 +259,7 @@ impl LocalToolExecutor {
     pub fn with_root(workspace_root: impl Into<PathBuf>) -> Self {
         Self {
             workspace_root: Some(workspace_root.into()),
-            policy: LocalToolPolicy::default(),
+            ..Self::default()
         }
     }
 
@@ -287,13 +294,25 @@ impl ToolExecutor for LocalToolExecutor {
                 && invocation.approval_mode == ApprovalMode::FullAccess,
             ..self.policy.clone()
         };
+        let reads = Reads {
+            history: self.history.clone(),
+            scope: crate::sha256_hex(
+                format!(
+                    "{:?}|{:?}|{:?}",
+                    root,
+                    invocation.control_env.get(crate::procs::SESSION_TAG_ENV),
+                    invocation.control_env.get(crate::agent::lease::ENV)
+                )
+                .as_bytes(),
+            ),
+        };
         Box::pin(async move {
             match invocation.name.as_str() {
                 "read_file" | "list_dir" => {
                     // Keep blocking line and directory reads off the async worker.
                     tokio::task::spawn_blocking(move || {
                         if invocation.name == "read_file" {
-                            exec_read_file(&root, &invocation.arguments, &policy)
+                            exec_read_file(&root, &invocation.arguments, &policy, &reads)
                         } else {
                             exec_list_dir(&root, &invocation.arguments, &policy)
                         }
@@ -315,12 +334,18 @@ impl ToolExecutor for LocalToolExecutor {
                         message: e.to_string(),
                     })
                 }
-                "write_file" => Ok(exec_write_file(&root, &invocation.arguments, &policy)),
+                "write_file" => Ok(exec_write_file(
+                    &root,
+                    &invocation.arguments,
+                    &policy,
+                    &reads,
+                )),
                 "edit_file" | "apply_patch" => Ok(exec_edit(
                     &root,
                     &invocation.arguments,
                     &policy,
                     invocation.name == "apply_patch",
+                    &reads,
                 )
                 .unwrap_or_else(tool_err)),
                 "run_command" => Ok(exec_run_command(
@@ -375,7 +400,12 @@ fn arg_bool(args: &Value, key: &str) -> Option<bool> {
         .and_then(Value::as_bool)
 }
 
-fn exec_read_file(root: &Path, args: &Value, policy: &LocalToolPolicy) -> ToolExecutionResult {
+fn exec_read_file(
+    root: &Path,
+    args: &Value,
+    policy: &LocalToolPolicy,
+    reads: &Reads,
+) -> ToolExecutionResult {
     let Some(req_path) = arg_str(args, "path").filter(|p| !p.is_empty()) else {
         return tool_err("read_file requires non-empty `path`".to_owned());
     };
@@ -392,7 +422,54 @@ fn exec_read_file(root: &Path, args: &Value, policy: &LocalToolPolicy) -> ToolEx
         Err(error) => return tool_err(format!("failed to open `{req_path}`: {error}")),
     };
 
-    read_lines_inner(&file, req_path, args, policy.max_read_bytes, true)
+    match documents::read(&file, &resolved) {
+        Ok(Some(text)) => {
+            return read_lines_inner(
+                text.as_bytes(),
+                req_path,
+                args,
+                policy.max_read_bytes,
+                Some(text.len() as u64),
+                || {},
+            );
+        }
+        Err(err) => return tool_err(err),
+        Ok(None) => {}
+    }
+    let len = file.metadata().map_or(0, |m| m.len());
+    if len > policy.max_write_bytes as u64 {
+        return read_lines_inner(
+            &file,
+            req_path,
+            args,
+            policy.max_read_bytes,
+            Some(len),
+            || {},
+        );
+    }
+    // Read and fingerprint the same bounded snapshot, even for a line range.
+    let mut bytes = Vec::new();
+    if let Err(e) = file
+        .take((policy.max_write_bytes as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+    {
+        return tool_err(format!("failed reading `{req_path}`: {e}"));
+    }
+    if bytes.len() > policy.max_write_bytes {
+        return tool_err("File grew during read; retry read_file".into());
+    }
+    read_lines_inner(
+        bytes.as_slice(),
+        req_path,
+        args,
+        policy.max_read_bytes,
+        Some(len),
+        || {
+            if std::str::from_utf8(&bytes).is_ok() {
+                reads.remember(&resolved, &bytes);
+            }
+        },
+    )
 }
 
 // The caller either opened a confined workspace file or owns an anonymous
@@ -404,15 +481,16 @@ pub(in crate::agent) fn read_lines(
     limit: usize,
 ) -> ToolExecutionResult {
     // Archive reads already have their own preview and range policy.
-    read_lines_inner(file, req_path, args, limit, false)
+    read_lines_inner(file, req_path, args, limit, None, || {})
 }
 
 fn read_lines_inner(
-    file: &File,
+    file: impl std::io::Read,
     req_path: &str,
     args: &Value,
     limit: usize,
-    preview: bool,
+    preview: Option<u64>,
+    on_content: impl FnOnce(),
 ) -> ToolExecutionResult {
     let start_line = arg_usize(args, "start_line").unwrap_or(1).max(1);
     let end_line = arg_usize(args, "end_line");
@@ -466,10 +544,17 @@ fn read_lines_inner(
         }
     }
 
-    if preview && end_line.is_none() && out.len() > PREVIEW_THRESHOLD {
+    // A truncation notice alone does not establish a read.
+    if !out.is_empty() || (bytes == 0 && start_line == 1) {
+        on_content();
+    }
+    if let Some(file_size) = preview
+        && end_line.is_none()
+        && out.len() > PREVIEW_THRESHOLD
+    {
         // Do not scan beyond the old read limit just to count the rest of a large file.
         let size = if truncated {
-            file.metadata().map_or(bytes, |m| m.len().max(bytes))
+            file_size.max(bytes)
         } else {
             bytes
         };
@@ -489,12 +574,30 @@ fn read_lines_inner(
     tool_ok(out)
 }
 
-fn exec_write_file(root: &Path, args: &Value, policy: &LocalToolPolicy) -> ToolExecutionResult {
+fn exec_write_file(
+    root: &Path,
+    args: &Value,
+    policy: &LocalToolPolicy,
+    reads: &Reads,
+) -> ToolExecutionResult {
     let Some(req_path) = arg_str(args, "path").filter(|p| !p.is_empty()) else {
         return tool_err("write_file requires non-empty `path`".to_owned());
     };
     let Some(content) = arg_str(args, "content") else {
         return tool_err("write_file requires string `content`".to_owned());
+    };
+    let resolved =
+        match resolve_confined_path(root, Path::new(req_path), policy.allow_outside_workspace) {
+            Ok(p) => p,
+            Err(e) => return tool_err(e.to_string()),
+        };
+    let expected = match fs::symlink_metadata(&resolved) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Ok(meta) if meta.is_file() => match reads.original(&resolved, policy.max_write_bytes) {
+            Ok(text) => Some(text),
+            Err(e) => return tool_err(e),
+        },
+        _ => return tool_err("Expected a regular file or a new path".into()),
     };
     save_text(
         root,
@@ -502,8 +605,18 @@ fn exec_write_file(root: &Path, args: &Value, policy: &LocalToolPolicy) -> ToolE
         content,
         policy,
         arg_bool(args, "create_dirs").unwrap_or(true),
-        None,
+        Save {
+            path: &resolved,
+            expected: expected.as_deref(),
+            reads,
+        },
     )
+}
+
+struct Save<'a> {
+    path: &'a Path,
+    expected: Option<&'a str>,
+    reads: &'a Reads,
 }
 
 fn save_text(
@@ -512,8 +625,9 @@ fn save_text(
     content: &str,
     policy: &LocalToolPolicy,
     create_dirs: bool,
-    expected: Option<&str>,
+    save: Save<'_>,
 ) -> ToolExecutionResult {
+    let resolved = save.path;
     if content.len() > policy.max_write_bytes {
         return tool_err(format!(
             "content size ({} bytes) exceeds limit ({} bytes)",
@@ -522,11 +636,6 @@ fn save_text(
         ));
     }
 
-    let resolved =
-        match resolve_confined_path(root, Path::new(req_path), policy.allow_outside_workspace) {
-            Ok(path) => path,
-            Err(error) => return tool_err(error.to_string()),
-        };
     let Some(parent) = resolved.parent() else {
         return tool_err(format!("path `{req_path}` has no parent directory"));
     };
@@ -560,26 +669,51 @@ fn save_text(
     #[cfg(unix)]
     let mode = {
         use std::os::unix::fs::PermissionsExt;
-        fs::metadata(&resolved).map_or(0o600, |m| m.permissions().mode() & 0o777)
+        fs::metadata(resolved).map_or(0o600, |m| m.permissions().mode() & 0o777)
     };
     #[cfg(not(unix))]
     let mode = 0o600;
-    let unchanged =
-        || expected.is_none_or(|old| fs::read_to_string(&resolved).is_ok_and(|text| text == old));
+    let unchanged = || {
+        if !resolve_confined_path(root, Path::new(req_path), policy.allow_outside_workspace)
+            .is_ok_and(|p| p == resolved)
+        {
+            return false;
+        }
+        match save.expected {
+            None => fs::symlink_metadata(resolved)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+            Some(old) => {
+                let mut bytes = Vec::new();
+                File::open(resolved)
+                    .and_then(|f| f.take(old.len() as u64 + 1).read_to_end(&mut bytes))
+                    .is_ok()
+                    && bytes == old.as_bytes()
+            }
+        }
+    };
     match crate::disk::tree::write_atomic_if(
-        &resolved,
+        resolved,
         content.as_bytes(),
         Some(mode),
         0o755,
         &unchanged,
     ) {
-        Ok(true) => tool_ok(format!("wrote {} bytes to {req_path}", content.len())),
+        Ok(true) => {
+            if save.expected.is_some() {
+                save.reads.remember(resolved, content.as_bytes());
+            }
+            let mut result = format!("wrote {} bytes to {req_path}", content.len());
+            if let Some(warning) = syntax::diagnostic(resolved, content) {
+                result.push_str(&warning);
+            }
+            tool_ok(result)
+        }
         Ok(false) => tool_err("File changed during edit; read it again".into()),
         Err(error) => tool_err(format!("Failed saving {req_path}: {}", error.message)),
     }
 }
 
-// Apply only to the explicitly approved path. No fuzzy offsets, file creation,
+// Apply only to the explicitly approved path. No file creation,
 // renames or secondary targets. Validate every hunk before staging a write.
 fn apply_diff(original: &str, diff: &str, path: &str) -> Result<String, String> {
     fn range(value: &str, sign: char) -> Option<(usize, usize)> {
@@ -614,14 +748,15 @@ fn apply_diff(original: &str, diff: &str, path: &str) -> Result<String, String> 
             return Err(invalid.into());
         }
     }
-    let mut source = original.split_inclusive('\n');
+    let mut matcher = matching::Matcher::new(original);
     let newline = if original.contains("\r\n") {
         "\r\n"
     } else {
         "\n"
     };
     let mut out = String::new();
-    let (mut src, mut dst) = (0, 0);
+    let (mut src, mut dst, mut cursor) = (0usize, 0usize, 0usize);
+    let mut shifted = false;
     if lines.peek().is_none() {
         return Err(invalid.into());
     }
@@ -632,49 +767,67 @@ fn apply_diff(original: &str, diff: &str, path: &str) -> Result<String, String> 
         }
         let (start, removed) = fields.next().and_then(|s| range(s, '-')).ok_or(invalid)?;
         let (target, added) = fields.next().and_then(|s| range(s, '+')).ok_or(invalid)?;
-        if fields.next() != Some("@@") || start < src {
+        if fields.next() != Some("@@")
+            || start < src
+            || dst.checked_add(start - src) != Some(target)
+        {
             return Err(invalid.into());
         }
-        while src < start {
-            out.push_str(source.next().ok_or(invalid)?);
-            src += 1;
-            dst += 1;
-        }
-        if dst != target {
-            return Err(invalid.into());
-        }
-        while src - start < removed || dst - target < added {
+        src = start.checked_add(removed).ok_or(invalid)?;
+        dst = target.checked_add(added).ok_or(invalid)?;
+        let mut hunk = Vec::new();
+        let mut old = Vec::new();
+        let mut written = 0;
+        while old.len() < removed || written < added {
             let line = lines.next().ok_or(invalid)?;
-            let tag = line.as_bytes().first().ok_or(invalid)?;
+            let tag = *line.as_bytes().first().ok_or(invalid)?;
             if !matches!(tag, b' ' | b'-' | b'+') {
                 return Err(invalid.into());
             }
             let no_newline = lines.next_if_eq(&r"\ No newline at end of file").is_some();
-            let text = &line[1..];
-            if *tag != b'+' {
-                let old = source.next().ok_or(invalid)?;
-                if old.ends_with('\n') == no_newline || old.trim_end_matches(['\r', '\n']) != text {
-                    return Err(format!("Patch context mismatch at line {}", src + 1));
-                }
-                src += 1;
-                if *tag == b' ' {
-                    out.push_str(old);
-                }
-            } else {
-                out.push_str(text);
-                if !no_newline {
-                    out.push_str(newline);
-                }
+            let mut text = line[1..].to_owned();
+            if !no_newline {
+                text.push_str(newline);
             }
-            if *tag != b'-' {
-                dst += 1;
+            if tag != b'+' {
+                old.push(hunk.len());
             }
+            if tag != b'-' {
+                written += 1;
+            }
+            hunk.push((tag, text));
         }
-        if src - start != removed || dst - target != added {
+        if old.len() != removed || written != added {
             return Err(invalid.into());
         }
+        let pos = if removed == 0 {
+            // No anchor: a pure insertion can only use an unshifted, valid offset.
+            if shifted || start > matcher.lines.len() {
+                return Err(invalid.into());
+            }
+            start
+        } else {
+            let context = old.iter().map(|&i| hunk[i].1.as_str()).collect::<Vec<_>>();
+            matcher.unique(&context, true)?.start
+        };
+        if pos < cursor {
+            return Err(invalid.into());
+        }
+        shifted |= pos != start;
+        out.extend(matcher.lines[cursor..pos].iter().copied());
+        cursor = pos;
+        for (tag, line) in hunk {
+            match tag {
+                b'+' => out.push_str(&line),
+                b' ' => out.push_str(matcher.lines[cursor]),
+                _ => {}
+            }
+            if tag != b'+' {
+                cursor += 1;
+            }
+        }
     }
-    out.extend(source);
+    out.extend(matcher.lines[cursor..].iter().copied());
     Ok(out)
 }
 
@@ -839,6 +992,7 @@ fn exec_edit(
     args: &Value,
     policy: &LocalToolPolicy,
     patch: bool,
+    reads: &Reads,
 ) -> Result<ToolExecutionResult, String> {
     let required = |key: &str| arg_str(args, key).ok_or_else(|| format!("Missing string {key}"));
     let path = required("path")?;
@@ -847,16 +1001,7 @@ fn exec_edit(
     if !file.is_file() {
         return Err("Expected an existing file".into());
     }
-    let mut original = String::new();
-    File::open(&file)
-        .and_then(|f| {
-            f.take(policy.max_write_bytes as u64 + 1)
-                .read_to_string(&mut original)
-        })
-        .map_err(|e| e.to_string())?;
-    if original.len() > policy.max_write_bytes {
-        return Err("File exceeds edit limit".into());
-    }
+    let original = reads.original(&file, policy.max_write_bytes)?;
     let updated = if patch {
         let diff = required("patch")?;
         if diff.len() > policy.max_write_bytes {
@@ -866,28 +1011,13 @@ fn exec_edit(
     } else {
         let old = required("old_string")?;
         let new = required("new_string")?;
-        if old.is_empty() {
-            return Err("old_string must not be empty".into());
-        }
-        let count = original.matches(old).count();
-        if count == 0 {
-            return Err("No exact match".into());
-        }
-        // str::matches counts non-overlapping spans. A target like "aba" in
-        // "ababa" is still ambiguous for a single replacement.
-        if !arg_bool(args, "replace_all").unwrap_or(false)
-            && original.find(old) != original.rfind(old)
-        {
-            return Err("Multiple matches. Supply unique context or set replace_all".into());
-        }
-        if original
-            .len()
-            .saturating_add(new.len().saturating_sub(old.len()).saturating_mul(count))
-            > policy.max_write_bytes
-        {
-            return Err("Replacement exceeds edit limit".into());
-        }
-        original.replace(old, new)
+        matching::replace(
+            &original,
+            old,
+            new,
+            arg_bool(args, "replace_all").unwrap_or(false),
+            policy.max_write_bytes,
+        )?
     };
     if updated == original {
         return Err("Edit would not change the file".into());
@@ -898,7 +1028,11 @@ fn exec_edit(
         &updated,
         policy,
         false,
-        Some(&original),
+        Save {
+            path: &file,
+            expected: Some(&original),
+            reads,
+        },
     ))
 }
 
@@ -1309,7 +1443,7 @@ mod tests {
         }
     }
 
-    fn invoke(cwd: &Path, name: &str, arguments: Value) -> ToolInvocation {
+    pub(super) fn invoke(cwd: &Path, name: &str, arguments: Value) -> ToolInvocation {
         ToolInvocation {
             approval_mode: ApprovalMode::Ask,
             control_env: Default::default(),
@@ -1326,6 +1460,13 @@ mod tests {
         let file = ws.path().join("text");
         fs::write(&file, "abc\nabc\nx\n").unwrap();
         let executor = LocalToolExecutor::with_root(ws.path());
+        assert!(
+            !executor
+                .execute(invoke(ws.path(), "read_file", json!({"path":"text"})))
+                .await
+                .unwrap()
+                .is_error
+        );
         let edit = |args| executor.execute(invoke(ws.path(), "edit_file", args));
         for old in ["", "b", "missing"] {
             assert!(
@@ -1349,7 +1490,7 @@ mod tests {
                 json!({"path":"text","patch":diff}),
             ))
         };
-        let diff = "--- a/text\n+++ b/text\n@@ -1 +1 @@\n-한글\n+one\n@@ -3 +3,2 @@\n-x\n+y\n+z\n";
+        let diff = "--- a/text\n+++ b/text\n@@ -1,2 +1,2 @@\n-한글\n+one\n 한글\n@@ -3 +3,2 @@\n-x\n+y\n+z\n";
         for bad in [
             diff.replace("b/text", "b/elsewhere"),
             diff.replace("-x", "-unknown"),
@@ -1903,3 +2044,6 @@ mod tests {
         assert!(denied.is_error);
     }
 }
+
+#[cfg(test)]
+mod regression;

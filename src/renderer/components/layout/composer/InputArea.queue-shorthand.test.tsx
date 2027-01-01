@@ -1632,8 +1632,8 @@ describe("InputArea next-prompt suggestion", () => {
 		await idle();
 		await showSuggestion();
 		expect(placeholder()).toBe(SUGGESTION);
-		// Tab / → chips announce the accept keys; the field is described by them.
-		expect(hintText()).toBe("Tab→to accept");
+		// Tab / ⌥1 chips announce the accept keys; the field is described by them.
+		expect(hintText()).toBe("Tab⌥1to accept");
 
 		expect((await pressKey({ key: "Tab" })).defaultPrevented).toBe(true);
 		expect(useComposerStore.getState().draft).toBe(SUGGESTION);
@@ -1658,7 +1658,7 @@ describe("InputArea next-prompt suggestion", () => {
 
 		await typeInto(findTextarea(), "");
 		expect(placeholder()).toBe(SUGGESTION);
-		expect(hintText()).toBe("Tab→to accept");
+		expect(hintText()).toBe("Tab⌥1to accept");
 		expect((await pressKey({ key: "Tab" })).defaultPrevented).toBe(true);
 		expect(useComposerStore.getState().draft).toBe(SUGGESTION);
 	});
@@ -1675,7 +1675,7 @@ describe("InputArea next-prompt suggestion", () => {
 
 		await typeInto(findTextarea(), "");
 		expect(placeholder()).toBe(SUGGESTION);
-		expect(hintText()).toBe("Tab→to accept");
+		expect(hintText()).toBe("Tab⌥1to accept");
 	});
 
 	it("restores a session's suggestion after switching away and back", async () => {
@@ -1695,7 +1695,7 @@ describe("InputArea next-prompt suggestion", () => {
 		});
 		await extensionClears();
 		expect(placeholder()).toBe(SUGGESTION);
-		expect(hintText()).toBe("Tab→to accept");
+		expect(hintText()).toBe("Tab⌥1to accept");
 	});
 
 	it("shows a suggestion a background tab published while hidden once that tab is shown", async () => {

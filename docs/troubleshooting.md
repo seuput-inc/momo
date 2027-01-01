@@ -20,8 +20,10 @@ First check **which computer runs the session**. Its tools, accounts and network
 In the installed app, open **Settings › Updates & about › This computer**. Read the reason beside a failed item and choose **Retry** after correcting it. After three unsuccessful automatic attempts, Momo normally waits 24 hours before trying again. A manual retry skips that wait.
 
 - **Bun and Git.** Momo checks Bun on both platforms. On Windows it also needs Git Bash. If Git is missing, setup verifies a pinned PortableGit download with SHA-256. On macOS, Git is optional and setup can request the Command Line Tools installer.
-- **omp.** Setup requires omp if you select it or have no enabled provider CLI or direct API account registered. Momo v0.18.30 requires [omp 19.2.0 or newer](../src/shared/omp-minimum.json) for those sessions. For a missing or outdated installation, setup targets the [tested 19.6.0](../src/shared/omp-tested.json) through npm for an npm installation or Bun otherwise. If you set `MOMO_OMP`, check that it points to an existing executable.
+- **omp.** Setup requires omp if you select it or have no enabled provider CLI or direct API account registered. Momo requires [omp 19.9.0 or newer](../src/shared/omp-minimum.json) for those sessions. For a missing or outdated installation, setup targets the [tested 19.9.1](../src/shared/omp-tested.json) through npm for an npm installation or Bun otherwise. If you set `MOMO_OMP`, check that it points to an existing executable.
 - **Other tools.** Setup handles optional tools in the background, including GitHub CLI, Node.js and agent-desktop. Windows may ask for permission during an installation. Tailscale setup starts when you request a connection feature.
+
+[OMP 19.9](https://github.com/can1357/oh-my-pi/releases/tag/v19.9.0) runs image and speech generation through `eval`. If you previously set `generate_image.enabled`, `speechgen.enabled` or per-tool permissions, review `media.enabled` and `tools.approval.media` before generating media. Momo blocks hosted transforms and generic job submissions when it cannot verify that an image request will use the selected pool.
 
 ## Sessions, connections and storage
 

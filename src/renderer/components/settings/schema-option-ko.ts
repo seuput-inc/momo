@@ -15,6 +15,9 @@ export const KO_SCHEMA_OPTION_TEXT: Readonly<Record<string, string>> = {
 	"Binary Ninja via its headless Python API (needs a headless-capable licence); never chosen by Auto; analysis disabled when no install is found":
 		"Binary Ninja의 헤드리스 Python API를 사용해요. 이를 지원하는 라이선스가 필요해요. 자동 모드에서는 선택하지 않아요. 설치본을 찾지 못하면 분석하지 않아요.",
 	"Enable when the first usable judge is native": "첫 번째 사용 가능한 판정 모델이 네이티브일 때 켜기",
+	"Enabled when a native judge is available (default)": "네이티브 판정 모델을 사용할 수 있을 때 켜기(기본값)",
+	"Always classify text-only stops in interactive TUI sessions":
+		"대화형 TUI 세션에서 텍스트 답변만 남기고 멈출 때마다 질문인지 판별해요.",
 	"IDA Pro when an install with idalib is found, otherwise Ghidra; never Binary Ninja":
 		"idalib가 있는 IDA Pro를 찾으면 사용하고, 없으면 Ghidra를 사용해요. Binary Ninja는 자동으로 선택하지 않아요.",
 	"Inline built-in help; MCP and extension help on demand.":
@@ -388,6 +391,8 @@ export const KO_SCHEMA_OPTION_TEXT: Readonly<Record<string, string>> = {
 	"Do not spend reserve quota or select a fallback": "예비 할당량을 쓰거나 폴백을 선택하지 않아요",
 	"Cooldown expiry": "쿨다운 만료",
 	"Return to the primary model after its suppression window ends": "억제 기간이 끝나면 기본 모델로 돌아가요",
+	"Return to the primary model after its suppression window ends, or once its usage recovers after a usage fallback":
+		"대기 기간이 끝나거나 사용량 한도 때문에 전환한 뒤 다시 사용할 수 있게 되면 기본 모델로 돌아가요.",
 	Never: "안 함",
 	"Stay on the fallback model until manually changed": "직접 바꿀 때까지 폴백 모델을 유지해요",
 	all: "전체",
@@ -689,6 +694,8 @@ export const KO_SCHEMA_OPTION_TEXT: Readonly<Record<string, string>> = {
 	"Windows Projected File System": "Windows Projected File System",
 	"Block clone": "블록 클론",
 	"Windows FSCTL_DUPLICATE_EXTENTS_TO_FILE (NTFS/ReFS)": "Windows FSCTL_DUPLICATE_EXTENTS_TO_FILE (NTFS/ReFS)",
+	"Windows FSCTL_DUPLICATE_EXTENTS_TO_FILE (ReFS / Dev Drive)":
+		"Windows FSCTL_DUPLICATE_EXTENTS_TO_FILE (ReFS / 개발자 드라이브)",
 	"Recursive copy": "재귀 복사",
 	"git worktree if available, otherwise recursive copy": "가능하면 git worktree, 아니면 재귀 복사",
 	Patch: "패치",
@@ -1212,6 +1219,10 @@ export const KO_SCHEMA_OPTION_TEXT: Readonly<Record<string, string>> = {
 	Neer: "Neer",
 	"Never poll usage endpoints in the background": "백그라운드에서 사용량 엔드포인트를 조회하지 않아요",
 	"Never send images to another model or provider.": "이미지를 다른 모델이나 프로바이더로 보내지 않아요.",
+	"Never send images or recordings to another model or provider.":
+		"이미지나 녹음을 다른 모델이나 프로바이더로 보내지 않아요.",
+	"Images: any available vision model. Recordings: only the active model or one you configured.":
+		"이미지는 사용 가능한 비전 모델 중 하나로, 녹음은 현재 모델이나 직접 지정한 모델로만 보낼 수 있어요.",
 	"No time limit": "시간 제한 없음",
 	"One row per call: time, status, tool and intent; no arguments or output":
 		"호출마다 시간, 상태, 도구, 의도를 한 줄로 보여 줘요. 인자와 출력은 보여 주지 않아요",

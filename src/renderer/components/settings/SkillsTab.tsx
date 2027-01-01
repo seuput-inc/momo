@@ -375,6 +375,8 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 			t("settings.skills.deleteFailed"),
 			t("settings.skills.deleteSuccess"),
 		);
+	const pin = (skill: HubSkill, pinned: boolean) =>
+		mutate(() => ask({ ...skillRef(skill), action: "pin", pinned }), t("settings.skills.toggleFailed"));
 	const toggle = (skill: HubSkill, enabled: boolean) =>
 		mutate(() => ask({ ...skillRef(skill), action: "toggle", enabled }), t("settings.skills.toggleFailed"));
 	return (
@@ -506,6 +508,9 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 														{skill && (
 															<>
 																{skill.learned && <Badge variant="accent">{l.learned}</Badge>}
+																{skill.pinned && <Badge>{l.pinned}</Badge>}
+																{skill.stale && <Badge>{l.stale}</Badge>}
+																{skill.archived && <Badge>{l.archived}</Badge>}
 																<Badge variant="muted">v{skill.version}</Badge>
 																<Badge variant={skill.uses ? "success" : "muted"}>
 																	{skill.uses}
@@ -518,7 +523,16 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 														)}
 													</span>
 												</DisclosureButton>
-												{skill ? (
+												{skill?.archived ? (
+													<Button
+														size="sm"
+														variant="ghost"
+														disabled={busy || loading}
+														onClick={() => void toggle(skill, true)}
+													>
+														{l.rollback}
+													</Button>
+												) : skill ? (
 													<Switch
 														checked={row.enabled}
 														disabled={busy || loading}
@@ -545,7 +559,31 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 														{row.description}
 													</p>
 													{skill ? (
-														<SkillVersions key={skill.digest} skill={skill} ask={ask} refresh={refresh} />
+														<>
+															{skill.duplicateOf && (
+																<p className="wrap-anywhere text-sc-sm">
+																	{l.mergeWith} <strong>{skill.duplicateOf}</strong>
+																</p>
+															)}
+															{typeof skill.pinned === "boolean" && skill.generated && (
+																<div className="flex items-center gap-2 text-sc-sm">
+																	<Switch
+																		size="sm"
+																		label={l.pin}
+																		checked={skill.pinned}
+																		disabled={busy || loading}
+																		onCheckedChange={pinned => void pin(skill, pinned)}
+																	/>
+																	{l.pin}
+																</div>
+															)}
+															<SkillVersions
+																key={skill.digest}
+																skill={skill}
+																ask={ask}
+																refresh={refresh}
+															/>
+														</>
 													) : (
 														readOnly && (
 															<ReadOnlyDetail

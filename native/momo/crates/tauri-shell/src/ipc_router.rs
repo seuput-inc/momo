@@ -237,6 +237,7 @@ fn handler(channel: &str) -> Option<Handler> {
         }
         // The composer's "Edit on computer": $VISUAL/$EDITOR on a draft file, run outside the core's process group.
         "editor:open-external" => |_, _, args| Ok(crate::external_editor::open(args)),
+        "preview:vault" => |_, caller, args| crate::preview::vault::manage(caller, args),
         _ => return None,
     })
 }
@@ -457,6 +458,8 @@ pub(crate) fn route_core(user_data: &Path) {
 pub(crate) fn native_facts() -> Value {
     NATIVE
         .entries()
+        // No main, core, agent or web route for desktop password entry.
+        .filter(|(_, channel)| *channel != "preview:vault")
         .chain(CORE.entries())
         .map(|(dir, channel)| json!({"channel":channel,"dir":dir.name()}))
         .collect()
@@ -472,6 +475,15 @@ mod tests {
             invoke: invoke.iter().map(|c| (*c).to_owned()).collect(),
             send: send.iter().map(|c| (*c).to_owned()).collect(),
         }
+    }
+
+    #[test]
+    fn vault_is_a_desktop_document_invoke_only() {
+        let channel = "preview:vault";
+        assert!(matches!(route(Dir::Invoke, channel), Route::Native(_)));
+        assert!(matches!(route(Dir::Send, channel), Route::Refused(_)));
+        assert!(PAIRED.get(channel).is_none());
+        assert!(!native_facts().to_string().contains(channel));
     }
 
     #[test]

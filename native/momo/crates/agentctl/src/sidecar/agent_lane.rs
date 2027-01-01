@@ -458,6 +458,11 @@ impl PendingBridgeToolCall {
     }
 }
 
+enum PromptOrigin<'a> {
+    Turn(Option<&'a str>),
+    Aside(String),
+}
+
 /// A recorded prompt not yet sent as frames, with the turn generation it belongs to: the turn it starts (`prompt`, a
 /// `steer` the backend runs as a new turn) or joins (a `steer` the running turn took). `None` while a `steer` has not
 /// yet heard which (`AgentTranscriptBridge::assign_prompt_turn`): it goes out with no turn until then.
@@ -680,6 +685,8 @@ impl AgentTranscriptBridge {
             };
             if !content.trim().is_empty() || (for_suggestions && index + 1 == self.history.len()) {
                 out.push(crate::agent::types::HistoryMessage {
+                    attribution: (role == "user" && msg["attribution"] == "agent")
+                        .then(|| "agent".into()),
                     role: role.to_owned(),
                     content,
                 });
@@ -782,7 +789,14 @@ impl AgentTranscriptBridge {
         turn_gen: Option<u64>,
         now_ms: u64,
     ) -> String {
-        self.stage_message(session_scope, text, attachments, turn_gen, now_ms, None)
+        self.stage_message(
+            session_scope,
+            text,
+            attachments,
+            turn_gen,
+            now_ms,
+            PromptOrigin::Turn(None),
+        )
     }
 
     fn stage_message(
@@ -792,7 +806,7 @@ impl AgentTranscriptBridge {
         attachments: &[TurnAttachment],
         turn_gen: Option<u64>,
         now_ms: u64,
-        aside_key: Option<String>,
+        origin: PromptOrigin<'_>,
     ) -> String {
         let entry_id = self.alloc_entry_id(session_scope);
         let content = if attachments.is_empty() {
@@ -814,12 +828,22 @@ impl AgentTranscriptBridge {
             }
             Value::Array(blocks)
         };
-        let entry = json!({
+        let mut entry = json!({
             "role": "user",
             "entryId": entry_id,
             "content": content,
             "timestamp": now_ms,
         });
+        let (aside_key, dispatched) = match origin {
+            PromptOrigin::Aside(key) => (Some(key), true),
+            PromptOrigin::Turn(id) => (
+                None,
+                id.is_some_and(|id| crate::agent::journal::dispatch_matches(id, text)),
+            ),
+        };
+        if dispatched && attachments.is_empty() {
+            entry["attribution"] = json!("agent");
+        }
         self.stage_prompt(entry, turn_gen, aside_key);
         entry_id
     }
@@ -3420,8 +3444,12 @@ impl AgentBackend {
 
     fn scratch_key(&self, session: &str) -> Option<String> {
         let profile = self.accounts_override.as_ref()?.user_data();
-        (!session.is_empty())
-            .then(|| json!([profile, self.backend, self.account_id, session]).to_string())
+        crate::agent::worker_scratch::session_key(
+            profile,
+            self.backend,
+            self.account_id.as_deref(),
+            session,
+        )
     }
 
     pub(super) fn bind_scratch(&self, session: &str) {
@@ -5846,12 +5874,13 @@ impl AgentBackend {
                             Some("momo.mail" | "momo-restart-turn" | "momo-retry-turn")
                         ) && m["entryId"].as_str() == parsed["turnId"].as_str()
                     }) {
-                        self.transcript.record_user_message(
+                        self.transcript.stage_message(
                             scope,
                             &text,
                             &attachments,
                             Some(turn.0),
                             now_ms,
+                            PromptOrigin::Turn(Some(&turn.1)),
                         );
                     }
                     let _ = inbox.send(super::lane::Msg::AgentEvent {
@@ -5936,12 +5965,13 @@ impl AgentBackend {
                                 Some("momo.mail" | "momo-restart-turn" | "momo-retry-turn")
                             ) && m["entryId"].as_str() == parsed["turnId"].as_str()
                         }) {
-                            self.transcript.record_user_message(
+                            self.transcript.stage_message(
                                 &session_scope,
                                 &text,
                                 &attachments,
                                 Some(turn_gen),
                                 now_ms,
+                                PromptOrigin::Turn(Some(&turn_id)),
                             );
                         }
                         (turn_gen, turn_id)
@@ -6228,10 +6258,14 @@ impl AgentBackend {
                         "A prompt needs text or an attachment.",
                     ));
                 }
-                let requested_turn_id = parsed
-                    .get("turnId")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
+                let requested_turn_id = if steer_aside {
+                    Some(crate::agent::journal::dispatch_turn_id(&text))
+                } else {
+                    parsed
+                        .get("turnId")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                };
                 let session_scope = self
                     .resume_handle
                     .as_ref()
@@ -6274,6 +6308,9 @@ impl AgentBackend {
                     Some((new_gen, new_id))
                 } else {
                     input.turn_gen = (expected_turn_gen > 0).then_some(expected_turn_gen);
+                    if steer_aside {
+                        input.steer_dispatch.clone_from(&requested_turn_id);
+                    }
                     None
                 };
                 // The prompt belongs to the turn that runs it, which a mid-turn steer learns only from the backend's
@@ -6284,7 +6321,11 @@ impl AgentBackend {
                     &input.attachments,
                     preallocated_fallback.as_ref().map(|(new_gen, _)| *new_gen),
                     now_ms,
-                    steer_aside.then(|| super::aside::Asides::key(parsed)),
+                    if steer_aside {
+                        PromptOrigin::Aside(super::aside::Asides::key(parsed))
+                    } else {
+                        PromptOrigin::Turn(None)
+                    },
                 );
                 let assign_prompt = {
                     let inbox = inbox.clone();
@@ -11502,6 +11543,7 @@ the task"
         assert_eq!(saved.metadata.get("workerContract"), None);
         // What the switch handed over still goes to the pending conversation.
         backend.handoff_history = vec![crate::agent::types::HistoryMessage {
+            attribution: None,
             role: "user".into(),
             content: "earlier".into(),
         }];
@@ -12340,6 +12382,25 @@ the task"
         assert_eq!(err.code, "invalid_spec");
         assert_eq!(backend.current_turn_gen(), 0);
         assert!(!backend.start_in_flight);
+    }
+
+    #[test]
+    fn worker_history_confirmed_aside_preserves_source_during_account_switch() {
+        let mut bridge = AgentTranscriptBridge::default();
+        let id = bridge.stage_message(
+            "tab",
+            "same words",
+            &[],
+            None,
+            1,
+            PromptOrigin::Aside("aside".into()),
+        );
+        assert!(bridge.extract_history_messages().is_empty());
+        assert_eq!(bridge.confirm_aside(&id).as_deref(), Some("aside"));
+        bridge.record_user_message("tab", "same words", &[], None, 2);
+        let history = json!(bridge.extract_history_messages());
+        assert_eq!(history[0]["attribution"], "agent");
+        assert!(history[1].get("attribution").is_none());
     }
 
     #[test]
@@ -17898,6 +17959,7 @@ the task"
                     reasoning_tokens: 281,
                     cost_usd: None,
                     context_tokens: Some(19_457),
+                    input_breakdown: None,
                     context_estimated: false,
                     compact_at: None,
                     context_window: None,
@@ -18036,6 +18098,7 @@ the task"
             reasoning_tokens: 86,
             cost_usd: Some(0.0033),
             context_tokens: Some(26_382),
+            input_breakdown: None,
             context_estimated: false,
             compact_at: None,
             context_window: Some(1_000_000),
@@ -18073,6 +18136,7 @@ the task"
             // One model call's reading, as `parse_codex_usage` gives it (`max(input, cached) + output`); a usage
             // without it is a thread's sum and anchors nothing (#248).
             context_tokens: Some(12_300),
+            input_breakdown: None,
             context_estimated: false,
             compact_at: None,
             context_window: Some(258_400),
@@ -18108,6 +18172,7 @@ the task"
             reasoning_tokens: 0,
             cost_usd: Some(0.01),
             context_tokens: Some(5_500),
+            input_breakdown: None,
             context_estimated: false,
             compact_at: None,
             context_window: None,
@@ -18132,6 +18197,7 @@ the task"
             reasoning_tokens: 0,
             cost_usd: None,
             context_tokens: Some(1_600),
+            input_breakdown: None,
             context_estimated: false,
             compact_at: None,
             context_window: None,

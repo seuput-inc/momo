@@ -15,7 +15,7 @@ export function useProviderConnection(
 	const t = useT();
 	const focused = useFocusedTabDevice();
 	const device = scope ? scope.device : focused;
-	const login = useProviderLogin(onConnected);
+	const login = useProviderLogin(onConnected, device ?? null);
 	const [step, setStep] = useState<"choose" | "key" | null>(null);
 	const [error, setError] = useState("");
 	const { busy: saving, run } = useAsyncAction();

@@ -245,6 +245,9 @@ export class ItemFeed {
 				old.stale !== row.stale ||
 				old.live !== row.live ||
 				old.workerDone !== row.workerDone ||
+				old.stage !== row.stage ||
+				old.landing !== row.landing ||
+				old.workerPresence !== row.workerPresence ||
 				old.startup !== row.startup ||
 				old.reviewPassed !== row.reviewPassed ||
 				old.snoozedUntil !== row.snoozedUntil ||

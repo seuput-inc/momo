@@ -73,7 +73,7 @@ describe("useNextPrompt", () => {
 		expect(view.unavailable).toBeUndefined();
 	});
 
-	it("splits the session's candidates into the best and the chips", async () => {
+	it("keeps the session candidates in ranked order", async () => {
 		await mount();
 		await act(async () => {
 			useSessionStore.setState({ nextPrompt: config() });
@@ -81,8 +81,8 @@ describe("useNextPrompt", () => {
 		});
 		expect(view.builtin).toBe(true);
 		expect(view.inline).toBe(true);
-		expect(view.best).toBe("one");
-		expect(view.chips).toEqual(["two", "three"]);
+		expect(view.candidates[0]).toBe("one");
+		expect(view.candidates).toEqual(["one", "two", "three"]);
 	});
 
 	it("keeps another session's candidates out and hides them while streaming", async () => {
@@ -92,12 +92,12 @@ describe("useNextPrompt", () => {
 			useNextPromptStore.getState().recordUpdate("/b.jsonl", ready(["other"]));
 			useNextPromptStore.getState().recordUpdate("/a.jsonl", ready(["mine"]));
 		});
-		expect(view.best).toBe("mine");
+		expect(view.candidates[0]).toBe("mine");
 		await act(async () => useSessionStore.setState({ isStreaming: true }));
-		expect(view.best).toBeUndefined();
-		expect(view.chips).toEqual([]);
+		expect(view.candidates[0]).toBeUndefined();
+		expect(view.candidates).toEqual([]);
 		await act(async () => useSessionStore.setState({ isStreaming: false }));
-		expect(view.best).toBe("mine");
+		expect(view.candidates[0]).toBe("mine");
 	});
 
 	it("reports the last failure only while the built-in is on, and inline only under suggestions", async () => {

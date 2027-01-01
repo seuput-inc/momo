@@ -84,6 +84,7 @@ pub fn parse_anthropic_usage(usage: &Map<String, Value>) -> TokenUsage {
         reasoning_tokens: 0,
         cost_usd: None,
         context_tokens: None,
+        input_breakdown: None,
         context_estimated: false,
         compact_at: None,
         context_window: None,

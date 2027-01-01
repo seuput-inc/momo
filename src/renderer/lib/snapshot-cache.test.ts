@@ -68,6 +68,44 @@ function recordWrites(storage: MemoryStorage): string[] {
 }
 
 describe("snapshot cache", () => {
+	it("skips identical scrubbed snapshots and their index across reloads, renewing only when due", () => {
+		const { cache, clock, storage } = make();
+		const first = clock.t;
+		cache.write("transcript", "local", "s", { text: "same", token: "a" });
+		const writes = recordWrites(storage);
+		const again = createSnapshotCache({ storage, now: () => clock.t });
+		const save = () => again.write("transcript", "local", "s", { text: "same", token: "b" });
+		again.pruneStale();
+		expect(writes).toEqual([]);
+		clock.t += REWRITE_AFTER_MS;
+		expect(save()).toBe(true);
+		expect(again.keep("transcript", "local", "s")).toBe(true);
+		expect(writes).toEqual([]);
+		expect(again.read("transcript", "local", "s")?.at).toBe(first);
+		clock.t++;
+		expect(save()).toBe(true);
+		expect(again.read("transcript", "local", "s")?.at).toBe(clock.t);
+		clock.t -= CLOCK_AHEAD_MS + 1;
+		expect(save()).toBe(true);
+		expect(again.read("transcript", "local", "s")?.at).toBe(clock.t);
+		clock.t += SNAPSHOT_MAX_AGE_MS + 1;
+		expect(again.read("transcript", "local", "s")).toBeNull();
+	});
+
+	it("checks the stored value even after a same-size overwrite in the same millisecond or eviction", () => {
+		const { cache, storage, clock } = make();
+		const other = createSnapshotCache({ storage, now: () => clock.t });
+		const save = () => cache.write("tabs", "local", "main", ["a", "b"]);
+		save();
+		other.write("tabs", "local", "main", ["b", "a"]);
+		expect(cache.keep("tabs", "local", "main")).toBe(false);
+		save();
+		expect(other.read("tabs", "local", "main")?.value).toEqual(["a", "b"]);
+		other.remove("tabs", "local", "main");
+		save();
+		expect(other.read("tabs", "local", "main")?.value).toEqual(["a", "b"]);
+	});
+
 	it("round-trips a value with its write time", () => {
 		const { cache, clock } = make();
 		expect(cache.write("tabs", "local", "main", { ids: ["a", "b"] })).toBe(true);
@@ -278,6 +316,29 @@ describe("snapshot cache", () => {
 });
 
 describe("batched writes", () => {
+	it("writes only changed entries in a burst and keeps an unchanged head newest for eviction", () => {
+		const { cache, storage, clock } = make();
+		cache.write("shell", "local", "head", 1);
+		clock.t++;
+		cache.write("shell", "local", "old", 2);
+		const writes = recordWrites(storage);
+		clock.t++;
+		cache.writeSoon("shell", "local", "head", 3);
+		cache.writeSoon("shell", "local", "head", 1);
+		cache.flush();
+		expect(writes).toEqual([]);
+		clock.t++;
+		expect(
+			cache.writeBatch([
+				{ kind: "shell", ns: "local", key: "new", value: 4 },
+				{ kind: "shell", ns: "local", key: "head", value: 1 },
+			]),
+		).toBe(true);
+		expect(writes).toEqual([`omp.snap.${SNAPSHOT_VERSION}.shell.local.new`, INDEX]);
+		expect(cache.read("shell", "local", "old")).toBeNull();
+		expect(cache.read("shell", "local", "head")?.value).toBe(1);
+	});
+
 	const rows = (count: number, kind: SnapshotWrite["kind"] = "panel"): SnapshotWrite[] =>
 		Array.from({ length: count }, (_, i) => ({ kind, ns: "local", key: `row:${i}`, value: { i, text: `row ${i}` } }));
 

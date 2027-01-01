@@ -22,8 +22,27 @@ pub struct Scratch {
 struct Lease {
     marker: PathBuf,
     identity: String,
-    lock: Option<fs::File>,
+    lock: Option<ReceiptLock>,
     remove_on_drop: bool,
+}
+
+#[derive(Debug)]
+struct ReceiptLock(fs::File);
+
+impl ReceiptLock {
+    fn acquire(file: fs::File) -> io::Result<Self> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for ReceiptLock {
+    fn drop(&mut self) {
+        // A child between fork and exec may still hold a duplicate when the
+        // last Scratch owner leaves. Closing our descriptor alone can leave
+        // the receipt locked across an immediate reopen.
+        let _ = self.0.unlock();
+    }
 }
 
 impl PartialEq for Scratch {
@@ -34,7 +53,18 @@ impl PartialEq for Scratch {
 
 impl Eq for Scratch {}
 
-fn marker_name(session: &str) -> String {
+/// Issuance and disk care must agree on the complete local conversation key.
+pub fn session_key(
+    profile: &Path,
+    backend: super::BackendId,
+    account: Option<&str>,
+    session: &str,
+) -> Option<String> {
+    (!session.is_empty())
+        .then(|| serde_json::json!([profile, backend, account, session]).to_string())
+}
+
+pub fn marker_name(session: &str) -> String {
     format!("session-{}", crate::sha256_hex(session.as_bytes()))
 }
 
@@ -139,7 +169,7 @@ impl Scratch {
     }
 
     pub(crate) fn remove_copy(&self, target: &Path) -> io::Result<()> {
-        if target.parent() != Some(&self.work) || !self.valid() {
+        if target.parent() != Some(&self.work) || !self.can_remove() {
             return Err(changed());
         }
         remove_directory(target)
@@ -152,6 +182,11 @@ impl Scratch {
     /// Hosted lanes outlive the core. Only an explicit close releases them.
     pub fn for_session(session: Option<&str>) -> io::Result<Self> {
         Self::open(&std::env::temp_dir(), session, false)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_session(temp: &Path, session: &str) -> io::Result<Self> {
+        Self::open(temp, Some(session), false)
     }
 
     fn open(temp: &Path, session: Option<&str>, remove_on_drop: bool) -> io::Result<Self> {
@@ -187,10 +222,10 @@ impl Scratch {
                 if found.is_some() || !intact(&slot, &marker, &identity) {
                     return Err(changed());
                 }
-                let mut file = fs::File::options().read(true).write(true).open(&marker)?;
-                file.try_lock()?;
+                let file = fs::File::options().read(true).write(true).open(&marker)?;
+                let mut lock = ReceiptLock::acquire(file)?;
                 let mut saved = [0; 64];
-                file.read_exact(&mut saved)?;
+                lock.0.read_exact(&mut saved)?;
                 if saved != identity.as_bytes() || !intact(&slot, &marker, &identity) {
                     return Err(changed());
                 }
@@ -199,7 +234,7 @@ impl Scratch {
                     lease: Mutex::new(Lease {
                         marker,
                         identity,
-                        lock: Some(file),
+                        lock: Some(lock),
                         remove_on_drop,
                     }),
                 });
@@ -219,16 +254,15 @@ impl Scratch {
         }
         let identity = worker::identity(root.path())?;
         let marker = root.path().join(name.as_deref().unwrap_or("pending"));
-        let mut file = fs::File::create_new(&marker)?;
-        file.try_lock()?;
-        file.write_all(identity.as_bytes())?;
+        let mut lock = ReceiptLock::acquire(fs::File::create_new(&marker)?)?;
+        lock.0.write_all(identity.as_bytes())?;
         let _ = root.keep();
         Ok(Self {
             work: path,
             lease: Mutex::new(Lease {
                 marker,
                 identity,
-                lock: Some(file),
+                lock: Some(lock),
                 remove_on_drop,
             }),
         })
@@ -258,11 +292,19 @@ impl Scratch {
         spelled(&self.work)
     }
 
+    // KEEP protects the contents from cleanup. The host's lease still
+    // identifies this conversation's writable root after a resume.
     pub(crate) fn valid(&self) -> bool {
         let lease = self.lease.relock();
-        self.work
-            .parent()
-            .is_some_and(|slot| intact(slot, &lease.marker, &lease.identity) && !worker::keep(slot))
+        lease.lock.is_some()
+            && self
+                .work
+                .parent()
+                .is_some_and(|slot| intact(slot, &lease.marker, &lease.identity))
+    }
+
+    fn can_remove(&self) -> bool {
+        self.valid() && self.work.parent().is_some_and(|slot| !worker::keep(slot))
     }
 
     // A rejected deletion must not fall back to an AutoApprove shell. Look for
@@ -348,7 +390,7 @@ impl Scratch {
             return None;
         }
         let target = self.work.join(name);
-        (self.valid() && directory(&target)).then_some(target)
+        (self.can_remove() && directory(&target)).then_some(target)
     }
 }
 
@@ -462,6 +504,31 @@ mod tests {
             assert!(scratch.target(cmd).is_none());
         }
         assert!(!scratch.mentions_deletion("find $MOMO_SCRATCH_DIR -type f"));
+    }
+
+    #[test]
+    fn worker_scratch_reopens_with_a_duplicate_handle_only_after_the_last_owner_leaves() {
+        use std::sync::Arc;
+
+        let temp = tempfile::tempdir().unwrap();
+        let open = || Scratch::test_session(temp.path(), "worker");
+        let scratch = Arc::new(Scratch::open(temp.path(), None, false).unwrap());
+        scratch.bind("worker").unwrap();
+        let work = scratch.work.clone();
+        // A fork on another thread can keep this descriptor until exec.
+        let duplicate = {
+            let lease = scratch.lease.relock();
+            lease.lock.as_ref().unwrap().0.try_clone().unwrap()
+        };
+        let active = Arc::clone(&scratch);
+        drop(scratch);
+        assert_eq!(open().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        drop(active);
+        let resumed = open().unwrap();
+        assert_eq!(resumed.work, work);
+        assert_eq!(open().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        drop(duplicate);
+        assert_eq!(open().unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
 
     #[test]
