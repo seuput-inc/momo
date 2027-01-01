@@ -1,0 +1,12 @@
+namespace pilots.note_escape
+
+pub fn escape(body: str) -> str {
+    body.replace("\\", "\\\\").replace("\"", "\\\"").replace("\r", "\\r").replace("\n", "\\n")
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, str>(escape)?
+}
+
+test "escape backslashes before quotes" { assert escape("\\\"") == "\\\\\\\"" }
+test "keep both line endings" { assert escape("\r\n") == "\\r\\n" }

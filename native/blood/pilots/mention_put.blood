@@ -1,0 +1,28 @@
+namespace pilots.mention_put
+
+@derive(std.Json)
+struct Insert { text: str, caret: u64, name: str }
+
+fn put(r: Insert) -> pilots.mention_replace.Edit {
+    let at = pilots.mention_query.offset(r.text, r.caret)
+    let head = r.text[0..at].clone()
+    if at > 0 {
+        let last = at - 1
+        while last > 0 && head.byte(last) >= 128 && head.byte(last) < 192 { last -= 1 }
+        if !pilots.js_text.whitespace(std.text.decode_char(head, last).c) { head.push(" ") }
+    }
+    pilots.mention_replace.splice(head, r.name, r.text[at..r.text.len()])
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Insert, pilots.mention_replace.Edit>(put)?
+}
+
+test "separate adjacent words" {
+    let edit = put(Insert { text: "가나", caret: 1, name: "A" })
+    assert edit.text == "가 @A 나" && edit.caret == 5
+}
+
+test "preserve existing line break" {
+    assert put(Insert { text: "a\n", caret: 2, name: "B" }).text == "a\n@B "
+}

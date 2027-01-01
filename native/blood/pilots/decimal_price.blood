@@ -1,0 +1,23 @@
+namespace pilots.decimal_price
+
+pub fn compact(text: str) -> str {
+    if !text.contains(".") { return text.clone() }
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == 48 { end -= 1 }
+    if end > 0 && text.byte(end - 1) == 46 { end -= 1 }
+    text[0..end].clone()
+}
+
+fn price(value: f64) -> str {
+    let digits: u64 = if value >= 100.0 { 0 } else if value >= 1.0 { 2 } else { 3 }
+    let result = "$"
+    result.push(compact(pilots.decimal_fixed.fixed(value, digits)))
+    result
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<f64, str>(price)?
+}
+
+test "keep zeros in whole prices" { assert price(100.0) == "$100" }
+test "keep the third decimal for cheap models" { assert price(0.075) == "$0.075" }

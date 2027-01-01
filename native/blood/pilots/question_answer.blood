@@ -1,0 +1,27 @@
+namespace pilots.question_answer
+
+@derive(std.Json)
+struct Row { source: str, confirmed: Option<bool> = .None, answer: str = "" }
+
+pub fn label(source: str, yes: bool) -> str {
+    if source == "access" {
+        return if yes { "bots.needs.accessAllow" } else { "bots.needs.accessDecline" }
+    }
+    if yes { "approval.approve" } else { "approval.deny" }
+}
+
+fn answer(q: Row) -> str {
+    if q.confirmed is .Some(yes) { return label(q.source, yes) }
+    pilots.one_line.line(q.answer)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Row, str>(answer)?
+}
+
+test "explicit false supersedes text" {
+    assert answer(Row { source: "access", confirmed: .Some(false), answer: "other" }) == "bots.needs.accessDecline"
+}
+test "collapse multiline answers" {
+    assert answer(Row { source: "ask", answer: " A\nB " }) == "A B"
+}

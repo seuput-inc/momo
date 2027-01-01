@@ -1,0 +1,51 @@
+namespace pilots.color_parse
+
+@derive(Copy, std.Json)
+pub struct Rgb { r: f64, g: f64, b: f64 }
+
+@derive(std.Json)
+struct Parsed { value: Option<Rgb>, error: Option<str> }
+
+fn digit(c: u8) -> Option<u64> {
+    if c >= 48 && c <= 57 { return .Some(c.to_u64() - 48) }
+    if c >= 65 && c <= 70 { return .Some(c.to_u64() - 55) }
+    if c >= 97 && c <= 102 { return .Some(c.to_u64() - 87) }
+    .None
+}
+
+fn channel(text: str, start: u64, step: u64) -> Option<f64> {
+    let .Some(high) = digit(text.byte(start)) else { return .None }
+    let .Some(low) = digit(text.byte(start + step - 1)) else { return .None }
+    .Some((high * 16 + low).to_f64())
+}
+
+pub fn parse(hex: str) -> Option<Rgb> {
+    let text = pilots.js_text.trim(hex)
+    if !text.starts_with("#") || (text.len() != 4 && text.len() != 7) { return .None }
+    let step: u64 = if text.len() == 4 { 1 } else { 2 }
+    let .Some(r) = channel(text, 1, step) else { return .None }
+    let .Some(g) = channel(text, 1 + step, step) else { return .None }
+    let .Some(b) = channel(text, 1 + 2 * step, step) else { return .None }
+    .Some(Rgb { r: r, g: g, b: b })
+}
+
+pub fn invalid(hex: str) -> str { "Not a #rrggbb color: $hex" }
+
+fn decode(hex: str) -> Parsed {
+    let value = parse(hex)
+    Parsed { value: value, error: if value is .None { .Some(invalid(hex)) } else { .None } }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Parsed>(decode)?
+}
+
+test "expand each short digit independently" {
+    let rgb = parse(" #F0b ") ?? Rgb { r: 0.0, g: 0.0, b: 0.0 }
+    assert rgb.r == 255.0 && rgb.g == 0.0 && rgb.b == 187.0
+}
+
+test "keep the original invalid token in the error" {
+    assert decode(" #ggg ").error == .Some("Not a #rrggbb color:  #ggg ")
+    assert parse("#01234567") is .None
+}

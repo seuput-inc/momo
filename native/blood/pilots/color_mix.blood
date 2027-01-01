@@ -1,0 +1,29 @@
+namespace pilots.color_mix
+
+@derive(std.Json)
+pub struct Blend { a: str, b: str, t: f64 }
+
+pub fn mix(input: Blend) -> pilots.color_hex.Output {
+    let .Some(a) = pilots.color_parse.parse(input.a) else { return pilots.color_hex.rejected(input.a) }
+    let .Some(b) = pilots.color_parse.parse(input.b) else { return pilots.color_hex.rejected(input.b) }
+    let rgb = pilots.color_parse.Rgb {
+        r: a.r + (b.r - a.r) * input.t,
+        g: a.g + (b.g - a.g) * input.t,
+        b: a.b + (b.b - a.b) * input.t,
+    }
+    pilots.color_hex.Output { value: .Some(pilots.color_hex.encode(rgb)) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Blend, pilots.color_hex.Output>(mix)?
+}
+
+test "round the blended channels after interpolation" {
+    assert mix(Blend { a: "#00f", b: "#f00", t: 0.5 }).value == .Some("#800080")
+    assert mix(Blend { a: "#000", b: "#888", t: 1.5 }).value == .Some("#cccccc")
+}
+
+test "both endpoints are parsed even when their weight is zero" {
+    assert mix(Blend { a: "#fff", b: "red", t: 0.0 }).error == .Some("Not a #rrggbb color: red")
+    assert mix(Blend { a: "red", b: "blue", t: 1.0 }).error == .Some("Not a #rrggbb color: red")
+}

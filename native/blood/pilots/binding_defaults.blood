@@ -1,0 +1,33 @@
+namespace pilots.binding_defaults
+
+@derive(std.Json)
+pub struct Action { id: str, defaults: Vec<str>, windowsDefaults: Option<Vec<str>> = .None }
+
+@derive(std.Json)
+pub struct Input { action: Action, platform: str }
+
+pub fn defaults(q: Input) -> Vec<str> {
+    if q.platform == "mac" { return q.action.defaults.clone() }
+    if q.action.windowsDefaults is .Some(keys) { return keys.clone() }
+    let out = Vec.new<str>()
+    for raw in q.action.defaults {
+        let key = pilots.chord_platform.map_key(pilots.chord_platform.Input {
+            label: raw.clone(), platform: "windows",
+        })
+        if !out.contains(key) { out.push(move key) }
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Vec<str>>(defaults)?
+}
+
+test "mapping collapses equivalent defaults" {
+    let a = Action { id: "a", defaults: ["⌘A", "⌃A"] }
+    assert defaults(Input { action: a, platform: "windows" }).len() == 1
+}
+test "explicit empty list suppresses fallback" {
+    let a = Action { id: "a", defaults: ["⌘A"], windowsDefaults: .Some([]) }
+    assert defaults(Input { action: a, platform: "windows" }).is_empty()
+}

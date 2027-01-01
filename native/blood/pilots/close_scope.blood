@@ -1,0 +1,35 @@
+namespace pilots.close_scope
+
+@derive(std.Json)
+struct Selection { order: Vec<str>, key: str, scope: str }
+
+fn select(input: Selection) -> Vec<str> {
+    let result = Vec.new<str>()
+    let found = false
+    for item in input.order {
+        if !found && item == input.key {
+            found = true
+            continue
+        }
+        let keep = match input.scope {
+            "others" => item != input.key,
+            "left" => !found,
+            _ => found,
+        }
+        if keep { result.push(item.clone()) }
+    }
+    if found { result } else { [] }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Selection, Vec<str>>(select)?
+}
+
+test "a missing anchor has no left neighbors" {
+    assert select(Selection { order: ["a"], key: "b", scope: "left" }).is_empty()
+}
+
+test "right starts after the first match while others skips every match" {
+    assert select(Selection { order: ["a", "b", "a"], key: "a", scope: "right" }) == ["b", "a"]
+    assert select(Selection { order: ["a", "b", "a"], key: "a", scope: "others" }) == ["b"]
+}

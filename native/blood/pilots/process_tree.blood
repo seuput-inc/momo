@@ -1,0 +1,92 @@
+namespace pilots.process_tree
+
+@derive(std.Json)
+struct Samples {
+    root: u64,
+    before: Vec<u64>,
+    now: Vec<pilots.process_role.Process>,
+}
+
+@derive(std.Json)
+struct Entry {
+    pid: u64,
+    ppid: u64,
+    command: str,
+    role: str,
+    @std.Json(omit_empty) session: Option<u64> = .None,
+}
+
+@derive(std.Json)
+struct Report { detached: Vec<u64>, rows: Vec<Entry> }
+
+fn entry(process: pilots.process_role.Process, root: u64) -> Entry {
+    let role = pilots.process_role.role(process, root)
+    Entry {
+        pid: process.pid, ppid: process.ppid, command: process.command.clone(),
+        role: move role,
+    }
+}
+
+fn visit(input: Samples, children: Map<u64, Vec<u64>>, index: u64, parent: Option<u64>,
+        mut seen: Set<u64>, mut rows: Vec<Entry>) {
+    let process = input.now[index]
+    if seen.contains(process.pid) { return }
+    seen.insert(process.pid)
+    let row = entry(process, input.root)
+    let session: Option<u64> = if row.role == "omp" { .Some(process.pid) } else { parent }
+    row.session = session
+    rows.push(move row)
+    if children.lookup(process.pid) is .Some(indices) {
+        for child in indices { visit(input, children, child, session, mut seen, mut rows) }
+    }
+}
+
+fn tree(input: Samples) -> Report {
+    let known = Set.new<u64>()
+    for pid in input.before { known.insert(pid) }
+    let children = Map.new<u64, Vec<u64>>()
+    let root: Option<u64> = .None
+    for i in 0..input.now.len() {
+        let process = input.now[i]
+        children.push_entry(process.ppid, i)
+        if process.pid == input.root { root = .Some(i) }
+    }
+
+    let seen = Set.new<u64>()
+    let rows = Vec.new<Entry>()
+    if root is .Some(index) { visit(input, children, index, .None, mut seen, mut rows) }
+
+    let detached = Vec.new<u64>()
+    for process in input.now {
+        if process.ppid != 1 || known.contains(process.pid) || !process.command.contains("__omp_worker") {
+            continue
+        }
+        detached.push(process.pid)
+        if seen.contains(process.pid) { continue }
+        // Detached workers are appended without walking their children or assigning a session.
+        rows.push(entry(process, input.root))
+    }
+    Report { detached: move detached, rows: move rows }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Samples, Report>(tree)?
+}
+
+test "descendants inherit the nearest session even when parents appear later" {
+    let report = tree(Samples { root: 2, before: [], now: [
+        pilots.process_role.Process { pid: 4, ppid: 3, command: "child" },
+        pilots.process_role.Process { pid: 2, ppid: 1, command: "root" },
+        pilots.process_role.Process { pid: 3, ppid: 2, command: "--mode rpc-ui" },
+    ] })
+    assert report.rows[2].pid == 4 && report.rows[2].session == .Some(3)
+}
+
+test "new detached workers already in the main tree are not repeated" {
+    let report = tree(Samples { root: 1, before: [2], now: [
+        pilots.process_role.Process { pid: 1, ppid: 0, command: "main" },
+        pilots.process_role.Process { pid: 2, ppid: 1, command: "__omp_worker" },
+        pilots.process_role.Process { pid: 3, ppid: 1, command: "__omp_worker" },
+    ] })
+    assert report.detached == [3] && report.rows.len() == 3
+}

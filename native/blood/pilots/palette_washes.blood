@@ -1,0 +1,38 @@
+namespace pilots.palette_washes
+
+@derive(std.Json)
+pub struct Input {
+    scheme: str, success: str, error: str, accent: str,
+    diffAddedBg: Option<str> = .None, diffRemovedBg: Option<str> = .None, selection: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct Washes { added: str, removed: str, toolError: str, selection: str }
+
+fn background(explicit: Option<str>, color: str, opacity: str) -> Option<str> {
+    if explicit is .Some(value) { return .Some(value.clone()) }
+    pilots.palette_lines.alpha(color, opacity)
+}
+
+pub fn washes(q: Input) -> Option<Washes> {
+    let dark = q.scheme == "dark"
+    let wash = if dark { "0.12" } else { "0.1" }
+    let .Some(added) = background(q.diffAddedBg, q.success, wash) else { return .None }
+    let .Some(removed) = background(q.diffRemovedBg, q.error, wash) else { return .None }
+    let .Some(tool) = pilots.palette_lines.alpha(q.error, if dark { "0.07" } else { "0.06" }) else { return .None }
+    let .Some(selection) = background(q.selection, q.accent, "0.24") else { return .None }
+    .Some(Washes { added: move added, removed: move removed, toolError: move tool, selection: move selection })
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Option<Washes>>(washes)?
+}
+
+test "explicit background bypasses color conversion" {
+    assert background(.Some("transparent"), "unused", "0.12") == .Some("transparent")
+}
+test "dark diff and tool layers use distinct alpha values" {
+    let p = Input { scheme: "dark", success: "#0f0", error: "#f00", accent: "#00f" }
+    let .Some(v) = washes(p) else { assert false; return }
+    assert v.removed == "rgba(255, 0, 0, 0.12)" && v.toolError == "rgba(255, 0, 0, 0.07)"
+}

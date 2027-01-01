@@ -1,0 +1,67 @@
+namespace pilots.graph_cluster
+
+@derive(std.Json)
+struct Query {
+    hulls: Vec<Vec<pilots.graph_camera.Point>>,
+    scale: f64,
+    point: pilots.graph_camera.Point,
+}
+
+// Scale before squaring, as in Math.hypot.
+pub fn length(x: f64, y: f64) -> f64 {
+    let large = x.abs().max(y.abs())
+    if large == 0.0 { return 0.0 }
+    let ratio = x.abs().min(y.abs()) / large
+    large * (1.0 + ratio * ratio).sqrt()
+}
+
+fn distance(hull: Vec<pilots.graph_camera.Point>, point: pilots.graph_camera.Point) -> f64 {
+    let inside = hull.len() > 2
+    let nearest = length(hull[0].x - point.x, hull[0].y - point.y)
+    for i in 0..hull.len() {
+        let a = hull[i]
+        let b = hull[(i + 1) % hull.len()]
+        if pilots.graph_hull.turn(a, b, point) < 0.0 { inside = false }
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let squared = dx * dx + dy * dy
+        let projection = (point.x - a.x) * dx + (point.y - a.y) * dy
+        let t = if squared == 0.0 { 0.0 } else { (projection / squared).max(0.0).min(1.0) }
+        nearest = nearest.min(length(a.x + dx * t - point.x, a.y + dy * t - point.y))
+    }
+    if inside { 0.0 } else { nearest }
+}
+
+fn select(input: Query) -> i64 {
+    let nearest = (12.0 + 16.0 * input.scale.min(1.2)) / input.scale
+    let best: i64 = -1
+    let vertices: u64 = 0
+    for i in 0..input.hulls.len() {
+        let hull = input.hulls[i]
+        if hull.is_empty() { continue }
+        let gap = distance(hull, input.point)
+        if gap < nearest || (gap == nearest && hull.len() < vertices) {
+            best = i.to_i64()
+            nearest = gap
+            vertices = hull.len()
+        }
+    }
+    best
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, i64>(select)?
+}
+
+test "a point on the outer limit is out of reach" {
+    let origin = pilots.graph_camera.Point { x: 0.0, y: 0.0 }
+    let point = pilots.graph_camera.Point { x: 28.0, y: 0.0 }
+    assert select(Query { hulls: [[], [origin]], scale: 1.0, point: point }) == -1
+}
+
+test "a smaller hull wins a tie and equal sizes keep the first" {
+    let a = pilots.graph_camera.Point { x: -4.0, y: 0.0 }
+    let b = pilots.graph_camera.Point { x: 4.0, y: 0.0 }
+    let point = pilots.graph_camera.Point { x: 0.0, y: 0.0 }
+    assert select(Query { hulls: [[a, b], [point], [point]], scale: 1.0, point: point }) == 1
+}

@@ -1,0 +1,94 @@
+namespace pilots.notice_results
+
+@derive(std.Json)
+struct Query { content: str, ids: Vec<str> }
+
+@derive(std.Json)
+pub struct Entry { id: str, text: str }
+
+struct Header { start: u64, end: u64, id: str }
+
+fn newline(c: u32) -> bool {
+    c == 10 || c == 13 || c == 0x2028 || c == 0x2029
+}
+
+fn header(body: str, start: u64) -> Option<Header> {
+    let prefix = "── Job "
+    let suffix = " ──"
+    if !body[start..body.len()].starts_with(prefix) { return .None }
+    let first = start + prefix.len()
+    let at = first
+    while at < body.len() {
+        let ch = std.text.decode_char(body, at)
+        if pilots.js_text.whitespace(ch.c) { break }
+        at += ch.len
+    }
+    if at == first { return .None }
+    let id = body[first..at]
+    if !body[at..body.len()].starts_with(suffix) {
+        at = pilots.notice_text.skip_space(body, at)
+        if at == body.len() || body.byte(at) != 40 { return .None }
+        let .Ok(offset) = try body[at..body.len()].find(")") else { return .None }
+        at += offset + 1
+        if !body[at..body.len()].starts_with(suffix) { return .None }
+    }
+    at += suffix.len()
+    while at < body.len() {
+        let ch = std.text.decode_char(body, at)
+        if newline(ch.c) { break }
+        if !pilots.js_text.whitespace(ch.c) { return .None }
+        at += ch.len
+    }
+    .Some(Header { start: start, end: at, id: id.clone() })
+}
+
+pub fn results(content: str, ids: Vec<str>) -> Vec<Entry> {
+    let body = pilots.notice_text.clean(content)
+    let sections = Vec.new<Header>()
+    let at: u64 = 0
+    while at < body.len() {
+        if header(body, at) is .Some(row) {
+            at = row.end
+            sections.push(row.clone())
+        }
+        while at < body.len() {
+            let ch = std.text.decode_char(body, at)
+            at += ch.len
+            if newline(ch.c) { break }
+        }
+    }
+    let out = Vec.new<Entry>()
+    if sections.is_empty() && ids.len() == 1 && !ids[0].is_empty() {
+        if (try body.find("\n")) is .Ok(split) {
+            let text = pilots.js_text.trim(body[split + 1..body.len()])
+            if !text.is_empty() { out.push(Entry { id: ids[0].clone(), text: move text }) }
+        }
+    }
+    let slots = Map.new<str, u64>()
+    for i in 0..sections.len() {
+        let row = sections[i]
+        let end = if i + 1 < sections.len() { sections[i + 1].start } else { body.len() }
+        let text = pilots.js_text.trim(body[row.end..end])
+        if text.is_empty() { continue }
+        if slots.lookup(row.id) is .Some(slot) {
+            out[slot].text = move text
+        } else {
+            slots.insert(row.id.clone(), out.len())
+            out.push(Entry { id: row.id.clone(), text: move text })
+        }
+    }
+    move out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, Vec<Entry>>({ q => results(q.content, q.ids) })?
+}
+
+test "unsectioned text belongs only to a sole named job" {
+    assert results("done\n result", ["a"])[0].text == "result"
+    assert results("done\n result", ["a", "b"]).is_empty()
+}
+test "repeated headings replace in place and empty sections leave earlier text intact" {
+    let rows = results("── Job a ──\nx\n── Job b (run) ──\ny\n── Job a ──\nz\n── Job b ──", [])
+    assert rows.len() == 2 && rows[0].text == "z" && rows[1].text == "y"
+}

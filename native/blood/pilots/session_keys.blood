@@ -1,0 +1,27 @@
+namespace pilots.session_keys
+
+@derive(std.Json)
+struct Identity {
+    device: str = "", sessionId: str = "", current: Option<str> = .None,
+    pending: Option<str> = .None, fallback: str = ""
+}
+
+fn keys(t: Identity) -> Vec<str> {
+    let path = t.current ?? (t.pending ?? t.fallback)
+    let result = Vec.new<str>()
+    if !path.is_empty() { result.push("${t.device}\0path\0${path}") }
+    if !t.sessionId.is_empty() { result.push("${t.device}\0id\0${t.sessionId}") }
+    result
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Identity, Vec<str>>(keys)?
+}
+
+test "empty current path suppresses pending path" {
+    assert keys(Identity { current: .Some(""), pending: .Some("p") }).len() == 0
+}
+
+test "a native fallback contributes both keys" {
+    assert keys(Identity { sessionId: "x", fallback: "x" }) == ["\0path\0x", "\0id\0x"]
+}

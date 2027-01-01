@@ -1,0 +1,26 @@
+namespace pilots.summary_hosted
+
+@derive(std.Json)
+struct Row { sessionPath: str, openFor: Option<str> = .None }
+
+fn hosted(rows: Vec<Row>) -> Vec<u64> {
+    let result = Vec.new<u64>()
+    for i in 0..rows.len() {
+        if rows[i].openFor is .Some(_) && !pilots.summary_key.unsaved(rows[i].sessionPath) {
+            result.push(i)
+        }
+    }
+    result
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Vec<Row>, Vec<u64>>(hosted)?
+}
+
+test "empty device names still mark hosted rows" {
+    assert hosted([Row { sessionPath: "p", openFor: .Some("") }, Row { sessionPath: "p" }]) == [0]
+}
+
+test "a peer's unsaved tab belongs to its own list" {
+    assert hosted([Row { sessionPath: "tab:x", openFor: .Some("peer") }]) == []
+}

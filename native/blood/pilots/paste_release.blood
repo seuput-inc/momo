@@ -1,0 +1,52 @@
+namespace pilots.paste_release
+
+@derive(std.Json)
+struct Action { kind: str, index: u64 }
+
+@derive(std.Json)
+struct Plan { size: u64, actions: Vec<Action> }
+
+@derive(std.Json)
+struct Result { reads: Vec<bool>, available: Vec<bool> }
+
+// A released entry is still available to undo until evicted or explicitly dropped.
+fn replay(q: Plan) -> Result {
+    let available = Vec.new<bool>()
+    for _ in 0..q.size { available.push(true) }
+    let released = Vec.new<u64>()
+    let reads = Vec.new<bool>()
+    for action in q.actions {
+        let i = action.index
+        let known = i < q.size && available[i]
+        if action.kind == "get" { reads.push(known) }
+        if !known { continue }
+        if action.kind == "release" {
+            if released.contains(i) { continue }
+            released.push(i)
+            if released.len() > 16 {
+                available[released[0]] = false
+                released = [released[j] for j in 1..released.len()]
+            }
+        } else {
+            released = [id for id in released if id != i]
+            if action.kind == "drop" { available[i] = false }
+        }
+    }
+    Result { reads: move reads, available: move available }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Plan, Result>(replay)?
+}
+
+test "releasing twice does not refresh the oldest slot" {
+    let actions = [Action { kind: "release", index: i } for i in 0..16]
+    actions.push(Action { kind: "release", index: 0 })
+    actions.push(Action { kind: "release", index: 16 })
+    let result = replay(Plan { size: 17, actions: move actions })
+    assert !result.available[0] && result.available[1]
+}
+test "a read revives a released paste but never a dropped one" {
+    let actions = [Action { kind: kind.clone(), index: 0 } for kind in ["release", "get", "drop", "get"]]
+    assert replay(Plan { size: 1, actions: move actions }).reads == [true, false]
+}

@@ -1,0 +1,37 @@
+namespace pilots.percentile
+
+@derive(std.Json)
+struct Sample {
+    sorted: Vec<f64>,
+    p: f64,
+}
+
+// Keep scripts/lock-stats.ts's division before multiplication at rank boundaries.
+fn nearest(sample: Sample) -> f64 {
+    rank_value(sample.sorted, sample.p)
+}
+
+pub fn rank_value(sorted: [f64], p: f64) -> f64 {
+    let count = sorted.len()
+    if count == 0 { return 0.0 }
+    let rank = (p / 100.0 * count.to_f64()).ceil()
+    if rank <= 1.0 { return sorted[0] }
+    if rank >= count.to_f64() { return sorted[count - 1] }
+    sorted[rank.to_u64() - 1]
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Sample, f64>(nearest)?
+}
+
+test "empty and clamped ranks" {
+    assert nearest(Sample { sorted: [], p: 90.0 }) == 0.0
+    assert nearest(Sample { sorted: [1.0, 2.0], p: -1.0 }) == 1.0
+    assert nearest(Sample { sorted: [1.0, 2.0], p: 101.0 }) == 2.0
+}
+
+test "nearest rank does not interpolate" {
+    let values: Vec<f64> = [1.0, 2.5, 7.0, 9.0]
+    assert nearest(Sample { sorted: values.clone(), p: 50.0 }) == 2.5
+    assert nearest(Sample { sorted: move values, p: 50.01 }) == 7.0
+}

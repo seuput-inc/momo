@@ -1,0 +1,67 @@
+namespace pilots.shard_deal
+
+@derive(std.Json)
+pub struct Cost {
+    file: str,
+    seconds: f64,
+}
+
+@derive(std.Json)
+pub struct Plan {
+    files: Vec<Cost>,
+    total: u64,
+}
+
+pub fn deal(plan: Plan) -> Option<Vec<Vec<str>>> {
+    if plan.total == 0 { return .None }
+
+    // JS compares UTF-16 code units. Cache the keys for both sorts.
+    let keys = [std.utf16.utf8_to_utf16(f.file) for f in plan.files]
+    let order = [i for i in 0..plan.files.len()]
+    order.sort_by { a, b =>
+        let left = plan.files[a].seconds
+        let right = plan.files[b].seconds
+        if left > right { .Less }
+        else if left < right { .Greater }
+        else { std.slice.cmp(keys[a], keys[b]) }
+    }
+
+    let loads = Vec.filled<f64>(plan.total, 0.0)
+    let groups = Vec.filled<Vec<u64>>(plan.total, [])
+    for index in order {
+        let lightest: u64 = 0
+        for i in 1..plan.total {
+            if loads[i] < loads[lightest] { lightest = i }
+        }
+        loads[lightest] += plan.files[index].seconds
+        groups[lightest].push(index)
+    }
+
+    let result: Vec<Vec<str>> = []
+    for group in mut groups {
+        group.sort_by { a, b => std.slice.cmp(keys[a], keys[b]) }
+        result.push([plan.files[i].file.clone() for i in group])
+    }
+    .Some(move result)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Plan, Option<Vec<Vec<str>>>>(deal)?
+}
+
+test "equal cost goes by name and equal loads choose the first shard" {
+    let files: Vec<Cost> = [
+        Cost { file: "z", seconds: 2.0 },
+        Cost { file: "b", seconds: 2.0 },
+        Cost { file: "a", seconds: 1.0 },
+    ]
+    let shards = deal(Plan { files: move files, total: 2 }) ?? []
+    assert shards[0] == ["a", "b"]
+    assert shards[1] == ["z"]
+}
+
+test "unused shards are retained" {
+    let shards = deal(Plan { files: [], total: 3 }) ?? []
+    assert shards.len() == 3
+    assert shards[0].is_empty()
+}

@@ -1,0 +1,71 @@
+namespace pilots.side_fit
+
+@derive(Copy, std.Json)
+struct Dock {
+    window: f64,
+    @std.Json(rename: "leftFixed") rail: f64 = 0.0,
+    list: Option<f64>,
+    panel: Option<f64>,
+    @std.Json(rename: "panelMin") minimum: f64 = 220.0,
+}
+
+@derive(std.Json)
+struct Fit {
+    @std.Json(rename: "listDrawer") drawer: bool,
+    @std.Json(rename: "panelSolo") solo: bool,
+    list: Option<f64>,
+    panel: Option<f64>,
+    @std.Json(rename: "listMax") list_max: f64,
+    @std.Json(rename: "panelMax") panel_max: f64,
+    @std.Json(rename: "expandMax") expand_max: f64,
+    @std.Json(rename: "panelMin") minimum: f64,
+    sessions: f64,
+}
+
+pub fn session_width() -> f64 { 320.0 }
+
+fn fit(dock: Dock) -> Fit {
+    let room = dock.window - dock.rail - session_width()
+    let solo = dock.panel is .Some(_) && room < dock.minimum
+    let drawer = room < 220.0 + (if dock.panel is .None { 0.0 } else { dock.minimum })
+    let reserve = if solo || dock.panel is .None { 0.0 } else { dock.minimum }
+    let list_max = (room - reserve).max(220.0).min(500.0)
+    let list: Option<f64> = .None
+    if !drawer && dock.list is .Some(chosen) { list = .Some(chosen.max(220.0).min(500.0)) }
+    let panel: Option<f64> = .None
+    if !solo && dock.panel is .Some(chosen) { panel = .Some(chosen.max(dock.minimum).min(840.0)) }
+
+    // Preserve subtraction order for fractional CSS pixels.
+    let overflow = (list ?? 0.0) + (panel ?? 0.0) - room
+    if overflow > 0.0 && panel is .Some(width) {
+        let give = overflow.min(width - dock.minimum)
+        panel = .Some(width - give)
+        overflow -= give
+    }
+    if overflow > 0.0 && list is .Some(width) {
+        list = .Some(width - overflow.min(width - 220.0))
+    }
+    let expand_max = (room - (list ?? 0.0)).max(dock.minimum)
+    let panel_max = expand_max.min(840.0)
+    Fit {
+        drawer: drawer, solo: solo, list: list, panel: panel,
+        list_max: list_max, panel_max: panel_max, expand_max: expand_max,
+        minimum: dock.minimum, sessions: dock.window - dock.rail - (list ?? 0.0) - (panel ?? 0.0),
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Dock, Fit>(fit)?
+}
+
+test "reserve the rail and the last pixel of both sides" {
+    let result = fit(Dock { window: 800.0, rail: 40.0, list: .Some(500.0), panel: .Some(840.0) })
+    assert result.list == .Some(220.0) && result.panel == .Some(220.0)
+    assert result.sessions == 320.0 && !result.drawer && !result.solo
+}
+
+test "a touch panel falls back to the main slot" {
+    let result = fit(Dock { window: 599.0, minimum: 280.0, list: .Some(280.0), panel: .Some(280.0) })
+    assert result.drawer && result.solo && result.panel is .None
+    assert result.sessions == 599.0
+}

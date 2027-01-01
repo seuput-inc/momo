@@ -1,0 +1,26 @@
+namespace pilots.worker_live
+
+@derive(std.Json)
+pub struct Link { kind: str, state: str = "" }
+
+@derive(std.Json)
+pub struct Activity { live: bool, links: Vec<Link> }
+
+pub fn active(q: Activity) -> bool {
+    if q.live { return true }
+    for link in q.links {
+        if link.kind == "session" && (link.state == "working" || link.state == "waiting") { return true }
+    }
+    false
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Activity, bool>(active)?
+}
+
+test "waiting session" {
+    assert active(Activity { live: false, links: [Link { kind: "session", state: "waiting" }] })
+}
+test "unrelated link" {
+    assert !active(Activity { live: false, links: [Link { kind: "pr", state: "working" }] })
+}

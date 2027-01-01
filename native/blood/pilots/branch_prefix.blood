@@ -1,0 +1,38 @@
+namespace pilots.branch_prefix
+
+fn prefix(raw: str) -> Option<str> {
+    let text = pilots.js_text.trim(raw)
+    if text.len() > 40 || text.starts_with("-") || text.contains("..") { return .None }
+    if !text.ends_with("/") && !text.ends_with("-") && !text.ends_with("_") { return .None }
+
+    // Only complete folder segments must be nonempty and free of a .lock suffix.
+    let start: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == 47 {
+            if i == start || text[start..i].ends_with(".lock") { return .None }
+            start = i + 1
+        } else if b == 46 {
+            if i == start { return .None }
+        } else if !std.text.is_ascii_alnum(b) && b != 45 && b != 95 {
+            return .None
+        }
+    }
+    .Some(move text)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Option<str>>(prefix)?
+}
+
+test "prefix may start the final branch segment" {
+    assert prefix("  team/v1.2- ") == .Some("team/v1.2-")
+    assert prefix("team/x.lock_") == .Some("team/x.lock_")
+    assert prefix("team/") == .Some("team/")
+}
+
+test "reject incomplete names and invalid segments" {
+    for raw in ["", "team", "a//b_", ".a/", "a/.b-", "-a/", "a..b/", "a.lock/b/", "팀/"] {
+        assert prefix(raw) == .None
+    }
+}

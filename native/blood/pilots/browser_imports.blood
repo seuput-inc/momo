@@ -1,0 +1,64 @@
+namespace pilots.browser_imports
+
+fn skip_spaces(text: str, start: u64) -> u64 {
+    let at = start
+    while at < text.len() {
+        let ch = std.text.decode_char(text, at)
+        if !pilots.js_text.whitespace(ch.c) { break }
+        at += ch.len
+    }
+    at
+}
+
+fn imported(part: str, name: str) -> bool {
+    if !part.starts_with(name) { return false }
+    if part == name { return true }
+    let at = skip_spaces(part, name.len())
+    if at == name.len() || !part[at..part.len()].starts_with("as") { return false }
+    skip_spaces(part, at + 2) > at + 2
+}
+
+fn browsers(source: str) -> Vec<str> {
+    let order = ["chromium", "firefox", "webkit"]
+    let found = Set.new<str>()
+    let marker = "import"
+    let module_name = "@playwright/test"
+    let at: u64 = 0
+    while at < source.len() {
+        let .Ok(offset) = try source[at..source.len()].find(marker) else { break }
+        at += offset + marker.len()
+        let open = skip_spaces(source, at)
+        if open == source.len() || source.byte(open) != 123 { continue }
+        let start = open + 1
+        let .Ok(length) = try source[start..source.len()].find("}") else { break }
+        let end = start + length
+        let from = skip_spaces(source, end + 1)
+        if !source[from..source.len()].starts_with("from") { continue }
+        let quote = skip_spaces(source, from + 4)
+        if quote == source.len() || (source.byte(quote) != 34 && source.byte(quote) != 39) { continue }
+        if !source[quote + 1..source.len()].starts_with(module_name) { continue }
+        let close = quote + 1 + module_name.len()
+        if close == source.len() || (source.byte(close) != 34 && source.byte(close) != 39) { continue }
+        for part in source[start..end].clone().split(",") {
+            let text = pilots.js_text.trim(part)
+            for name in order {
+                if imported(text, name) { found.insert(name.clone()) }
+            }
+        }
+        at = close + 1
+    }
+    [name.clone() for name in order if found.contains(name)]
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Vec<str>>(browsers)?
+}
+
+test "aliases, duplicate names and multiple imports use canonical order" {
+    let text = "import { webkit as w } from '@playwright/test'\nimport{webkit,chromium}from\"@playwright/test\""
+    assert browsers(text) == ["chromium", "webkit"]
+}
+
+test "exclude type imports and other modules" {
+    assert browsers("import {type firefox, webkit2} from '@playwright/test'\nimport {chromium} from 'other'") == []
+}

@@ -1,0 +1,49 @@
+namespace pilots.cost_kinds
+
+@derive(Copy, std.Json)
+struct Split { charged: f64, estimate: f64 }
+
+@derive(std.Json)
+struct Provider { provider: str, kind: str }
+
+@derive(std.Json)
+struct Input {
+    model: str = "", cost: f64 = 0.0, split: Option<Split> = .None,
+    billing: Option<Vec<Provider>> = .None,
+}
+
+@derive(Copy, std.Json)
+struct Costs { charged: f64 = 0.0, estimate: f64 = 0.0, unknown: f64 = 0.0 }
+
+fn classify(input: Input) -> Costs {
+    if input.split is .Some(split) {
+        return Costs { charged: split.charged, estimate: split.estimate }
+    }
+    if input.cost <= 0.0 { return Costs {} }
+    let slash = input.model.find("/") ?? 0
+    if slash > 0 && input.billing is .Some(entries) {
+        let provider = input.model[0..slash]
+        for entry in entries {
+            if entry.provider != provider { continue }
+            if entry.kind == "free" { return Costs {} }
+            if entry.kind == "subscription" { return Costs { estimate: input.cost } }
+            break
+        }
+        return Costs { charged: input.cost }
+    }
+    Costs { unknown: input.cost }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Costs>(classify)?
+}
+
+test "explicit split overrides the reported total" {
+    let result = classify(Input { cost: 10.0, split: .Some(Split { charged: 2.0, estimate: 3.0 }) })
+    assert result.charged == 2.0 && result.estimate == 3.0 && result.unknown == 0.0
+}
+
+test "missing and empty billing tables differ" {
+    assert classify(Input { model: "x/y", cost: 1.0 }).unknown == 1.0
+    assert classify(Input { model: "x/y", cost: 1.0, billing: .Some([]) }).charged == 1.0
+}

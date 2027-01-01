@@ -1,0 +1,82 @@
+namespace pilots.cut_index
+
+@derive(std.Json)
+struct Frame { note: Option<pilots.cut_named.Note> = .None, jobs: Vec<pilots.cut_jobs.Job> = [] }
+
+@derive(std.Json)
+struct Hit { id: str, at: u64, intent: Option<str>, doing: Option<str> }
+
+@derive(std.Json)
+struct Index { deliveries: Vec<Hit>, agents: Vec<Hit> }
+
+// Updating a key preserves its original insertion position in the JS map.
+fn record(mut hits: Vec<Hit>, id: str, at: u64, row: pilots.cut_named.Named) {
+    let value = Hit { id: id.clone(), at: at, intent: row.intent.clone(), doing: row.doing.clone() }
+    for i in 0..hits.len() {
+        if hits[i].id == id {
+            hits[i] = move value
+            return
+        }
+    }
+    hits.push(move value)
+}
+
+fn index(frames: Vec<Frame>) -> Index {
+    let pending = Map.new<str, Option<pilots.cut_named.Named>>()
+    let deliveries = Vec.new<Hit>()
+    let agents = Vec.new<Hit>()
+    for at in 0..frames.len() {
+        let frame = frames[at]
+        if frame.note is .Some(note) {
+            if pilots.cut_named.named(note) is .Some(rows) {
+                for row in rows { pending.insert(row.id.clone(), .Some(row.clone())) }
+            }
+            continue
+        }
+        let batch = Vec.new<Hit>()
+        for raw in frame.jobs {
+            let job = pilots.cut_jobs.classify(raw)
+            let matched: Option<pilots.cut_named.Named> = for candidate in [job.agentId.clone(), job.jobId.clone()] {
+                let .Some(key) = candidate else { continue }
+                if pending.lookup(key) is .Some(.Some(row)) { break .Some(row.clone()) }
+            } else { .None }
+            if matched is .Some(row) {
+                // Any delivery consumes the note. Only an empty task failure creates a cut.
+                pending.insert(row.id.clone(), .None)
+                if job.emptyFailure {
+                    record(mut batch, job.jobId ?? row.id, at, row)
+                    record(mut agents, row.id, at, row)
+                    continue
+                }
+            }
+            if job.task {
+                agents = [hit.clone() for hit in agents if job.agentId != .Some(hit.id.clone()) && job.jobId != .Some(hit.id.clone())]
+            }
+        }
+        for hit in batch { deliveries.push(hit.clone()) }
+    }
+    Index { deliveries: move deliveries, agents: move agents }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Vec<Frame>, Index>(index)?
+}
+
+priv fn note() -> Frame {
+    let row = pilots.cut_named.Row { id: .Some("A") }
+    Frame { note: .Some(pilots.cut_named.Note { customType: "momo-restart-turn", subagents: [row] }) }
+}
+
+priv fn failed() -> Frame {
+    let job = pilots.cut_jobs.Job { agentId: .Some("A"), jobId: .Some("J"), kind: "task", status: "failed", text: "" }
+    Frame { jobs: [job] }
+}
+
+test "a later task end clears the current mark but preserves history" {
+    let result = index([note(), failed(), failed()])
+    assert result.agents.is_empty() && result.deliveries.len() == 1 && result.deliveries[0].at == 1
+}
+test "a later note does not change a previous delivery" {
+    let result = index([failed(), note()])
+    assert result.deliveries.is_empty() && result.agents.is_empty()
+}

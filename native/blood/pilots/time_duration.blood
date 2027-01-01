@@ -1,0 +1,23 @@
+namespace pilots.time_duration
+
+pub fn duration(ms: f64) -> str {
+    if ms < 1000.0 {
+        let count = pilots.js_number.rounded(ms).to_i64()
+        return "time.millisecondsShort count=$count"
+    }
+    if ms < 60000.0 { return "time.secondsDecimalShort count=${pilots.decimal_fixed.fixed(ms / 1000.0, 1)}" }
+    let total = (ms.floor().to_u64() + 500) / 1000
+    pilots.time_elapsed.minutes_seconds(total)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<f64, str>(duration)?
+}
+
+test "1.15 seconds sits just below the decimal tie" {
+    assert duration(1150.0) == "time.secondsDecimalShort count=1.1"
+}
+
+test "rounding carries into the next minute" {
+    assert duration(119500.0) == "time.minutesSecondsShort minutes=2 seconds=0"
+}

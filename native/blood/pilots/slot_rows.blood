@@ -1,0 +1,70 @@
+namespace pilots.slot_rows
+
+@derive(std.Json)
+struct Hold {
+    kind: str,
+    slot: Option<u64> = .None,
+    @std.Json(rename: "heldMs") held: f64,
+}
+
+@derive(std.Json)
+struct Snapshot {
+    entries: Vec<Hold>,
+    @std.Json(rename: "spanMs") span: f64,
+}
+
+@derive(std.Json)
+struct Slot {
+    key: str,
+    runs: u64,
+    @std.Json(rename: "holdTotal") total: f64,
+    busy: f64,
+}
+
+fn key(hold: Hold) -> str {
+    match hold.slot {
+        .None => "${hold.kind} (single lock)",
+        .Some(number) => "${hold.kind}#$number",
+    }
+}
+
+fn rows(snapshot: Snapshot) -> Vec<Slot> {
+    // Waiting time never contributes to occupancy.
+    let entries = [pilots.lock_summary.Entry {
+        key: key(hold), waited: 0.0, held: hold.held,
+    } for hold in snapshot.entries]
+    let slots: Vec<Slot> = []
+    for row in move pilots.lock_summary.summarize(entries) {
+        slots.push(Slot {
+            key: move row.key, runs: row.runs, total: row.hold_total,
+            busy: row.hold_total / snapshot.span,
+        })
+    }
+    // LockKind and numeric slot suffixes are ASCII. Sort lexically even for #10.
+    slots.sort_by { a, b => a.key.cmp(b.key) }
+    slots
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Snapshot, Vec<Slot>>(rows)?
+}
+
+test "legacy holds are distinct from slot zero and busy can exceed one" {
+    let slots = rows(Snapshot { span: 10.0, entries: [
+        Hold { kind: "build", slot: .Some(0), held: 5.0 },
+        Hold { kind: "build", held: 1.0 },
+        Hold { kind: "build", slot: .Some(0), held: 10.0 },
+    ] })
+    assert slots[0].key == "build (single lock)"
+    assert slots[1].key == "build#0"
+    assert slots[1].runs == 2
+    assert slots[1].busy == 1.5
+}
+
+test "slot labels use lexical order" {
+    let slots = rows(Snapshot { span: 1.0, entries: [
+        Hold { kind: "vitest", slot: .Some(2), held: 1.0 },
+        Hold { kind: "vitest", slot: .Some(10), held: 0.0 },
+    ] })
+    assert slots[0].key == "vitest#10"
+}

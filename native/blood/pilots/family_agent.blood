@@ -1,0 +1,22 @@
+namespace pilots.family_agent
+
+@derive(std.Json)
+pub struct Display { state: str, folded: bool = false }
+
+pub fn display(status: str) -> Display {
+    match status {
+        "started" | "running" | "pending" => Display { state: "running" },
+        "parked" | "idle" => Display { state: "idle" },
+        "stale" => Display { state: "waiting" },
+        "failed" => Display { state: "failed" },
+        "completed" | "aborted" | "cancelled" | "restart-cut" => Display { state: "done", folded: true },
+        _ => Display { state: "done" },
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Display>(display)?
+}
+
+test "unknown remains visible" { assert !display("unknown").folded }
+test "stale needs attention" { assert display("stale").state == "waiting" }

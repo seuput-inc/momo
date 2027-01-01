@@ -1,0 +1,31 @@
+namespace pilots.side_membership
+
+@derive(std.Json)
+struct Edit { current: Vec<str>, item: str, present: bool }
+
+@derive(std.Json)
+struct Changes {
+    @std.Json(omit_empty) pinnedGroups: Option<Vec<str>> = .None,
+    @std.Json(omit_empty) pinnedSessions: Option<Vec<str>> = .None,
+    @std.Json(omit_empty) agentHidden: Option<Vec<str>> = .None
+}
+
+fn changes(e: Edit) -> Changes {
+    if e.current.contains(e.item) == e.present { return Changes {} }
+    let next = [id.clone() for id in e.current if id != e.item]
+    if e.present { next.push(e.item.clone()) }
+    Changes { pinnedGroups: .Some(next.clone()), pinnedSessions: .Some(next.clone()), agentHidden: .Some(next) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Edit, Changes>(changes)?
+}
+
+test "setting an existing pin is a no-op" {
+    assert changes(Edit { current: ["a"], item: "a", present: true }).pinnedGroups is .None
+}
+
+test "remove every copy" {
+    let result = changes(Edit { current: ["a", "b", "a"], item: "a", present: false })
+    assert result.agentHidden == .Some(["b"])
+}

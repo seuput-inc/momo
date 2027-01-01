@@ -1,0 +1,28 @@
+namespace pilots.tab_accounts
+
+@derive(std.Json)
+struct Report { active: bool = false, account: str = "" }
+
+fn accounts(reports: Vec<Report>) -> Vec<str> {
+    let seen = Set.new<str>()
+    let names = Vec.new<str>()
+    for r in reports {
+        if !r.active || r.account.is_empty() || seen.contains(r.account) { continue }
+        seen.insert(r.account.clone())
+        names.push(r.account.clone())
+    }
+    names
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Vec<Report>, Vec<str>>(accounts)?
+}
+
+test "inactive entries do not reserve a position" {
+    assert accounts([Report { account: "A" }, Report { active: true, account: "B" },
+        Report { active: true, account: "A" }, Report { active: true, account: "B" }]) == ["B", "A"]
+}
+
+test "omit missing labels but keep whitespace" {
+    assert accounts([Report { active: true }, Report { active: true, account: " " }]) == [" "]
+}

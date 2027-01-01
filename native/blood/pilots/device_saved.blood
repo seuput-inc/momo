@@ -1,0 +1,17 @@
+namespace pilots.device_saved
+
+fn saved(rows: Vec<pilots.side_alias.Entry>) -> Vec<pilots.side_alias.Entry> {
+    let valid = [row.clone() for row in rows if pilots.fold_session.valid(row.key) && pilots.device_choice.valid(row.value)]
+    [valid[i].clone() for i in pilots.fold_families.start(valid.len())..valid.len()]
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Vec<pilots.side_alias.Entry>, Vec<pilots.side_alias.Entry>>(saved)?
+}
+
+test "retain opt out" {
+    assert saved([pilots.side_alias.Entry { key: "host", value: "none" }]).len() == 1
+}
+test "reject empty id" {
+    assert saved([pilots.side_alias.Entry { key: "", value: "green" }]).is_empty()
+}

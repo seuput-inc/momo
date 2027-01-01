@@ -1,0 +1,26 @@
+namespace pilots.answer_write
+
+@derive(std.Json)
+struct Edit { answer: pilots.answer_words.Answer, multi: bool, text: str }
+
+fn write(e: Edit) -> pilots.answer_words.Answer {
+    let keep = e.multi || pilots.js_text.trim(e.text).is_empty()
+    let picks = if keep { e.answer.picks.clone() } else { Vec.new<str>() }
+    pilots.answer_words.Answer { picks, text: e.text.clone() }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Edit, pilots.answer_words.Answer>(write)?
+}
+
+test "whitespace keeps the selection and the raw input" {
+    let answer = pilots.answer_words.Answer { picks: ["A"], text: "old" }
+    let next = write(Edit { answer, multi: false, text: "  " })
+    assert next.picks == ["A"] && next.text == "  "
+}
+
+test "substantive single input replaces the pick" {
+    let answer = pilots.answer_words.Answer { picks: ["A"], text: "" }
+    let next = write(Edit { answer, multi: false, text: " B " })
+    assert next.picks.len() == 0 && next.text == " B "
+}

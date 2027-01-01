@@ -1,0 +1,50 @@
+namespace pilots.view_pan
+
+@derive(Copy, std.Json)
+struct Pan {
+    view: pilots.view_bounds.View,
+    delta: pilots.graph_camera.Point,
+    box: pilots.view_bounds.Box,
+}
+
+@derive(Copy, std.Json)
+struct Result { view: pilots.view_bounds.View, leftover: pilots.graph_camera.Point }
+
+fn pan(input: Pan) -> Result {
+    let view = input.view
+    let delta = input.delta
+    if view.scale <= 1.0 { return Result { view: view, leftover: delta } }
+    let next = pilots.view_bounds.clamp(pilots.view_bounds.View {
+        scale: view.scale, x: view.x + delta.x, y: view.y + delta.y,
+    }, input.box)
+    Result {
+        view: next,
+        leftover: pilots.graph_camera.Point {
+            x: delta.x - (next.x - view.x),
+            y: delta.y - (next.y - view.y),
+        },
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Pan, Result>(pan)?
+}
+
+test "a fitted view passes the full movement to scrolling" {
+    let result = pan(Pan {
+        view: pilots.view_bounds.View { scale: 1.0, x: 0.0, y: 0.0 },
+        delta: pilots.graph_camera.Point { x: 5.0, y: -40.0 },
+        box: pilots.view_bounds.Box { width: 400.0, height: 600.0 },
+    })
+    assert result.view.y == 0.0 && result.leftover.x == 5.0 && result.leftover.y == -40.0
+}
+
+test "movement can hit an edge on just one axis" {
+    let result = pan(Pan {
+        view: pilots.view_bounds.View { scale: 2.0, x: -380.0, y: -300.0 },
+        delta: pilots.graph_camera.Point { x: -50.0, y: 35.0 },
+        box: pilots.view_bounds.Box { width: 400.0, height: 600.0 },
+    })
+    assert result.view.x == -400.0 && result.view.y == -265.0
+    assert result.leftover.x == -30.0 && result.leftover.y == 0.0
+}

@@ -1,0 +1,22 @@
+namespace pilots.scope_sessions
+
+fn select(list: pilots.scope_projects.Listing) -> pilots.scope_projects.Selection {
+    let reuse = list.state.foreign.len() == 0
+    let indices = [i for i in 0..list.items.len() if reuse || !pilots.scope_foreign.foreign(list.state, list.items[i])]
+    pilots.scope_projects.Selection { reuse, indices: move indices }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.scope_projects.Listing, pilots.scope_projects.Selection>(select)?
+}
+
+test "sessions below foreign projects are hidden" {
+    let state = pilots.scope_foreign.State { foreign: ["/p"], worktrees: Map.new<str, str>() }
+    let list = pilots.scope_projects.Listing { state: move state, items: ["/p/sub", "/peer", "/peer"] }
+    assert select(list).indices == [1, 2]
+}
+
+test "any foreign root requires a filtered copy even without a match" {
+    let state = pilots.scope_foreign.State { foreign: ["/p"], worktrees: Map.new<str, str>() }
+    assert !select(pilots.scope_projects.Listing { state: move state, items: ["/q"] }).reuse
+}

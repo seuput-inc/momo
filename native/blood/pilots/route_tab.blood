@@ -1,0 +1,48 @@
+namespace pilots.route_tab
+
+@derive(std.Json)
+pub struct Destination { backend: pilots.route_provider.Backend, customBaseUrl: Option<str> = .None }
+
+@derive(std.Json)
+struct Query {
+    destination: Destination, provider: Option<str> = .None, omitted: bool, aliases: Map<str, str>,
+}
+
+@derive(std.Json)
+pub struct Tab { endpoint: Option<str>, tab: str }
+
+fn endpoint(raw: Option<str>) -> Option<str> {
+    let .Some(value) = raw else { return .None }
+    let url = pilots.js_text.trim(value)
+    let end = url.len()
+    while end > 0 && url.byte(end - 1) == 47 { end -= 1 }
+    if end == 0 { return .None }
+    .Some(url[0..end].clone())
+}
+
+pub fn resolve(dest: Destination, provider: Option<str>, omitted: bool, aliases: Map<str, str>) -> Tab {
+    let backend = dest.backend
+    let .Some(url) = endpoint(dest.customBaseUrl) else {
+        let company = pilots.route_provider.resolve(backend, provider, aliases).company
+        return Tab { endpoint: .None, tab: move company }
+    }
+    // Template interpolation spells an absent argument differently from null.
+    let route = if backend.kind == "omp" {
+        let name = if omitted { "undefined" } else { (provider ?? "null").clone() }
+        "omp:$name"
+    } else { pilots.registry_backend.key(backend) }
+    Tab { endpoint: .Some(url.clone()), tab: "$route@$url" }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, Tab>({ q => resolve(q.destination, q.provider, q.omitted, q.aliases) })?
+}
+
+test "strip trailing slashes after trimming" {
+    assert endpoint(.Some("  demo//v1///　")) == .Some("demo//v1")
+    assert endpoint(.Some("///")) == .None
+}
+test "custom destinations retain the stock provider name" {
+    let dest = Destination { backend: pilots.route_provider.Backend { kind: "omp" }, customBaseUrl: .Some("demo/") }
+    assert resolve(dest, .Some("open_ai"), false, Map.new<str, str>()).tab == "omp:open_ai@demo"
+}

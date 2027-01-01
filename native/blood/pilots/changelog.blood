@@ -1,0 +1,51 @@
+namespace pilots.changelog
+
+fn list_item(line: str) -> bool {
+    line.len() > 1 && (line.starts_with("-") || line.starts_with("*")) &&
+        pilots.js_text.whitespace(std.text.decode_char(line, 1).c)
+}
+
+fn summary(notes: str) -> str {
+    let lines: Vec<str> = []
+    let heading = false
+    for raw in notes.split("\n") {
+        let line = pilots.js_text.trim(raw)
+        if line.is_empty() {
+            if !lines.is_empty() { break }
+            heading = false
+            continue
+        }
+        if heading { continue }
+        if lines.is_empty() {
+            if line.starts_with("#") {
+                heading = true
+                continue
+            }
+            if list_item(line) {
+                lines.push(move line)
+                break
+            }
+        }
+        lines.push(move line)
+    }
+    let joined = std.text.join(lines, " ")
+    // A marker on a line by itself only acquires a space after joining.
+    let body = if list_item(joined) {
+        pilots.js_text.trim(joined[1..joined.len()])
+    } else { move joined }
+    pilots.js_text.trim(body.replace("**", "").replace("`", ""))
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, str>(summary)?
+}
+
+test "skip heading blocks and join paragraph lines" {
+    assert summary("## v1\r\nignored\r\n\r\n**빠른**\n`Momo`\n\nnext") == "빠른 Momo"
+    assert summary("# heading only") == ""
+}
+
+test "keep one list item and preserve non-list prefixes" {
+    assert summary("*　첫 항목\n* next") == "첫 항목"
+    assert summary("-flag\nmore") == "-flag more"
+}

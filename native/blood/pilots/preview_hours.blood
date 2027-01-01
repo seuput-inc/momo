@@ -1,0 +1,17 @@
+namespace pilots.preview_hours
+
+fn hours(value: Option<f64>) -> f64 {
+    pilots.js_number.rounded(value ?? 4.0).max(1.0).min(168.0)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.Malformed, std.sys.IoError, std.json.Bad } {
+    pilots.batch<Option<f64>, f64>(hours)?
+}
+
+test "missing uses the default while zero clamps to one hour" {
+    assert hours(.None) == 4.0 && hours(.Some(0.0)) == 1.0
+}
+
+test "round ties up and cap at one week" {
+    assert hours(.Some(1.5)) == 2.0 && hours(.Some(168.5)) == 168.0
+}

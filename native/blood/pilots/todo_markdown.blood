@@ -1,0 +1,45 @@
+namespace pilots.todo_markdown
+
+@derive(std.Json)
+struct Task { content: str, status: str }
+
+@derive(std.Json)
+struct Phase { name: str, tasks: Vec<Task> }
+
+fn item(task: Task) -> str {
+    let text = task.content
+    if task.status == "completed" { return "- [x] $text" }
+    if task.status == "abandoned" { return "- [ ] ~~$text~~ _(abandoned)_" }
+    if task.status == "in_progress" { return "- [ ] $text _(in progress)_" }
+    if task.status == "blocked" { return "- [ ] $text _(blocked)_" }
+    "- [ ] $text"
+}
+
+fn markdown(phases: Vec<Phase>) -> str {
+    let lines: Vec<str> = ["# Todos", ""]
+    for phase in phases {
+        lines.push("## ${phase.name}")
+        lines.push("")
+        for task in phase.tasks { lines.push(item(task)) }
+        lines.push("")
+    }
+    // The fixed heading has no leading whitespace, so trim matches JS trimEnd.
+    pilots.js_text.trim(std.text.join(lines, "\n"))
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Vec<Phase>, str>(markdown)?
+}
+
+test "trim trailing blanks even without tasks" {
+    assert markdown([]) == "# Todos"
+    assert markdown([Phase { name: "준비 ", tasks: [] }]) == "# Todos\n\n## 준비"
+}
+
+test "completed and abandoned tasks use different boxes and markup" {
+    let phases: Vec<Phase> = [Phase { name: "Plan", tasks: [
+        Task { status: "completed", content: "a" },
+        Task { status: "abandoned", content: "b" },
+    ] }]
+    assert markdown(phases) == "# Todos\n\n## Plan\n\n- [x] a\n- [ ] ~~b~~ _(abandoned)_"
+}

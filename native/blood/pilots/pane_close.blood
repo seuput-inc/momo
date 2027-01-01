@@ -1,0 +1,52 @@
+namespace pilots.pane_close
+
+@derive(std.Json)
+struct Close { layout: pilots.pane_list.Layout, closed: str, listed: Vec<str>, fallback: str }
+
+// Record the original sibling subtree before collapsing empty branches.
+fn prune(node: pilots.pane_list.Tree, input: Close, mut beside: Vec<str>) -> pilots.pane_list.Tree {
+    if node.children.len() != 2 {
+        if node.id == input.closed || !input.listed.contains(node.id) { return pilots.pane_list.Tree {} }
+        return node.clone()
+    }
+    for i in 0..node.children.len() {
+        if node.children[i].id == input.layout.focus {
+            for id in pilots.pane_list.ids(node.children[1 - i]) { beside.push(id.clone()) }
+        }
+    }
+    let a = prune(node.children[0], input, mut beside)
+    let b = prune(node.children[1], input, mut beside)
+    if a.id.is_empty() && a.children.is_empty() { return b }
+    if b.id.is_empty() && b.children.is_empty() { return a }
+    pilots.pane_list.Tree { direction: node.direction.clone(), children: [move a, move b] }
+}
+
+fn close(input: Close) -> pilots.pane_list.Layout {
+    if input.layout.focus.is_empty() { return input.layout.clone() }
+    let beside = Vec.new<str>()
+    let root = prune(input.layout.root, input, mut beside)
+    let left = pilots.pane_list.ids(root)
+    if left.is_empty() { return pilots.pane_list.only(input.fallback) }
+    let focus = input.layout.focus.clone()
+    if !left.contains(focus) {
+        focus = left[0].clone()
+        for id in beside {
+            if left.contains(id) { focus = id.clone(); break }
+        }
+    }
+    pilots.pane_list.Layout { root: move root, focus: move focus }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Close, pilots.pane_list.Layout>(close)?
+}
+
+test "closing the last pane uses the fallback" {
+    let result = close(Close { layout: pilots.pane_list.only("a"), closed: "a", listed: ["a"], fallback: "b" })
+    assert result.focus == "b" && result.root.id == "b"
+}
+
+test "an already empty layout stays empty" {
+    let result = close(Close { layout: pilots.pane_list.only(""), closed: "a", listed: [], fallback: "b" })
+    assert result.focus.is_empty()
+}

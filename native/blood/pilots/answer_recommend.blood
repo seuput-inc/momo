@@ -1,0 +1,33 @@
+namespace pilots.answer_recommend
+
+@derive(std.Json)
+struct Suggestion {
+    answer: pilots.answer_words.Answer,
+    multi: bool, options: Vec<str>, recommended: Option<u64>
+}
+
+fn apply(s: Suggestion) -> pilots.answer_words.Answer {
+    let index = s.recommended ?? s.options.len()
+    if index >= s.options.len() { return s.answer.clone() }
+    let label = s.options[index]
+    if label.is_empty() { return s.answer.clone() }
+    if !s.multi { return pilots.answer_words.Answer { picks: [label.clone()], text: "" } }
+    let next = s.answer.clone()
+    if !next.picks.contains(label) { next.picks.push(label.clone()) }
+    next
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Suggestion, pilots.answer_words.Answer>(apply)?
+}
+
+test "multi does not duplicate a recommendation" {
+    let answer = pilots.answer_words.Answer { picks: ["A"], text: "note" }
+    let next = apply(Suggestion { answer, multi: true, options: ["A"], recommended: .Some(0) })
+    assert next.picks == ["A"] && next.text == "note"
+}
+
+test "out of range preserves free text" {
+    let answer = pilots.answer_words.Answer { picks: [], text: "note" }
+    assert apply(Suggestion { answer, multi: false, options: [], recommended: .Some(0) }).text == "note"
+}

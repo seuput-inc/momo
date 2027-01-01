@@ -1,0 +1,37 @@
+namespace pilots.owner_root
+
+@derive(std.Json)
+pub struct Query { root: str, cwd: str, windows: bool = false }
+
+pub fn separator(key: str) -> str {
+    if key.starts_with("/") { "/" } else { "\\" }
+}
+
+pub fn boundary(q: Query) -> Option<u64> {
+    if q.root.is_empty() || q.cwd.is_empty() { return .None }
+    let path = pilots.session_path.key(q.cwd, q.windows)
+    for root in pilots.legacy_roots.expand(q.root, true) {
+        let base = pilots.session_path.key(root, q.windows)
+        if path == base { return .Some(base.len()) }
+        let sep = separator(base)
+        let prefix = if base.ends_with(sep) { base.clone() } else { "${base}${sep}" }
+        if path.starts_with(prefix) && !path[prefix.len()..path.len()].clone().split(sep).contains("..") {
+            return .Some(base.len())
+        }
+    }
+    .None
+}
+
+fn inside(q: Query) -> bool { boundary(q) is .Some(_) }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, bool>(inside)?
+}
+
+test "a legacy sibling is managed" {
+    assert inside(Query { root: "/u/.momo/bots", cwd: "/u/.omp/bots/b" })
+}
+
+test "unresolved parents cannot prove ownership" {
+    assert !inside(Query { root: "/bots", cwd: "/bots/a/../b" })
+}

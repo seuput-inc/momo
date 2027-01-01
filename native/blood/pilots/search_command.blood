@@ -1,0 +1,38 @@
+namespace pilots.search_command
+
+@derive(std.Json)
+struct Command { name: str, label: str, aliases: Vec<str> = [], description: str = "" }
+
+@derive(std.Json)
+struct Request { query: str, command: Command }
+
+@derive(Copy, std.Json)
+struct Match { tier: u64 = 0, descriptionTier: u64 = 0, score: u64 = 0 }
+
+fn evaluate(r: Request) -> Option<Match> {
+    let query = pilots.query_clean.clean(r.query)
+    if query.is_empty() { return .Some(Match {}) }
+    let best = pilots.search_tier.Hit {}
+    let targets: Vec<str> = [r.command.label.clone(), r.command.name.clone()]
+    for alias in r.command.aliases { targets.push(alias.clone()) }
+    for target in targets {
+        let hit = pilots.search_tier.best(query, target)
+        if hit.tier > best.tier || (hit.tier == best.tier && hit.score > best.score) { best = hit }
+    }
+    let description = pilots.search_tier.best(query, r.command.description)
+    let secondary: u64 = if description.tier >= 2 { description.tier } else { 0 }
+    if best.tier == 0 && secondary == 0 { return .None }
+    .Some(Match { tier: best.tier, score: best.score, descriptionTier: secondary })
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Request, Option<Match>>(evaluate)?
+}
+
+test "fuzzy description alone is insufficient" {
+    assert evaluate(Request { query: "abc", command: Command { name: "x", label: "x", description: "a-b-c" } }) is .None
+}
+
+test "an empty query retains the command" {
+    assert evaluate(Request { query: "///", command: Command { name: "x", label: "x" } }) is .Some(_)
+}

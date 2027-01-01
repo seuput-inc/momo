@@ -1,0 +1,39 @@
+namespace pilots.room_lookup
+
+@derive(std.Json)
+struct Ref { id: str, @std.Json(omit_empty) device: Option<str> = .None }
+
+@derive(std.Json)
+struct Lookup { rooms: Vec<Ref>, target: Ref }
+
+@derive(std.Json)
+struct ResultRow { key: str, index: Option<u64>, target: Ref }
+
+fn key(r: Ref) -> str {
+    let device = r.device ?? ""
+    if device.is_empty() { return r.id.clone() }
+    "${device}\0${r.id}"
+}
+
+fn lookup(q: Lookup) -> ResultRow {
+    let wanted = key(q.target)
+    let index: Option<u64> = .None
+    for i in 0..q.rooms.len() {
+        if key(q.rooms[i]) == wanted { index = .Some(i); break }
+    }
+    let target = q.target.clone()
+    if target.device == .Some("") { target.device = .None }
+    ResultRow { key: wanted, index, target }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Lookup, ResultRow>(lookup)?
+}
+
+test "remote keys distinguish identical ids" {
+    assert key(Ref { id: "x", device: .Some("d") }) == "d\0x"
+}
+
+test "first matching room wins" {
+    assert lookup(Lookup { rooms: [Ref { id: "a" }, Ref { id: "a" }], target: Ref { id: "a" } }).index == .Some(0)
+}

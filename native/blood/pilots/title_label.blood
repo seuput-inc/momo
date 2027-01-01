@@ -1,0 +1,23 @@
+namespace pilots.title_label
+
+@derive(std.Json)
+struct Label { title: str, autoTitle: Option<str> = .None, fallback: str }
+
+fn label(q: Label) -> str {
+    let shown = pilots.title_shown.shown(q.title)
+    if shown.is_empty() { return q.fallback.clone() }
+    // The display helper sends the already shown stored name through title parts.
+    let names = pilots.title_parts.Names { title: shown, autoTitle: q.autoTitle.clone() }
+    pilots.title_join.join(pilots.title_parts.parts(names))
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Label, str>(label)?
+}
+
+test "automatic title stays off a prompt" {
+    assert label(Label { title: "Title:", autoTitle: .Some("auto"), fallback: "first" }) == "first"
+}
+test "nested title prefix" {
+    assert label(Label { title: "Title: Title: one", autoTitle: .Some("one"), fallback: "" }) == "one"
+}

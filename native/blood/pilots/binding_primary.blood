@@ -1,0 +1,26 @@
+namespace pilots.binding_primary
+
+@derive(std.Json)
+struct Input { action: pilots.binding_defaults.Action, platform: str, keys: Vec<str> }
+
+fn primary(q: Input) -> str {
+    if !q.keys.is_empty() { return q.keys[0].clone() }
+    let keys = pilots.binding_defaults.defaults(pilots.binding_defaults.Input {
+        action: q.action.clone(), platform: q.platform.clone(),
+    })
+    if keys.is_empty() { return "" }
+    keys[0].clone()
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, str>(primary)?
+}
+
+test "first override stays literal" {
+    let a = pilots.binding_defaults.Action { id: "a", defaults: ["⌘B"] }
+    assert primary(Input { action: a, platform: "windows", keys: ["⌘A", "⌃Z"] }) == "⌘A"
+}
+test "empty override falls back" {
+    let a = pilots.binding_defaults.Action { id: "a", defaults: ["⌘B"] }
+    assert primary(Input { action: a, platform: "windows", keys: [] }) == "⌃B"
+}

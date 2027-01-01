@@ -1,0 +1,62 @@
+namespace pilots.home_order
+
+@derive(std.Json)
+struct Item {
+    id: str, number: u64, status: str, work: Option<str> = .None,
+    landing: str = "", stage: Option<str> = .None, until: Option<i64> = .None, paused: bool = false
+}
+
+@derive(std.Json)
+struct List { now: i64, rows: Vec<Item> }
+
+struct Place { done: bool, rank: u64, wake: i64, key: Vec<u16> }
+
+fn place(row: Item, now: i64) -> Place {
+    let work = pilots.board_work.resolve(pilots.board_work.State {
+        status: row.status.clone(), work: row.work.clone(), stage: row.stage.clone(), landing: row.landing.clone()
+    })
+    let wake = if row.status != "done" && pilots.item_activity.snoozed(row.until, now) {
+        row.until ?? 0
+    } else { 0 }
+    let done = work == .Some("done") || (row.status == "done" && work != .Some("merge"))
+    let rank = pilots.home_rank.rank(pilots.board_group.Row {
+        status: row.status.clone(), work, snoozed: wake > 0, paused: row.paused
+    }) ?? 21
+    Place { done, rank, wake, key: std.utf16.utf8_to_utf16(row.id) }
+}
+
+fn order(list: List) -> Vec<u64> {
+    let indices = [i for i in 0..list.rows.len() if list.rows[i].status != "canceled"]
+    let positions = [place(row, list.now) for row in list.rows]
+    indices.sort_by { i, j =>
+        let a = positions[i]
+        let b = positions[j]
+        let x = list.rows[i]
+        let y = list.rows[j]
+        if a.rank != b.rank { a.rank.cmp(b.rank) }
+        else if a.wake != b.wake { a.wake.cmp(b.wake) }
+        else if x.number == y.number { std.slice.cmp(a.key, b.key) }
+        else if a.done { y.number.cmp(x.number) }
+        else { x.number.cmp(y.number) }
+    }
+    indices
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<List, Vec<u64>>(order)?
+}
+
+test "done runs newest first without canceled items" {
+    assert order(List { now: 1, rows: [
+        Item { id: "a", number: 1, status: "done" },
+        Item { id: "b", number: 2, status: "canceled" },
+        Item { id: "c", number: 3, status: "done" }
+    ] }) == [2, 0]
+}
+
+test "earlier wake precedes lower number" {
+    assert order(List { now: 1, rows: [
+        Item { id: "a", number: 1, status: "waiting", until: .Some(3) },
+        Item { id: "b", number: 2, status: "waiting", until: .Some(2) }
+    ] }) == [1, 0]
+}

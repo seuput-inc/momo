@@ -1,0 +1,50 @@
+namespace pilots.registry_groups
+
+@derive(std.Json)
+struct Query { accounts: Vec<pilots.registry_models.Account>, hint: pilots.registry_sources.Hints }
+
+@derive(std.Json)
+struct Member { index: u64, routes: Vec<str> }
+
+@derive(std.Json)
+struct Group { company: str, members: Vec<Member> }
+
+// Use the original positions as account identities, independent of display labels.
+fn group(q: Query) -> Vec<Group> {
+    let groups = Vec.new<Group>()
+    let slots = Map.new<str, u64>()
+    for i in 0..q.accounts.len() {
+        for entry in pilots.registry_sources.companies(q.accounts[i], q.hint) {
+            let slot = slots.lookup(entry.company) ?? groups.len()
+            if slot == groups.len() {
+                slots.insert(entry.company.clone(), slot)
+                groups.push(Group { company: entry.company.clone(), members: [] })
+            }
+            groups[slot].members.push(Member { index: i, routes: entry.routes.clone() })
+        }
+    }
+    groups
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, Vec<Group>>(group)?
+}
+
+priv fn sample(id: str, routes: Vec<str>) -> pilots.registry_models.Account {
+    pilots.registry_models.Account { id: id.clone(), enabled: false, cachedModels: [],
+        backend: pilots.route_provider.Backend { kind: "omp" }, ompProviders: .Some(routes.clone()) }
+}
+
+test "shared companies keep each account's own ordered routes" {
+    let aliases = Map.new<str, str>()
+    aliases.insert("a", "b")
+    let hint = pilots.registry_sources.Hints { entries: [], aliases: move aliases }
+    let result = group(Query { accounts: [sample("z", ["a", "b", "a"]), sample("y", ["b"])], hint: move hint })
+    assert result.len() == 1 && result[0].members.len() == 2
+    assert result[0].members[0].routes == ["a", "b"] && result[0].members[1].routes == ["b"]
+}
+test "company order follows first appearance across accounts" {
+    let hint = pilots.registry_sources.Hints { entries: [], aliases: Map.new<str, str>() }
+    let result = group(Query { accounts: [sample("x", ["z"]), sample("y", ["a", "z"])], hint: move hint })
+    assert result[0].company == "z" && result[1].company == "a" && result[0].members[1].index == 1
+}

@@ -1,0 +1,34 @@
+namespace pilots.registry_enabled
+
+@derive(std.Json)
+struct Query { accounts: Vec<pilots.registry_models.Account>, gated: Vec<str> }
+
+@derive(std.Json)
+struct Entry { id: str, result: pilots.registry_models.Result }
+
+fn enabled(q: Query) -> Vec<Entry> {
+    let rows = Vec.new<Entry>()
+    for account in q.accounts {
+        if !account.enabled { continue }
+        rows.push(Entry { id: account.id.clone(), result: pilots.registry_models.serve(account, q.gated) })
+    }
+    rows
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, Vec<Entry>>(enabled)?
+}
+
+priv fn sample(id: str, active: bool) -> pilots.registry_models.Account {
+    pilots.registry_models.Account {
+        id: id.clone(), enabled: active, backend: pilots.route_provider.Backend { kind: "omp" }, cachedModels: [],
+    }
+}
+
+test "enabled accounts retain registry order even with empty catalogs" {
+    let rows = enabled(Query { accounts: [sample("z", true), sample("b", false), sample("a", true)], gated: [] })
+    assert rows.len() == 2 && rows[0].id == "z" && rows[1].id == "a"
+}
+test "a disabled account contributes no entry" {
+    assert enabled(Query { accounts: [sample("a", false)], gated: [] }).is_empty()
+}

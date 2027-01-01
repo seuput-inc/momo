@@ -1,0 +1,26 @@
+namespace pilots.usage_suppress
+
+@derive(std.Json)
+pub struct State { state: str, message: str = "" }
+
+@derive(std.Json)
+pub struct Input { state: State, windows: Vec<pilots.usage_window.Window> }
+
+pub fn suppress(q: Input) -> bool {
+    if q.state.state != "refresh_failed" { return false }
+    let entry = pilots.usage_window.Entry { primary: .None, windows: q.windows.clone() }
+    pilots.usage_window.choose(entry).measured && !pilots.usage_permanent.permanent(q.state.message)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, bool>(suppress)?
+}
+
+test "zero usage is measured" {
+    let state = State { state: "refresh_failed", message: "timeout" }
+    assert suppress(Input { state, windows: [pilots.usage_window.Window { id: "x", used: .Some(0.0) }] })
+}
+test "status alone cannot hide a failed refresh" {
+    let state = State { state: "refresh_failed", message: "429" }
+    assert !suppress(Input { state, windows: [pilots.usage_window.Window { id: "x" }] })
+}

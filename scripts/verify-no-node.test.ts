@@ -192,6 +192,20 @@ describe("artifactProblems", () => {
 		expect(executableOf(win)).toBe(path.join(win, "Momo.exe"));
 	});
 
+	it("uses both supplied package paths and keeps the recursive checks", () => {
+		const root = folder();
+		const resources = path.join(root, "assets");
+		const executable = path.join(root, "shell");
+		fs.mkdirSync(resources);
+		const layout = { resources, executable };
+		expect(artifactProblems(root, layout)).toEqual([`missing app executable: ${executable}`]);
+		file(executable);
+		expect(artifactProblems(root, layout)).toEqual([]);
+		const node = path.join(resources, "node");
+		fs.mkdirSync(node);
+		expect(artifactProblems(root, layout)).toEqual([`Node's runtime folder is packed: ${node}`]);
+	});
+
 	it("checks Windows artifact names without relying on the verifier's filesystem case rules", () => {
 		const root = folder();
 		const resources = path.join(root, "resources");

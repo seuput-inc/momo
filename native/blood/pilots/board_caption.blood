@@ -1,0 +1,40 @@
+namespace pilots.board_caption
+
+@derive(std.Json)
+struct Caption { display: str, label: str, reason: Option<str> }
+
+fn explanation(r: pilots.board_group.Row) -> Option<str> {
+    // A pause explanation ignores the independent snooze clock.
+    let active = r.clone()
+    active.snoozed = false
+    let status = pilots.board_group.group(active)
+    if r.status == "working" && r.paused && status == "waiting" { return .Some("bots.items.paused") }
+    if r.work == .Some("starting") { return .Some("bots.inspector.itemStarting") }
+    if r.work == .Some("queued") { return .Some("bots.items.queued") }
+    if (status == "done" || status == "merge") && r.landing == "unknown" { return .Some("bots.items.landing.unknown") }
+    if status == "done" && r.landing == "unpublished" { return .Some("bots.items.landing.unpublished") }
+    if status == "working" && r.work is .None && !r.workerPresence.is_empty() {
+        return .Some("bots.items.worker.${r.workerPresence}")
+    }
+    .None
+}
+
+fn caption(r: pilots.board_group.Row) -> Caption {
+    let group = pilots.board_group.group(r)
+    let display = if group == "needs_you" { "waiting" } else { group.clone() }
+    let label = if display == "canceled" { "" } else { "bots.items.status.${display}" }
+    Caption { display, label, reason: explanation(r) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.board_group.Row, Caption>(caption)?
+}
+
+test "questions display as waiting" {
+    assert caption(pilots.board_group.Row { status: "needs_you" }).label == "bots.items.status.waiting"
+}
+
+test "a snoozed review is not explained by pause" {
+    let result = caption(pilots.board_group.Row { status: "working", work: .Some("review"), paused: true, snoozed: true })
+    assert result.display == "waiting" && result.reason == .None
+}

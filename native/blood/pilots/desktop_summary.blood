@@ -1,0 +1,52 @@
+namespace pilots.desktop_summary
+
+@derive(std.Json)
+struct Args {
+    app: str = "", ref_id: str = "", ref: str = "", text: str = "", value: str = "",
+    combo: str = "", keys: str = "", key: str = "", name: str = "", window_id: str = "",
+}
+
+fn first(a: str, b: str) -> str { if a.is_empty() { b.clone() } else { a.clone() } }
+
+fn field(mut out: Vec<u16>, text: str) {
+    if text.is_empty() { return }
+    if !out.is_empty() { out.push(32) }
+    for unit in std.utf16.utf8_to_utf16(text) { out.push(unit) }
+}
+
+fn summary(q: Args) -> Vec<u16> {
+    let out = Vec.new<u16>()
+    field(mut out, q.app)
+    let target = first(q.ref_id, q.ref)
+    if !target.is_empty() && !target.starts_with("@") { field(mut out, "@$target") }
+    else { field(mut out, target) }
+    let typed = pilots.one_line.line(first(q.text, q.value))
+    if !typed.is_empty() {
+        field(mut out, "“")
+        // Preserve JS slice even when it cuts a surrogate pair.
+        let units = std.utf16.utf8_to_utf16(typed)
+        for i in 0..units.len() {
+            if i == 40 {
+                out.push(8230)
+                break
+            }
+            out.push(units[i])
+        }
+        out.push(8221)
+    }
+    field(mut out, first(q.combo, first(q.keys, q.key)))
+    field(mut out, q.name)
+    field(mut out, q.window_id)
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Args, Vec<u16>>(summary)?
+}
+
+test "first reference wins" {
+    assert summary(Args { ref_id: "e1", ref: "@e2" }) == std.utf16.utf8_to_utf16("@e1")
+}
+test "collapse typed whitespace" {
+    assert summary(Args { text: " one\n two " }) == std.utf16.utf8_to_utf16("“one two”")
+}

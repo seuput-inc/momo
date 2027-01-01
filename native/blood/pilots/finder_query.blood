@@ -1,0 +1,65 @@
+namespace pilots.finder_query
+
+@derive(std.Json)
+pub struct Query { text: str = "", repo: Vec<str> = [], path: Vec<str> = [] }
+
+fn bare_end(text: str, start: u64) -> u64 {
+    let i = start
+    while i < text.len() {
+        let ch = std.text.decode_char(text, i)
+        if pilots.js_text.whitespace(ch.c) { break }
+        i += ch.len
+    }
+    i
+}
+
+pub fn parse(text: str) -> Query {
+    let query = Query {}
+    let lower = std.text.ascii_lower_str(text)
+    let i: u64 = 0
+    while i < text.len() {
+        let ch = std.text.decode_char(text, i)
+        if pilots.js_text.whitespace(ch.c) { i += ch.len; continue }
+        let tail = lower[i..lower.len()]
+        let repo = tail.starts_with("repo:")
+        let operator = repo || tail.starts_with("path:")
+        let at = if operator { i + 5 } else { i }
+        let start = at
+        let end = at
+        if at < text.len() && (text.byte(at) == 34 || text.byte(at) == 39) {
+            for j in (at + 1)..text.len() {
+                if text.byte(j) == text.byte(at) {
+                    start = at + 1
+                    end = j
+                    break
+                }
+            }
+        }
+        if start == at { end = bare_end(text, at) }
+        let next = if start == at { end } else { end + 1 }
+        if operator {
+            let term = pilots.js_text.trim(lower[start..end])
+            if !term.is_empty() {
+                if repo { query.repo.push(move term) } else { query.path.push(move term) }
+            }
+        } else {
+            if !query.text.is_empty() { query.text.push(" ") }
+            query.text.push(text[i..next])
+        }
+        i = next
+    }
+    query
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Query>(parse)?
+}
+
+test "quoted operands can touch the next token" {
+    let q = parse("RePo:'A B'path:한 myrepo:X")
+    assert q.repo == ["a b"] && q.path == ["한"] && q.text == "myrepo:X"
+}
+test "unclosed quotes fall back to bare tokens" {
+    let q = parse("path:'ABC next repo:")
+    assert q.path == ["'abc"] && q.text == "next" && q.repo.is_empty()
+}

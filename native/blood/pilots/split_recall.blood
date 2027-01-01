@@ -1,0 +1,31 @@
+namespace pilots.split_recall
+
+@derive(std.Json)
+struct Result { split: Option<pilots.split_inventory.Node>, rest: Vec<pilots.split_inventory.Node> }
+
+fn recall(q: pilots.split_owner.Input) -> Result {
+    let .Some(slot) = pilots.split_owner.index(q) else {
+        return Result { split: .None, rest: q.splits.clone() }
+    }
+    let rest = Vec.new<pilots.split_inventory.Node>()
+    for i in 0..q.splits.len() {
+        if i != slot { rest.push(q.splits[i].clone()) }
+    }
+    Result { split: .Some(q.splits[slot].clone()), rest: move rest }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.split_owner.Input, Result>(recall)?
+}
+
+test "empty recall" {
+    assert recall(pilots.split_owner.Input { splits: [], tab: "a" }).split is .None
+}
+test "recall takes both panes out of storage" {
+    let root = pilots.split_inventory.Node { axis: "rows", ratio: 0.4, children: [
+        pilots.split_inventory.Node { pane: .Some(pilots.split_placement.Leaf { tab: "a" }) },
+        pilots.split_inventory.Node { pane: .Some(pilots.split_placement.Leaf { tab: "b" }) },
+    ] }
+    let result = recall(pilots.split_owner.Input { splits: [root], tab: "b" })
+    assert result.rest.is_empty() && result.split is .Some(node) && node.children.len() == 2
+}

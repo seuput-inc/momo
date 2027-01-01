@@ -1,0 +1,20 @@
+namespace pilots.chord_serialize
+
+pub fn serialize(c: pilots.chord_parse.Chord) -> str {
+    let out = ""
+    if c.alt { out.push("⌥") }
+    if c.shift { out.push("⇧") }
+    if c.ctrl { out.push("⌃") }
+    if c.meta { out.push("⌘") }
+    out.push(c.key)
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.chord_parse.Chord, str>(serialize)?
+}
+
+test "option before control" {
+    assert serialize(pilots.chord_parse.Chord { ctrl: true, alt: true, key: "A" }) == "⌥⌃A"
+}
+test "literal base" { assert serialize(pilots.chord_parse.Chord { key: "+" }) == "+" }

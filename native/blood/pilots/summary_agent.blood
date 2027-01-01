@@ -1,0 +1,41 @@
+namespace pilots.summary_agent
+
+@derive(std.Json)
+struct Agent {
+    id: str, index: u64, agent: str, status: str, startedAt: i64,
+    agentSource: str = "", title: str = "", parentToolCallId: str = "",
+    parentSubagentId: str = "", kind: str = "", sessionFile: str = ""
+}
+
+@derive(std.Json)
+struct Snapshot {
+    id: str, index: u64, agent: str, status: str, lastUpdate: i64,
+    @std.Json(omit_empty) agentSource: str,
+    @std.Json(omit_empty) description: str,
+    @std.Json(omit_empty) parentToolCallId: str,
+    @std.Json(omit_empty) parentSubagentId: str,
+    @std.Json(omit_empty) kind: str,
+    @std.Json(omit_empty) sessionFile: str
+}
+
+fn snapshot(a: Agent) -> Snapshot {
+    Snapshot {
+        id: a.id.clone(), index: a.index, agent: a.agent.clone(), status: a.status.clone(),
+        lastUpdate: a.startedAt, agentSource: a.agentSource.clone(), description: a.title.clone(),
+        parentToolCallId: a.parentToolCallId.clone(), parentSubagentId: a.parentSubagentId.clone(),
+        kind: a.kind.clone(), sessionFile: a.sessionFile.clone()
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Agent, Snapshot>(snapshot)?
+}
+
+test "the row title becomes the description" {
+    assert snapshot(Agent { id: "x", index: 0, agent: "a", status: "running", startedAt: 1,
+        title: "check" }).description == "check"
+}
+
+test "last update comes from the start time" {
+    assert snapshot(Agent { id: "x", index: 0, agent: "a", status: "waiting", startedAt: 7 }).lastUpdate == 7
+}

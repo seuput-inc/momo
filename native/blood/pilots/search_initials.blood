@@ -1,0 +1,30 @@
+namespace pilots.search_initials
+
+pub const INITIALS: str = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+
+pub fn syllable(c: u32) -> Option<u64> {
+    if c < 0xac00 || c > 0xd7a3 { return .None }
+    .Some(c.to_u64() - 0xac00)
+}
+
+pub fn initial(index: u64) -> str {
+    // Each compatibility consonant occupies three UTF-8 bytes.
+    let offset = (index / 588) * 3
+    INITIALS[offset..offset + 3].clone()
+}
+
+pub fn initials(text: str) -> str {
+    let out = ""
+    for c in std.text.ascii_lower_str(text).chars() {
+        if syllable(c) is .Some(index) { out.push(initial(index)) }
+        else { out.push_char(c) }
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, str>(initials)?
+}
+
+test "first and last syllables" { assert initials("가힣") == "ㄱㅎ" }
+test "keep isolated clusters" { assert initials("ㄺ ABC 한글") == "ㄺ abc ㅎㄱ" }

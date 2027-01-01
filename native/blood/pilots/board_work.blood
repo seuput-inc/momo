@@ -1,0 +1,33 @@
+namespace pilots.board_work
+
+@derive(std.Json)
+pub struct State { status: str, work: Option<str> = .None, stage: Option<str> = .None, landing: str = "" }
+
+pub fn resolve(s: State) -> Option<str> {
+    if s.status == "done" && s.landing == "pending" { return .Some("merge") }
+    if s.status != "working" { return s.work.clone() }
+    if s.stage == .Some("review") && s.work == .Some("reviewing") { return s.work.clone() }
+    let phase = if s.stage is .Some { s.stage.clone() } else { s.work.clone() }
+    if phase == .Some("merge") && (s.landing == "published" || s.landing == "unpublished" || s.landing == "merged" || s.landing == "none") {
+        return .Some("done")
+    }
+    phase
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<State, Option<str>>(resolve)?
+}
+
+test "active review retains the live state" {
+    assert resolve(State { status: "working", stage: .Some("review"), work: .Some("reviewing") }) == .Some("reviewing")
+}
+
+test "only work in progress takes a stage" {
+    assert resolve(State { status: "working", stage: .Some("merge") }) == .Some("merge")
+    assert resolve(State { status: "done", stage: .Some("merge") }) == .None
+}
+
+test "pending and published landings reconcile opposite stages" {
+    assert resolve(State { status: "done", landing: "pending" }) == .Some("merge")
+    assert resolve(State { status: "working", stage: .Some("merge"), landing: "merged" }) == .Some("done")
+}

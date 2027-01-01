@@ -1,0 +1,28 @@
+namespace pilots.display_period
+
+// The fixture translator prefixes requests to distinguish them from literal labels.
+pub fn period(w: pilots.usage_window.Window) -> str {
+    match w.kind {
+        "five_hour" => { return "@usageView.window.fiveHour" },
+        "daily" => { return "@usageView.window.daily" },
+        "weekly" => { return "@usageView.window.weekly" },
+        "monthly" => { return "@usageView.window.monthly" },
+        _ => {},
+    }
+    if !w.label.is_empty() { return w.label.clone() }
+    if w.kind != "model" && w.durationMs is .Some(ms) && ms != 0.0 {
+        return pilots.compact_span.compact(ms)
+    }
+    w.id.clone()
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.usage_window.Window, str>(period)?
+}
+
+test "unnamed model uses ID before duration" {
+    assert period(pilots.usage_window.Window { id: "x", kind: "model", durationMs: .Some(60000.0) }) == "x"
+}
+test "other period falls back to duration" {
+    assert period(pilots.usage_window.Window { id: "x", durationMs: .Some(60000.0) }) == "1m"
+}

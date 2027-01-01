@@ -1,0 +1,21 @@
+namespace pilots.color_alpha
+
+@derive(std.Json)
+pub struct Layer { hex: str, alpha: str }
+
+pub fn rgba(q: Layer) -> pilots.color_hex.Output {
+    let .Some(c) = pilots.color_parse.parse(q.hex) else { return pilots.color_hex.rejected(q.hex) }
+    let text = "rgba(${c.r.to_u64()}, ${c.g.to_u64()}, ${c.b.to_u64()}, ${q.alpha})"
+    pilots.color_hex.Output { value: .Some(text) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Layer, pilots.color_hex.Output>(rgba)?
+}
+
+test "preserve alpha spelling" {
+    assert rgba(Layer { hex: "#fac", alpha: "1e-7" }).value == .Some("rgba(255, 170, 204, 1e-7)")
+}
+test "empty hex" {
+    assert rgba(Layer { hex: "", alpha: "1" }).error == .Some("Not a #rrggbb color: ")
+}

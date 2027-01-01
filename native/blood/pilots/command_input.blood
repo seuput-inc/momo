@@ -1,0 +1,23 @@
+namespace pilots.command_input
+
+fn input(text: str) -> str {
+    let normalized = text.replace("\r\n", "\r").replace("\n", "\r")
+    let end = normalized.len()
+    while end > 0 && normalized.byte(end - 1) == 13 { end -= 1 }
+    let result = normalized[0..end].clone()
+    result.push("\r")
+    result
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, str>(input)?
+}
+
+test "keep internal blank lines and send one final return" {
+    assert input("a\r\n\nb\r\r") == "a\r\rb\r"
+}
+
+test "preserve spaces before the final return" {
+    assert input(" \n ") == " \r \r"
+    assert input("") == "\r"
+}

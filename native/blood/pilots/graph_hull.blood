@@ -1,0 +1,56 @@
+namespace pilots.graph_hull
+
+fn order(a: pilots.graph_camera.Point, b: pilots.graph_camera.Point) -> Ordering {
+    if a.x < b.x || (a.x == b.x && a.y < b.y) { .Less }
+    else if a.x == b.x && a.y == b.y { .Equal }
+    else { .Greater }
+}
+
+pub fn turn(a: pilots.graph_camera.Point, b: pilots.graph_camera.Point, p: pilots.graph_camera.Point) -> f64 {
+    (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
+}
+
+fn chain(points: Vec<pilots.graph_camera.Point>, backwards: bool, mut outline: Vec<pilots.graph_camera.Point>) {
+    let start = outline.len()
+    for i in 0..points.len() {
+        let point = points[if backwards { points.len() - 1 - i } else { i }]
+        while outline.len() >= start + 2 {
+            let n = outline.len()
+            if turn(outline[n - 2], outline[n - 1], point) > 0.0 { break }
+            outline.truncate(n - 1)
+        }
+        outline.push(point)
+    }
+    // The opposite traversal supplies the shared endpoint.
+    outline.truncate(outline.len() - 1)
+}
+
+fn hull(points: Vec<pilots.graph_camera.Point>) -> Vec<pilots.graph_camera.Point> {
+    let sorted = points.clone()
+    sorted.sort_by(order)
+    if sorted.len() < 3 { return sorted }
+    let outline = Vec.new<pilots.graph_camera.Point>()
+    chain(sorted, false, mut outline)
+    chain(sorted, true, mut outline)
+    outline
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Vec<pilots.graph_camera.Point>, Vec<pilots.graph_camera.Point>>(hull)?
+}
+
+test "only the two endpoints survive on a straight line" {
+    let result = hull([
+        pilots.graph_camera.Point { x: 2.0, y: 3.0 }, pilots.graph_camera.Point { x: 1.0, y: 2.0 },
+        pilots.graph_camera.Point { x: 0.0, y: 1.0 }, pilots.graph_camera.Point { x: 1.0, y: 2.0 },
+    ])
+    assert result.len() == 2 && result[0].x == 0.0 && result[1].x == 2.0
+}
+
+test "clockwise on screen from the leftmost top corner" {
+    let result = hull([
+        pilots.graph_camera.Point { x: 0.0, y: 2.0 }, pilots.graph_camera.Point { x: 0.0, y: 0.0 },
+        pilots.graph_camera.Point { x: 3.0, y: 0.0 }, pilots.graph_camera.Point { x: 1.0, y: 0.5 },
+    ])
+    assert result.len() == 3 && result[0].y == 0.0 && result[1].x == 3.0 && result[2].y == 2.0
+}

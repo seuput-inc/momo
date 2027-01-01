@@ -1,0 +1,55 @@
+namespace pilots.head_lines
+
+@derive(std.Json)
+struct Input { text: str, max: f64 }
+
+@derive(std.Json)
+struct Preview { head: Vec<u16>, omitted: u64 }
+
+fn preview(input: Input) -> Preview {
+    let units = std.utf16.utf8_to_utf16(input.text)
+    let cap = std.num.min(units.len(), 20000)
+    let lines: u64 = 1
+    let extra: u64 = if units.len() > cap { 1 } else { 0 }
+    for i in 0..units.len() {
+        if units[i] == 10 {
+            if i < cap { lines += 1 } else { extra += 1 }
+        }
+    }
+
+    // JS slice truncates the limit toward zero and counts negative ends from the back.
+    let limit = input.max.abs().floor().min(lines.to_f64()).to_u64()
+    let visible = if input.max <= -1.0 { lines - limit } else { limit }
+    let end = if visible == 0 { 0 } else { cap }
+    if visible > 0 && visible < lines {
+        let remaining = visible
+        for i in 0..cap {
+            if units[i] == 10 {
+                remaining -= 1
+                if remaining == 0 {
+                    end = i
+                    break
+                }
+            }
+        }
+    }
+    units.truncate(end)
+    Preview { head: move units, omitted: lines - visible + extra }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Preview>(preview)?
+}
+
+test "zero visible lines omit even the empty split field" {
+    let result = preview(Input { text: "", max: 0.0 })
+    assert result.head.is_empty()
+    assert result.omitted == 1
+}
+
+test "negative end drops the trailing empty field and preserves CR" {
+    let result = preview(Input { text: "🧭\r\n", max: -1.0 })
+    assert result.head.len() == 3
+    assert result.head[2] == 13
+    assert result.omitted == 1
+}

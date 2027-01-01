@@ -1,0 +1,15 @@
+namespace pilots.chain_remove
+
+@derive(std.Json)
+struct Input { chain: Vec<str>, index: i64 }
+
+fn remove(q: Input) -> Vec<str> {
+    [q.chain[i].clone() for i in 0..q.chain.len() if i.to_i64() != q.index]
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Vec<str>>(remove)?
+}
+
+test "negative index leaves list intact" { assert remove(Input { chain: ["a"], index: -1 }) == ["a"] }
+test "delete by position" { assert remove(Input { chain: ["a", "b", "a"], index: 0 }) == ["b", "a"] }

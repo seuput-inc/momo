@@ -1,0 +1,62 @@
+namespace pilots.question_merge
+
+@derive(Copy, std.Json)
+struct Cursor { at: i64, number: u64 }
+
+@derive(std.Json)
+struct Row { key: str, at: i64, device: Option<str> = .None, deviceName: Option<str> = .None }
+
+@derive(std.Json)
+struct Feed {
+    device: Option<str> = .None, deviceName: Option<str> = .None,
+    rows: Vec<Row>, next: Option<Cursor> = .None,
+}
+
+@derive(std.Json)
+struct Input { feeds: Vec<Feed>, count: u64 }
+
+@derive(std.Json)
+struct Page { rows: Vec<Row>, more: bool }
+
+fn merge(q: Input) -> Page {
+    let seen = Set.new<str>()
+    let rows = Vec.new<Row>()
+    let more = false
+    for feed in q.feeds {
+        if feed.next is .Some(_) { more = true }
+        for row in feed.rows {
+            if seen.contains(row.key) { continue }
+            seen.insert(row.key.clone())
+            let item = row.clone()
+            if feed.device is .Some(id) && !id.is_empty() {
+                item.device = feed.device.clone()
+                item.deviceName = feed.deviceName.clone()
+            }
+            rows.push(move item)
+        }
+    }
+    // Equal-time keys in this pilot are lowercase ASCII letters.
+    rows.sort_by { a, b =>
+        if a.at != b.at { b.at.cmp(a.at) } else { a.key.cmp(b.key) }
+    }
+    let page = Vec.new<Row>()
+    for row in rows {
+        if page.len() == q.count { more = true; break }
+        page.push(row.clone())
+    }
+    Page { rows: move page, more }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Page>(merge)?
+}
+
+test "first copy wins even if older" {
+    let feed = Feed { rows: [Row { key: "a", at: 1 }, Row { key: "a", at: 2 }] }
+    let page = merge(Input { feeds: [feed], count: 1 })
+    assert page.rows[0].at == 1 && !page.more
+}
+test "cursor implies more even on empty page" {
+    let feed = Feed { rows: [], next: .Some(Cursor { at: 1, number: 1 }) }
+    assert merge(Input { feeds: [feed], count: 5 }).more
+}

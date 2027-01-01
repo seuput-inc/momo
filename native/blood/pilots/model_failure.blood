@@ -1,0 +1,37 @@
+namespace pilots.model_failure
+
+// Selector characters accepted in a diagnostic, including provider paths.
+fn allowed(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == 95 || b == 46 || b == 58 ||
+        b == 64 || b == 47 || b == 43 || b == 45
+}
+
+fn selector(text: str) -> Option<str> {
+    let marker = "Could not restore model "
+    let at: u64 = 0
+    while at < text.len() {
+        let .Ok(offset) = try text[at..text.len()].find(marker) else { return .None }
+        at += offset + marker.len()
+        let end = at
+        while end < text.len() && allowed(text.byte(end)) { end += 1 }
+        if end == at { continue }
+        while end > at && (text.byte(end - 1) == 46 || text.byte(end - 1) == 58) {
+            end -= 1
+        }
+        return .Some(text[at..end].clone())
+    }
+    .None
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Option<str>>(selector)?
+}
+
+test "ignore a template echo before the actual message" {
+    assert selector("Could not restore model {id}\nCould not restore model v/a_1+2:beta.:") == .Some("v/a_1+2:beta")
+}
+
+test "punctuation alone matches and trims to an empty string" {
+    assert selector("Could not restore model ...") == .Some("")
+    assert selector("Could not restore model 한글") == .None
+}

@@ -1,0 +1,27 @@
+namespace pilots.key_escape
+
+@derive(std.Json)
+struct Result { handled: bool, calls: Vec<str> }
+
+fn escape(q: pilots.key_ime.Input) -> Result {
+    let handled = q.event.key == "Escape" && !pilots.key_ime.owned(q)
+    let calls = Vec.new<str>()
+    if handled {
+        calls.push("preventDefault")
+        calls.push("dismiss")
+    }
+    Result { handled, calls: move calls }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.key_ime.Input, Result>(escape)?
+}
+
+test "legacy Escape is consumed before dismissing" {
+    let e = pilots.key_ime.Event { key: "Escape", keyCode: 229 }
+    assert escape(pilots.key_ime.Input { event: e, ended: 0.0 }).calls == ["preventDefault", "dismiss"]
+}
+test "native composition suppresses dismissal" {
+    let e = pilots.key_ime.Event { key: "Escape", nativeEvent: .Some(pilots.key_ime.Native { isComposing: .Some(true) }) }
+    assert escape(pilots.key_ime.Input { event: e, ended: 0.0 }).calls.is_empty()
+}

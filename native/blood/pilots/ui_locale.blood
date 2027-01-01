@@ -1,0 +1,28 @@
+namespace pilots.ui_locale
+
+@derive(std.Json)
+struct Locale { valid: bool, language: str, next: str }
+
+fn resolve(raw: str) -> Locale {
+    let valid = raw == "ko" || raw == "en"
+    // Locale matching folds case, while stored language keys must match exactly.
+    if pilots.js_text.lower_ascii_token(raw).starts_with("ko") {
+        return Locale { valid, language: "ko", next: "en" }
+    }
+    Locale { valid, language: "en", next: "ko" }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Locale>(resolve)?
+}
+
+test "a Korean locale is not a stored key" {
+    let result = resolve("KO_kr")
+    assert !result.valid && result.language == "ko" && result.next == "en"
+}
+
+test "unrecognized prefixes fall back to English" {
+    let result = resolve(" ko")
+    assert !result.valid && result.language == "en" && result.next == "ko"
+    assert resolve("ko").valid && resolve("en").valid
+}

@@ -1,0 +1,45 @@
+namespace pilots.display_reason
+
+@derive(std.Json)
+struct Input { message: str, name: str }
+
+@derive(std.Json)
+struct Args {
+    @std.Json(omit_empty)
+    name: Option<str> = .None,
+    detail: str,
+}
+
+@derive(std.Json)
+struct Result { text: str, args: Option<Args> = .None }
+
+fn reason(q: Input) -> Result {
+    let failure = pilots.usage_failure.parse(q.message)
+    let code = failure.code
+    let suffix = match code {
+        "unreachable" | "unreadable" | "http" | "timeout" | "server" | "credential" => code.clone(),
+        "rate_limited" => "rateLimited", "renews_on_run" => "renewsOnRun",
+        "signin_scope" => "signinScope", "signed_out" => "signedOut",
+        "agy_missing" => "agyMissing", "agy_update" => "agyUpdate",
+        "omp_update" => "ompUpdate", "no_quota" => "noQuota",
+        "no_report" => "noReport", "binary_missing" => "binaryMissing",
+        _ => { return Result { text: q.message.clone() } },
+    }
+    let args = Args { detail: failure.detail.clone() }
+    if pilots.display_status.update(code) && !failure.detail.is_empty() {
+        suffix.push("To")
+    } else { args.name = .Some(q.name.clone()) }
+    Result { text: "usageView.failure.$suffix", args: .Some(move args) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Result>(reason)?
+}
+
+test "version selects targeted update" {
+    assert reason(Input { message: "omp_update:19", name: "demo" }).text == "usageView.failure.ompUpdateTo"
+}
+test "unknown message passes through" {
+    let result = reason(Input { message: "other:x", name: "demo" })
+    assert result.text == "other:x" && result.args is .None
+}

@@ -1,0 +1,18 @@
+namespace pilots.check_result
+
+fn passed(raw: str) -> bool {
+    let key = pilots.js_text.lower_ascii_token(raw)
+    key == "success" || key == "neutral" || key == "skipped"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, bool>(passed)?
+}
+
+test "accept both API casings" {
+    assert passed("SUCCESS") && passed("neutral") && passed("sKipped")
+}
+
+test "unknown and padded conclusions fail" {
+    assert !passed("cancelled") && !passed("success ") && !passed("")
+}

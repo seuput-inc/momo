@@ -1,0 +1,28 @@
+namespace pilots.tab_visibility
+
+@derive(std.Json)
+struct Tab {
+    openedBy: str = "", openedBySession: str = "", background: bool = false,
+    agentOpened: bool = false, stripHidden: bool = false, stripVisible: Option<bool> = .None
+}
+
+@derive(Copy, std.Json)
+struct State { off: bool, visible: bool }
+
+fn visibility(t: Tab) -> State {
+    let off = t.background || t.agentOpened || !t.openedBy.is_empty() || !t.openedBySession.is_empty()
+    State { off, visible: !t.stripHidden && (t.stripVisible ?? !off) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Tab, State>(visibility)?
+}
+
+test "explicitly hidden beats visible" {
+    assert !visibility(Tab { stripHidden: true, stripVisible: .Some(true) }).visible
+}
+
+test "explicit visibility restores background work" {
+    let state = visibility(Tab { background: true, stripVisible: .Some(true) })
+    assert state.off && state.visible
+}

@@ -1,0 +1,37 @@
+namespace pilots.side_sessions
+
+@derive(std.Json)
+struct List { list: str, order: Vec<str> }
+
+@derive(std.Json)
+struct Update { current: Vec<List>, list: str, order: Vec<str> }
+
+fn update(q: Update) -> Vec<List> {
+    // The replacement occupies a slot before empty entries are discarded.
+    let rest = [row.clone() for row in q.current if row.list != q.list]
+    let result = Vec.new<List>()
+    for i in 0..rest.len() {
+        if rest.len() - i < 300 { result.push(rest[i].clone()) }
+    }
+    let paths = pilots.side_order.unique(q.order)
+    if !q.list.is_empty() && paths.len() > 0 {
+        let order = [paths[i].clone() for i in 0..paths.len() if i < 500]
+        result.push(List { list: q.list.clone(), order })
+    }
+    result
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Update, Vec<List>>(update)?
+}
+
+test "edited lists move to the end" {
+    let current: Vec<List> = [List { list: "a", order: ["x"] }, List { list: "b", order: ["y"] }]
+    let next = update(Update { current, list: "a", order: ["z", "z"] })
+    assert next[0].list == "b" && next[1].order == ["z"]
+}
+
+test "clearing a list removes the entry" {
+    let next = update(Update { current: [List { list: "a", order: ["x"] }], list: "a", order: [""] })
+    assert next.len() == 0
+}

@@ -1,0 +1,18 @@
+namespace pilots.drive_path
+
+pub fn drive(path: str) -> bool {
+    path.len() >= 3 && path.byte(1) == 58 && (path.byte(2) == 47 || path.byte(2) == 92) &&
+        std.text.is_ascii_alnum(path.byte(0)) && !std.text.is_ascii_digit(path.byte(0))
+}
+
+pub fn windows(path: str) -> bool {
+    drive(path) || path.starts_with("\\\\")
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, bool>(drive)?
+}
+
+test "relative drive paths have no separator" { assert !drive("C:folder") }
+
+test "UNC paths have no drive" { assert windows("\\\\host") && !drive("\\\\host") }

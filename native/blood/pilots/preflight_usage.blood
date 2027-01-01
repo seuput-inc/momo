@@ -1,0 +1,46 @@
+namespace pilots.preflight_usage
+
+@derive(Copy, std.Json)
+struct Geometry {
+    viewportHeight: f64, height: f64, top: f64, bottom: f64, barTop: f64,
+    visibleProviders: u64, minimumFont: f64, cut: u64
+}
+
+@derive(Copy, std.Json)
+struct Report { onScreen: bool, aboveBar: bool, oneVisible: bool, readable: bool, uncut: bool }
+
+fn inspect(g: Geometry) -> Report {
+    Report {
+        onScreen: g.top >= 0.0,
+        aboveBar: g.bottom <= g.barTop,
+        oneVisible: g.visibleProviders == 1,
+        readable: g.minimumFont >= 12.0,
+        uncut: g.cut == 0
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Geometry, Report>(inspect)?
+}
+
+priv fn sample() -> Geometry {
+    Geometry {
+        viewportHeight: 560.0, height: 536.0, top: 0.0, bottom: 536.0, barTop: 536.0,
+        visibleProviders: 1, minimumFont: 12.0, cut: 0
+    }
+}
+
+test "exact bounds and twelve pixel text are accepted" {
+    let r = inspect(sample())
+    assert r.onScreen && r.aboveBar && r.oneVisible && r.readable && r.uncut
+}
+test "report all failures independently" {
+    let g = sample()
+    g.top = -0.25
+    g.bottom += 0.5
+    g.visibleProviders = 2
+    g.minimumFont = 11.99
+    g.cut = 1
+    let r = inspect(g)
+    assert !r.onScreen && !r.aboveBar && !r.oneVisible && !r.readable && !r.uncut
+}

@@ -1,0 +1,35 @@
+namespace pilots.shell_quote
+
+@derive(std.Json)
+struct Argument { value: str, kind: str }
+
+fn quote(arg: Argument) -> str {
+    let windows = arg.kind == "windows"
+    let text = arg.value
+    let bare = !text.is_empty()
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if std.text.is_ascii_alnum(b) || (windows && b == 92) { continue }
+        if b == 95 || b == 46 || b == 47 || b == 64 || b == 58 || b == 45 { continue }
+        bare = false
+        break
+    }
+    if bare { return text.clone() }
+    let mark = if windows { "\"" } else { "'" }
+    let body = if windows { text.replace("\"", "\"\"") } else { text.replace("'", "'\\''") }
+    "${mark}${body}${mark}"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Argument, str>(quote)?
+}
+
+test "Windows keeps backslashes and doubles embedded quotes" {
+    assert quote(Argument { value: "C:\\bin", kind: "windows" }) == "C:\\bin"
+    assert quote(Argument { value: "a\"b", kind: "windows" }) == "\"a\"\"b\""
+}
+
+test "POSIX quotes empty strings and escapes apostrophes" {
+    assert quote(Argument { value: "", kind: "posix" }) == "''"
+    assert quote(Argument { value: "a'b", kind: "posix" }) == "'a'\\''b'"
+}

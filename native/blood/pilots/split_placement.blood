@@ -1,0 +1,44 @@
+namespace pilots.split_placement
+
+@derive(std.Json)
+pub struct Leaf {
+    @std.Json(rename: "tabId") tab: str,
+    @std.Json(omit_empty) view: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct Placement { target: Leaf, next: Leaf, side: str }
+
+@derive(std.Json)
+pub struct Split { axis: str, ratio: f64, first: Leaf, second: Leaf }
+
+pub fn split(input: Placement) -> Split {
+    let before = input.side == "left" || input.side == "top"
+    let horizontal = input.side == "left" || input.side == "right"
+    Split {
+        axis: if horizontal { "columns" } else { "rows" },
+        ratio: 0.5,
+        first: if before { input.next.clone() } else { input.target.clone() },
+        second: if before { input.target.clone() } else { input.next.clone() },
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Placement, Split>(split)?
+}
+
+test "keep a tab and its view distinct" {
+    let result = split(Placement {
+        target: Leaf { tab: "same" },
+        next: Leaf { tab: "same", view: .Some("terminal") },
+        side: "top",
+    })
+    assert result.axis == "rows" && result.ratio == 0.5
+    assert result.first.view == .Some("terminal") && result.second.view == .None
+}
+
+test "a right split preserves target first" {
+    let result = split(Placement { target: Leaf { tab: "a" }, next: Leaf { tab: "b" }, side: "right" })
+    assert result.axis == "columns"
+    assert result.first.tab == "a" && result.second.tab == "b"
+}

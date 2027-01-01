@@ -1,0 +1,30 @@
+namespace pilots.item_step
+
+@derive(std.Json)
+struct Move { order: Vec<str>, id: str, direction: i64 }
+
+fn step(m: Move) -> Option<str> {
+    for i in 0..m.order.len() {
+        if m.order[i] != m.id { continue }
+        if m.direction < 0 {
+            if i == 0 { return .None }
+            return .Some(m.order[i - 1].clone())
+        }
+        if i + 1 == m.order.len() { return .None }
+        return .Some(m.order[i + 1].clone())
+    }
+    .None
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Move, Option<str>>(step)?
+}
+
+test "use the first matching id" {
+    assert step(Move { order: ["a", "b", "a"], id: "a", direction: 1 }) == .Some("b")
+}
+
+test "no wrapping or default selection" {
+    assert step(Move { order: ["a"], id: "a", direction: -1 }) == .None
+    assert step(Move { order: ["a"], id: "gone", direction: 1 }) == .None
+}

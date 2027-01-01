@@ -1,0 +1,30 @@
+namespace pilots.read_result
+
+@derive(Copy, std.Json)
+struct Attempt { now: u64, prior: Option<pilots.read_due.Freshness>, paused: Option<u64> }
+
+@derive(Copy, std.Json)
+struct Outcomes { success: pilots.read_due.Freshness, failure: pilots.read_due.Freshness }
+
+fn outcomes(a: Attempt) -> Outcomes {
+    let last = a.prior ?? pilots.read_due.Freshness { readAt: 0, failures: 0, holdUntil: 0 }
+    let hold = a.paused ?? (a.now + pilots.poll_delay.github(last.failures))
+    Outcomes {
+        success: pilots.read_due.Freshness { readAt: a.now, failures: 0, holdUntil: 0 },
+        failure: pilots.read_due.Freshness { readAt: last.readAt, failures: last.failures + 1, holdUntil: hold }
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Attempt, Outcomes>(outcomes)?
+}
+
+test "first failure uses one minute" {
+    let pair = outcomes(Attempt { now: 1, prior: .None, paused: .None })
+    assert pair.failure.holdUntil == 60001 && pair.failure.failures == 1
+}
+
+test "explicit pause overrides the wait even at epoch" {
+    let pair = outcomes(Attempt { now: 8, prior: .None, paused: .Some(0) })
+    assert pair.failure.holdUntil == 0 && pair.success.readAt == 8
+}

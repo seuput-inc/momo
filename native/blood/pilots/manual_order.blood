@@ -1,0 +1,56 @@
+namespace pilots.manual_order
+
+@derive(std.Json)
+struct Item { key: str, recency: f64 }
+
+@derive(std.Json)
+struct List { items: Vec<Item>, pinned: Vec<str>, manual: Vec<str> }
+
+fn arrange(list: List) -> Vec<u64> {
+    let pins = Set.new<str>()
+    for key in list.pinned { pins.insert(key.clone()) }
+    let positions = Map.new<str, u64>()
+    for i in 0..list.manual.len() { positions.insert(list.manual[i].clone(), i) }
+
+    // Within each pin group, unplaced rows precede manually placed rows.
+    let indices = [i for i in 0..list.items.len()]
+    indices.sort_by { i, j =>
+        let a = list.items[i]
+        let b = list.items[j]
+        let first = pins.contains(a.key)
+        if first != pins.contains(b.key) {
+            if first { .Less } else { .Greater }
+        } else {
+            match (positions.lookup(a.key), positions.lookup(b.key)) {
+                (.Some(x), .Some(y)) => x.cmp(y),
+                (.None, .Some(_)) => .Less,
+                (.Some(_), .None) => .Greater,
+                (.None, .None) => if a.recency > b.recency { .Less }
+                    else if a.recency < b.recency { .Greater } else { .Equal },
+            }
+        }
+    }
+    indices
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<List, Vec<u64>>(arrange)?
+}
+
+test "pin membership outranks manual placement and recency" {
+    let result = arrange(List { pinned: ["a"], manual: ["a", "b"], items: [
+        Item { key: "b", recency: 3.0 },
+        Item { key: "a", recency: 1.0 },
+        Item { key: "c", recency: 2.0 },
+    ] })
+    assert result == [1, 2, 0]
+}
+
+test "last manual position wins and duplicate rows stay stable" {
+    let result = arrange(List { pinned: [], manual: ["a", "b", "a"], items: [
+        Item { key: "a", recency: 1.0 },
+        Item { key: "a", recency: 2.0 },
+        Item { key: "b", recency: 0.0 },
+    ] })
+    assert result == [2, 0, 1]
+}

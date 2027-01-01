@@ -1,0 +1,25 @@
+namespace pilots.one_line
+
+pub fn collapse(text: str) -> str {
+    let out = ""
+    let space = false
+    for c in text.chars() {
+        if pilots.js_text.whitespace(c) {
+            if !space { out.push(" ") }
+            space = true
+        } else {
+            out.push_char(c)
+            space = false
+        }
+    }
+    out
+}
+
+pub fn line(text: str) -> str { collapse(pilots.js_text.trim(text)) }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, str>(line)?
+}
+
+test "Unicode whitespace and line endings form a single gap" { assert line("　한\r\n　🍑 ") == "한 🍑" }
+test "collapse alone keeps one leading space" { assert collapse("  /a") == " /a" }

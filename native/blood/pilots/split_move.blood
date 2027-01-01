@@ -1,0 +1,65 @@
+namespace pilots.split_move
+
+@derive(std.Json)
+struct Input {
+    node: pilots.split_inventory.Node,
+    target: str,
+    leaf: pilots.split_placement.Leaf,
+    side: str,
+}
+
+fn place(node: pilots.split_inventory.Node, input: Input, key: str, mut inserted: bool)
+        -> Option<pilots.split_inventory.Node> {
+    if node.pane is .Some(candidate) {
+        let id = pilots.split_inventory.key(candidate)
+        let single = candidate.view == .Some("files") || candidate.view == .Some("preview")
+        if id == key || (single && candidate.view == input.leaf.view) { return .None }
+        if id != input.target { return .Some(node.clone()) }
+        let pair = pilots.split_placement.split(pilots.split_placement.Placement {
+            target: candidate.clone(), next: input.leaf.clone(), side: input.side.clone(),
+        })
+        inserted = true
+        return .Some(pilots.split_inventory.Node {
+            axis: move pair.axis, ratio: pair.ratio, children: [
+                pilots.split_inventory.Node { pane: .Some(move pair.first) },
+                pilots.split_inventory.Node { pane: .Some(move pair.second) },
+            ],
+        })
+    }
+    let left = place(node.children[0], input, key, mut inserted)
+    let right = place(node.children[1], input, key, mut inserted)
+    pilots.split_tabs.collapse(node, move left, move right)
+}
+
+fn relocate(input: Input) -> pilots.split_inventory.Node {
+    let inserted = false
+    let result = place(input.node, input, pilots.split_inventory.key(input.leaf), mut inserted)
+    // Missing, self and displaced singleton targets all leave the original intact.
+    if inserted && result is .Some(tree) { return move tree }
+    input.node.clone()
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, pilots.split_inventory.Node>(relocate)?
+}
+
+test "replacing a preview would remove the target itself" {
+    let preview = pilots.split_placement.Leaf { tab: "a", view: .Some("preview") }
+    let tree = relocate(Input {
+        node: pilots.split_inventory.Node { pane: .Some(move preview) },
+        target: "a#preview", side: "left",
+        leaf: pilots.split_placement.Leaf { tab: "b", view: .Some("preview") },
+    })
+    let leaf = tree.pane ?? pilots.split_placement.Leaf { tab: "" }
+    assert leaf.tab == "a"
+}
+
+test "a terminal may be placed above another terminal" {
+    let terminal = pilots.split_placement.Leaf { tab: "a", view: .Some("terminal") }
+    let tree = relocate(Input {
+        node: pilots.split_inventory.Node { pane: .Some(move terminal) },
+        target: "a#terminal", side: "top",
+        leaf: pilots.split_placement.Leaf { tab: "b", view: .Some("terminal") },
+    })
+    assert tree.axis == "rows" && tree.children.len() == 2
+}

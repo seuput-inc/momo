@@ -1,0 +1,30 @@
+namespace pilots.command_order
+
+@derive(std.Json)
+struct Selection { folder: str, scopes: Vec<str> }
+
+// Empty scope denotes a global entry. Return indices to preserve row identity.
+fn order(input: Selection) -> Vec<u64> {
+    let indices = Vec.new<u64>()
+    if !input.folder.is_empty() {
+        for i in 0..input.scopes.len() {
+            if input.scopes[i] == input.folder { indices.push(i) }
+        }
+    }
+    for i in 0..input.scopes.len() {
+        if input.scopes[i].is_empty() { indices.push(i) }
+    }
+    indices
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Selection, Vec<u64>>(order)?
+}
+
+test "stable groups with exact folder matches" {
+    assert order(Selection { folder: "x", scopes: ["", "x", "X", "", "x"] }) == [1, 4, 0, 3]
+}
+
+test "no active folder includes globals only once" {
+    assert order(Selection { folder: "", scopes: ["x", "", ""] }) == [1, 2]
+}

@@ -1,0 +1,46 @@
+namespace pilots.effort_options
+
+@derive(std.Json)
+pub struct Input { available: Vec<str>, nativeBackend: bool }
+
+pub fn rank(level: str) -> u64 {
+    let levels = ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
+    for i in 0..levels.len() {
+        if level == levels[i] { return i }
+    }
+    levels.len()
+}
+
+pub fn options(input: Input) -> Vec<str> {
+    let indices = Vec.new<u64>()
+    let seen = Set.new<str>()
+    for i in 0..input.available.len() {
+        let level = input.available[i]
+        if level.is_empty() || level == "off" || level == "auto" || seen.contains(level) { continue }
+        seen.insert(level.clone())
+        indices.push(i)
+    }
+    if !input.nativeBackend {
+        indices.sort_by { i, j =>
+            let a = rank(input.available[i])
+            let b = rank(input.available[j])
+            if a == b { i.cmp(j) } else { a.cmp(b) }
+        }
+    }
+    let result = Vec.new<str>()
+    if indices.len() >= 2 { result.push("auto") }
+    for i in indices { result.push(input.available[i].clone()) }
+    result
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Vec<str>>(options)?
+}
+
+test "deduplicate before adding auto" {
+    assert options(Input { available: ["off", "high", "high"], nativeBackend: true }) == ["high"]
+}
+
+test "unknown levels retain relative order" {
+    assert options(Input { available: ["z", "a", "low"], nativeBackend: false }) == ["auto", "low", "z", "a"]
+}

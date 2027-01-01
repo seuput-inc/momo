@@ -1,0 +1,10 @@
+namespace pilots
+
+// Run synthetic JSON cases in a single process, with no access to host probes or logs.
+pub fn batch<I: std.Json, O: std.Json>(compute: I -> O)
+    needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let text = std.sys.Stdio.read_all_bytes(1048576)?.to_str()?
+    let cases = std.json.decode<Vec<I>>(text)?
+    let results = [compute(input) for input in cases]
+    std.sys.Stdio.write_out(std.json.encode(results))?
+}

@@ -1,0 +1,44 @@
+namespace pilots.chat_duration
+
+// Same display units as src/shared/chat/duration.ts (Orca, MIT, see THIRD_PARTY_NOTICES.txt).
+@derive(std.Json)
+struct Units { s: str, m: str, h: str }
+
+@derive(std.Json)
+struct Span { seconds: Option<f64>, units: Option<Units> = .None }
+
+fn display(seconds: f64, units: Units) -> str {
+    let total = if seconds > 0.0 && seconds.is_finite() { seconds.floor().to_u64() } else { 0 }
+    let tail = "${total % 60}${units.s}"
+    if total < 60 { return tail }
+    let rest = "${total / 60 % 60}${units.m} $tail"
+    if total < 3600 { return rest }
+    "${total / 3600}${units.h} $rest"
+}
+
+pub fn elapsed(seconds: f64) -> str {
+    display(seconds, Units { s: "s", m: "m", h: "h" })
+}
+
+fn format(span: Span) -> str {
+    let seconds = span.seconds ?? 0.0
+    match span.units {
+        .None => elapsed(seconds),
+        .Some(units) => display(seconds, units),
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Span, str>(format)?
+}
+
+test "floor at unit boundaries without wrapping hours" {
+    assert elapsed(-2.1) == "0s"
+    assert elapsed(59.99) == "59s"
+    assert elapsed(3600.0) == "1h 0m 0s"
+    assert elapsed(90001.2) == "25h 0m 1s"
+}
+
+test "localize minutes and seconds" {
+    assert display(185.1, Units { s: "초", m: "분", h: "시간" }) == "3분 5초"
+}

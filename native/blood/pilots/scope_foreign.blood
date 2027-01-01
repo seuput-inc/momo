@@ -1,0 +1,32 @@
+namespace pilots.scope_foreign
+
+@derive(std.Json)
+pub struct State { foreign: Vec<str>, worktrees: Map<str, str>, windows: bool = false }
+
+@derive(std.Json)
+struct Location { state: State, cwd: str }
+
+pub fn foreign(state: State, cwd: str) -> bool {
+    if cwd.is_empty() || state.foreign.len() == 0 { return false }
+    let folder = state.worktrees.lookup(cwd) ?? cwd.clone()
+    for root in state.foreign {
+        if pilots.scope_within.within(folder, root, state.windows) { return true }
+    }
+    false
+}
+
+fn check(q: Location) -> bool { foreign(q.state, q.cwd) }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Location, bool>(check)?
+}
+
+test "a known worktree uses its source project" {
+    let worktrees = Map.new<str, str>()
+    worktrees.insert("/wt", "/p")
+    assert foreign(State { foreign: ["/p"], worktrees: move worktrees }, "/wt")
+}
+
+test "an empty cwd never belongs to another profile" {
+    assert !foreign(State { foreign: ["/"], worktrees: Map.new<str, str>() }, "")
+}

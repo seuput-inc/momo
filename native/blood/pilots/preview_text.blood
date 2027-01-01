@@ -1,0 +1,60 @@
+namespace pilots.preview_text
+
+@derive(std.Json)
+struct Edit {
+    inputType: str, data: Option<str> = .None, pasted: Option<str> = .None, isComposing: bool = false,
+}
+
+@derive(std.Json)
+struct Input { kind: str, value: str }
+
+@derive(std.Json)
+struct Text { t: str, text: str }
+
+@derive(std.Json)
+struct Result { prevent: bool, inputs: Vec<Input>, committed: Vec<Text> }
+
+fn inputs(event: Edit) -> Vec<Input> {
+    let kind = event.inputType
+    for insert in ["insertText", "insertFromPaste", "insertFromYank", "insertReplacementText", "insertFromDrop"] {
+        if kind == insert {
+            // An empty data string wins over the transfer's fallback text.
+            let text = event.data ?? (event.pasted ?? "")
+            if text.is_empty() { return [] }
+            return [Input { kind: "text", value: text.clone() }]
+        }
+    }
+    let key = match kind {
+        "insertLineBreak" | "insertParagraph" => "Enter",
+        "deleteContentBackward" | "deleteWordBackward" | "deleteSoftLineBackward" | "deleteHardLineBackward" => "Backspace",
+        "deleteContentForward" | "deleteWordForward" => "Delete",
+        _ => "",
+    }
+    if key.is_empty() { return [] }
+    [Input { kind: "key", value: move key }]
+}
+
+fn evaluate(event: Edit) -> Result {
+    let prevent = !event.isComposing && event.inputType != "insertCompositionText"
+    // Independent compositionend probe using the same data as beforeinput.
+    let committed = Vec.new<Text>()
+    if event.data is .Some(data) && !data.is_empty() {
+        committed.push(Text { t: "text", text: data.clone() })
+    }
+    Result { prevent, inputs: if prevent { inputs(event) } else { [] }, committed: move committed }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Edit, Result>(evaluate)?
+}
+
+test "composition waits until commit" {
+    let result = evaluate(Edit { inputType: "insertText", data: .Some("한"), isComposing: true })
+    assert !result.prevent && result.inputs.is_empty()
+    assert result.committed.len() == 1 && result.committed[0].text == "한"
+}
+
+test "empty data suppresses paste fallback" {
+    let result = evaluate(Edit { inputType: "insertFromPaste", data: .Some(""), pasted: .Some("x") })
+    assert result.prevent && result.inputs.is_empty()
+}

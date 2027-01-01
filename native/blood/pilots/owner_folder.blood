@@ -1,0 +1,55 @@
+namespace pilots.owner_folder
+
+@derive(std.Json)
+struct Row {
+    bots: Vec<pilots.owner_index.Bot>, root: str, cwd: str, path: str = "",
+    viewPath: str = "", windows: bool = false
+}
+
+@derive(std.Json)
+struct Owner { folder: Option<str>, orphan: bool }
+
+fn folder(row: Row, boundary: Option<u64>) -> Option<str> {
+    let index = pilots.owner_index.build(row.bots, row.windows)
+    for path in [row.path.clone(), row.viewPath.clone()] {
+        if path.is_empty() { continue }
+        let key = pilots.session_path.key(path, row.windows)
+        if index.chats.lookup(key) is .Some(chat) { return .Some(chat.clone()) }
+    }
+
+    // Outside managed roots only an exact working folder can match.
+    let cwd = pilots.session_path.key(row.cwd, row.windows)
+    let limit = boundary ?? cwd.len()
+    let sep = pilots.owner_root.separator(cwd).byte(0)
+    let end = cwd.len()
+    while end > 0 {
+        if index.folders.lookup(cwd[0..end]) is .Some(found) { return .Some(found.clone()) }
+        while end > 0 && cwd.byte(end - 1) != sep { end -= 1 }
+        if end == 0 { break }
+        end -= 1
+        if end <= limit { break }
+    }
+    .None
+}
+
+fn resolve(row: Row) -> Owner {
+    let boundary = pilots.owner_root.boundary(pilots.owner_root.Query {
+        root: row.root.clone(), cwd: row.cwd.clone(), windows: row.windows
+    })
+    let result = folder(row, boundary)
+    let orphan = boundary is .Some(_) && result is .None
+    Owner { folder: move result, orphan }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Row, Owner>(resolve)?
+}
+
+test "a deleted managed folder leaves an orphan" {
+    assert resolve(Row { bots: [], root: "/bots", cwd: "/bots/gone" }).orphan
+}
+
+test "custom folder ownership stops at the exact path" {
+    assert resolve(Row { bots: [pilots.owner_index.Bot { folder: "/a" }],
+        root: "/bots", cwd: "/a/sub" }).folder is .None
+}

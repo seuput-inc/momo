@@ -1,0 +1,12 @@
+namespace pilots.device_choice
+
+pub fn colors() -> Vec<str> { ["blue", "teal", "violet", "amber", "pink", "green"] }
+
+pub fn valid(label: str) -> bool { label == "none" || colors().contains(label) }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, bool>(valid)?
+}
+
+test "explicit opt out" { assert valid("none") }
+test "exact spelling" { assert !valid("Blue") && !valid("blue ") }

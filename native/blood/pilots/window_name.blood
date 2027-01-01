@@ -1,0 +1,31 @@
+namespace pilots.window_name
+
+// Render the translation key and count for integer spans in the safe range.
+pub fn name(id: str) -> Option<str> {
+    if id == "7d" || id == "1w" || id == "weekly" { return .Some("usage.limit.weekly") }
+    if id == "daily" { return .Some("usage.limit.daily") }
+    if id == "monthly" { return .Some("usage.limit.monthly") }
+    if id.len() < 2 || (!id.ends_with("h") && !id.ends_with("d")) { return .None }
+    let count: u64 = 0
+    for i in 0..(id.len() - 1) {
+        let b = id.byte(i)
+        if !std.text.is_ascii_digit(b) { return .None }
+        count = count * 10 + (b - 48).to_u64()
+        if count > 9007199254740991 { return .None }
+    }
+    let unit = if id.ends_with("h") { "hours" } else { "days" }
+    .Some("usage.limit.${unit}=${count}")
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Option<str>>(name)?
+}
+
+test "weekly alias precedes numeric parsing" {
+    assert name("7d") == .Some("usage.limit.weekly")
+    assert name("07d") == .Some("usage.limit.days=7")
+}
+
+test "reject incomplete and padded spans" {
+    assert name("h") == .None && name(" 1h") == .None
+}

@@ -1,0 +1,48 @@
+namespace pilots.mention_query
+
+@derive(std.Json)
+struct Input { text: str, wordUnits: Vec<bool>, caret: u64 }
+
+@derive(std.Json)
+struct Query { start: u64, query: str }
+
+// Carets in the renderer count UTF-16 units. Slices here use UTF-8 bytes.
+pub fn offset(text: str, units: u64) -> u64 {
+    let at: u64 = 0
+    let count: u64 = 0
+    while at < text.len() && count < units {
+        let ch = std.text.decode_char(text, at)
+        count += 1
+        if ch.c > 65535 { count += 1 }
+        at += ch.len
+    }
+    at
+}
+
+fn query(q: Input) -> Option<Query> {
+    let end = offset(q.text, q.caret)
+    let at = end
+    while at > 0 {
+        at -= 1
+        let b = q.text.byte(at)
+        if b == 10 { return .None }
+        if b != 64 { continue }
+        let start = std.utf16.utf8_to_utf16(q.text[0..at]).len()
+        if start > 0 && q.wordUnits[start - 1] { return .None }
+        return .Some(Query { start, query: q.text[at + 1..end].clone() })
+    }
+    .None
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Option<Query>>(query)?
+}
+
+test "word prefix blocks a query" {
+    assert query(Input { text: "a@b", wordUnits: [true, false, true], caret: 3 }) is .None
+}
+
+test "astral characters occupy two units" {
+    assert offset("🚀@a", 2) == 4
+    assert query(Input { text: "@", wordUnits: [false], caret: 1 }) is .Some(_)
+}

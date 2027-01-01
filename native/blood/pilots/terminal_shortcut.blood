@@ -1,0 +1,46 @@
+namespace pilots.terminal_shortcut
+
+@derive(std.Json)
+struct Event {
+    key: str, code: str = "", mac: bool = false,
+    metaKey: bool = false, ctrlKey: bool = false, altKey: bool = false, shiftKey: bool = false,
+}
+
+@derive(std.Json)
+struct Action { motion: Option<str>, zoom: Option<str> }
+
+fn motion(event: Event) -> Option<str> {
+    if !event.altKey || event.metaKey || event.ctrlKey || event.shiftKey { return .None }
+    if event.code == "KeyB" && event.key == "∫" { return .Some("\x1bb") }
+    if event.code == "KeyF" && event.key == "ƒ" { return .Some("\x1bf") }
+    if event.code == "KeyD" && event.key == "∂" { return .Some("\x1bd") }
+    .None
+}
+
+fn zoom(event: Event) -> Option<str> {
+    if event.altKey || event.metaKey != event.mac || event.ctrlKey == event.mac { return .None }
+    match event.key {
+        "=" | "+" => .Some("larger"),
+        "-" | "_" => .Some("smaller"),
+        "0" => .Some("reset"),
+        _ => .None,
+    }
+}
+
+fn shortcuts(event: Event) -> Action {
+    Action { motion: motion(event), zoom: zoom(event) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Event, Action>(shortcuts)?
+}
+
+test "Option word motion needs both the US key and its symbol" {
+    assert motion(Event { key: "∫", code: "KeyB", altKey: true }) == .Some("\x1bb")
+    assert motion(Event { key: "∫", code: "KeyF", altKey: true }) == .None
+}
+
+test "zoom allows Shift but excludes mixed primary modifiers" {
+    assert zoom(Event { key: "+", metaKey: true, mac: true, shiftKey: true }) == .Some("larger")
+    assert zoom(Event { key: "0", metaKey: true, ctrlKey: true }) == .None
+}

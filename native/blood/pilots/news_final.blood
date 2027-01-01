@@ -1,0 +1,19 @@
+namespace pilots.news_final
+
+fn has_final(version: str) -> bool {
+    version.ends_with("0") || version.ends_with("3") || version.ends_with("6")
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, bool>(has_final)?
+}
+
+test "choose Korean particle from the last digit" {
+    assert has_final("0.18.76")
+    assert !has_final("0.18.75")
+}
+
+test "do not trim or normalize a version" {
+    assert !has_final("3\n")
+    assert !has_final("６")
+}

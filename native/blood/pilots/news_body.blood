@@ -1,0 +1,34 @@
+namespace pilots.news_body
+
+@derive(std.Json)
+pub struct Body { body: str, lang: str, fallback: bool }
+
+pub fn pick(q: Body) -> str {
+    let at: u64 = 0
+    for line in q.body.split("\n") {
+        if pilots.js_text.trim(line) == "<!-- en -->" {
+            if q.lang == "en" {
+                let end = at + line.len()
+                let english = pilots.js_text.trim(q.body[end..q.body.len()])
+                if !english.is_empty() || !q.fallback { return english }
+            }
+            return pilots.js_text.trim(q.body[0..at])
+        }
+        at += line.len() + 1
+    }
+    if q.lang == "en" && !q.fallback { return "" }
+    pilots.js_text.trim(q.body)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Body, str>(pick)?
+}
+
+test "first standalone marker wins" {
+    assert pick(Body { body: "전\n <!-- en -->\r\nEN\n<!-- en -->", lang: "en", fallback: true }) == "EN\n<!-- en -->"
+}
+
+test "empty English body respects fallback" {
+    assert pick(Body { body: "전\n<!-- en -->", lang: "en", fallback: true }) == "전"
+    assert pick(Body { body: "전", lang: "en", fallback: false }) == ""
+}

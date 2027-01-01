@@ -1,0 +1,102 @@
+namespace pilots.e2e_plan
+
+@derive(std.Json)
+struct Annotation { @std.Json(rename: "type") kind: str }
+
+@derive(std.Json)
+struct Case { annotations: Vec<Annotation> }
+
+@derive(std.Json)
+struct Spec { title: str, tests: Vec<Case> }
+
+@derive(std.Json)
+struct Suite {
+    title: str,
+    file: str = "",
+    specs: Vec<Spec>,
+    suites: Vec<Suite> = [],
+}
+
+@derive(std.Json)
+struct Input {
+    suites: Vec<Suite>,
+    total: u64,
+    measured: Map<str, f64>,
+}
+
+fn skipped(item: Case) -> bool {
+    for annotation in item.annotations {
+        if annotation.kind == "skip" { return true }
+    }
+    false
+}
+
+// Match the original case-insensitive capture(s) prefix with an ASCII word boundary.
+fn capture(title: str) -> bool {
+    let lower = std.text.ascii_lower_str(title)
+    if !lower.starts_with("capture") { return false }
+    let end: u64 = if lower.starts_with("captures") { 8 } else { 7 }
+    if end == lower.len() { return true }
+    let next = lower.byte(end)
+    !std.text.is_ascii_alnum(next) && next != 95
+}
+
+fn visit(suite: Suite, file: str, group: str, mut estimates: Map<str, f64>) -> bool {
+    for spec in suite.specs {
+        let label = if group.is_empty() { spec.title } else { group }
+        let key = if file == "deep-audit.e2e.ts" {
+            if label.is_empty() || label != pilots.js_text.trim(label) ||
+                label.contains("›") || label.contains("\n") || label.contains("\r") {
+                return false
+            }
+            "$file › $label"
+        } else { file.clone() }
+        let active: u64 = 0
+        for item in spec.tests {
+            if !skipped(item) { active += 1 }
+        }
+        let weight: f64 = if capture(spec.title) { 0.1 } else { 1.0 }
+        let previous = estimates.get(key) ?? 0.0
+        estimates.insert(move key, previous + active.to_f64() * 3.0 * weight)
+    }
+    for child in suite.suites {
+        let outer = if group.is_empty() { child.title } else { group }
+        if !visit(child, file, outer, mut estimates) { return false }
+    }
+    true
+}
+
+fn plan(input: Input) -> Option<Vec<Vec<str>>> {
+    let estimates = Map.new<str, f64>()
+    for suite in input.suites {
+        if suite.file.is_empty() || !visit(suite, suite.file, "", mut estimates) { return .None }
+    }
+    let files: Vec<pilots.shard_deal.Cost> = []
+    for pair in move estimates.into_entries() {
+        let seconds = input.measured.get(pair.0) ?? pair.1
+        files.push(pilots.shard_deal.Cost { file: move pair.0, seconds: seconds.max(1.0) })
+    }
+    pilots.shard_deal.deal(pilots.shard_deal.Plan { files: move files, total: input.total })
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Option<Vec<Vec<str>>>>(plan)?
+}
+
+test "capture weights stop at word boundaries" {
+    assert capture("CAPTURES layout")
+    assert capture("capture-1")
+    assert !capture("capture_video")
+    assert !capture("captured")
+}
+
+test "skipped cases keep the outer selector" {
+    let item = Case { annotations: [Annotation { kind: "skip" }] }
+    let spec = Spec { title: "inner", tests: [move item] }
+    let child = Suite { title: "flow", specs: [move spec] }
+    let root = Suite { file: "deep-audit.e2e.ts", title: "", specs: [], suites: [move child] }
+    let result = plan(Input { suites: [move root], total: 2, measured: Map.new<str, f64>() }) ?? []
+    assert result.len() == 2
+    assert result[0] == ["deep-audit.e2e.ts › flow"]
+    assert result[1].is_empty()
+}

@@ -1,0 +1,39 @@
+namespace pilots.item_attention
+
+@derive(std.Json)
+struct Row { session: str, status: str, until: Option<i64> }
+
+@derive(std.Json)
+struct Query { session: Option<str>, now: i64, rows: Vec<Row> }
+
+fn select_rows(q: Query) -> Vec<u64> {
+    let indices = Vec.new<u64>()
+    for i in 0..q.rows.len() {
+        let row = q.rows[i]
+        if row.status != "needs_you" || pilots.item_activity.snoozed(row.until, q.now) { continue }
+        if q.session is .Some(id) {
+            if row.session != id { continue }
+        }
+        indices.push(i)
+    }
+    indices
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, Vec<u64>>(select_rows)?
+}
+
+test "missing session includes all due rows" {
+    let rows: Vec<Row> = [
+        Row { session: "a", status: "needs_you", until: .Some(1) },
+        Row { session: "b", status: "needs_you", until: .Some(2) },
+        Row { session: "c", status: "needs_you", until: .None }
+    ]
+    let result = select_rows(Query { session: .None, now: 1, rows })
+    assert result.len() == 2 && result[0] == 0 && result[1] == 2
+}
+
+test "empty session still filters" {
+    let rows: Vec<Row> = [Row { session: "a", status: "needs_you", until: .None }]
+    assert select_rows(Query { session: .Some(""), now: 0, rows }).len() == 0
+}

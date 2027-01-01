@@ -1,0 +1,59 @@
+namespace pilots.render_tail
+
+pub fn gap(c: u8) -> bool { c == 32 || c == 9 }
+
+pub fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+pub fn numbered(token: str) -> bool {
+    let n = token.len()
+    if token.ends_with(".") || token.ends_with(")") { n -= 1 }
+    if n == 0 || n > 9 { return false }
+    for i in 0..n {
+        if !digit(token.byte(i)) { return false }
+    }
+    true
+}
+
+pub fn bullet(token: str) -> bool { token == "-" || token == "*" || token == "+" }
+
+pub fn list_marker(token: str) -> bool {
+    bullet(token) || ((token.ends_with(".") || token.ends_with(")")) && numbered(token))
+}
+
+fn marker(c: u8) -> bool {
+    // - * + = # > _ ~ ` |
+    c == 45 || c == 42 || c == 43 || c == 61 || c == 35 ||
+        c == 62 || c == 95 || c == 126 || c == 96 || c == 124
+}
+
+fn render(text: str) -> str {
+    let line = text.len()
+    while line > 0 && text.byte(line - 1) != 10 { line -= 1 }
+    let first = line
+    let end = text.len()
+    while first < end && gap(text.byte(first)) { first += 1 }
+    while end > first && gap(text.byte(end - 1)) { end -= 1 }
+    if first == end { return text.clone() }
+    if !numbered(text[first..end]) {
+        for i in first..end {
+            if !marker(text.byte(i)) { return text.clone() }
+        }
+    }
+    text[0..line].clone()
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, str>(render)?
+}
+
+test "keep the newline before a marker until content arrives" {
+    assert render("🧭\n\t#-*| ") == "🧭\n"
+    assert render("🧭\n# heading") == "🧭\n# heading"
+    assert render("-\n") == "-\n"
+}
+
+test "numeric markers have at most nine ASCII digits" {
+    assert render("123456789)") == ""
+    assert render("1234567890.") == "1234567890."
+    assert render("3.\r") == "3.\r"
+}

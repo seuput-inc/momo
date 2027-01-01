@@ -1,0 +1,41 @@
+namespace pilots.color_hue
+
+@derive(std.Json)
+struct Angle { value: Option<f64> = .None, error: Option<str> = .None }
+
+fn degrees(rgb: pilots.color_parse.Rgb) -> f64 {
+    let r = rgb.r / 255.0
+    let g = rgb.g / 255.0
+    let b = rgb.b / 255.0
+    let peak = r.max(g).max(b)
+    let delta = peak - r.min(g).min(b)
+    if delta == 0.0 { return 0.0 }
+    let sector = if peak == r { (g - b) / delta }
+        else if peak == g { (b - r) / delta + 2.0 }
+        else { (r - g) / delta + 4.0 }
+    // The sector lies in [-1, 5]. Preserve JS addition before wrapping.
+    let angle = sector * 60.0 + 360.0
+    if angle >= 360.0 { angle - 360.0 } else { angle }
+}
+
+fn hue(hex: str) -> Angle {
+    let .Some(rgb) = pilots.color_parse.parse(hex) else {
+        return Angle { error: .Some(pilots.color_parse.invalid(hex)) }
+    }
+    Angle { value: .Some(degrees(rgb)) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Angle>(hue)?
+}
+
+test "grey and red both map to zero" {
+    assert hue("#888").value == .Some(0.0)
+    assert hue("#ff0000").value == .Some(0.0)
+}
+
+test "tied channel maxima include the red wraparound" {
+    assert hue("#ff0").value == .Some(60.0)
+    assert hue("#0ff").value == .Some(180.0)
+    assert hue("#f0f").value == .Some(300.0)
+}

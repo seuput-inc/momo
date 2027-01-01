@@ -1,0 +1,28 @@
+namespace pilots.side_archive
+
+@derive(std.Json)
+struct Batch { current: Vec<str>, order: Vec<str>, archived: bool }
+
+fn archive(q: Batch) -> Option<Vec<str>> {
+    if q.archived {
+        let combined = q.current.clone()
+        for id in q.order { combined.push(id.clone()) }
+        return pilots.side_order.changed(q.current, pilots.side_order.unique(combined))
+    }
+    let removed = Set.new<str>()
+    for id in q.order { removed.insert(id.clone()) }
+    let kept = [id.clone() for id in q.current if !removed.contains(id)]
+    pilots.side_order.changed(q.current, kept)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Batch, Option<Vec<str>>>(archive)?
+}
+
+test "archiving deduplicates both inputs" {
+    assert archive(Batch { current: ["a", "a"], order: ["b", "a"], archived: true }) == .Some(["a", "b"])
+}
+
+test "restoring preserves unrelated duplicates" {
+    assert archive(Batch { current: ["a", "b", "a"], order: ["b"], archived: false }) == .Some(["a", "a"])
+}

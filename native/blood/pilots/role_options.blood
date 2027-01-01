@@ -1,0 +1,32 @@
+namespace pilots.role_options
+
+@derive(std.Json)
+struct Input { accounts: Vec<pilots.role_effort.Account>, ref: Option<pilots.role_effort.Selection> }
+
+fn options(q: Input) -> Vec<str> {
+    let .Some(saved) = q.ref else { return [] }
+    let .Some(choice) = pilots.role_effort.choose(q.accounts, saved) else { return [] }
+    let .Some(levels) = choice.model.reasoningEfforts else { return [] }
+    pilots.effort_options.options(pilots.effort_options.Input {
+        available: levels.clone(), nativeBackend: choice.kind != "omp",
+    })
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Vec<str>>(options)?
+}
+
+priv fn sample(kind: str) -> Input {
+    let model = pilots.role_answers.Model {
+        id: "nova", name: "Nova", provider: "demo", reasoningEfforts: .Some(["high", "off", "low", "high"]),
+    }
+    let account = pilots.role_effort.Account { id: "a", kind: kind.clone(), cachedModels: [model] }
+    Input { accounts: [account], ref: .Some(pilots.role_effort.Selection { accountId: "a", modelId: "nova-high" }) }
+}
+
+test "stock uses the standard effort order" {
+    assert options(sample("omp")) == ["auto", "low", "high"]
+}
+test "native preserves the reported order" {
+    assert options(sample("provider_cli")) == ["auto", "high", "low"]
+}

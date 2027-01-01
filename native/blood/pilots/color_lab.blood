@@ -1,0 +1,41 @@
+namespace pilots.color_lab
+
+@derive(Copy)
+pub struct Lab { l: f64, a: f64, b: f64 }
+
+@derive(std.Json)
+struct ResultLab { value: Option<Vec<i64>> = .None, error: Option<str> = .None }
+
+fn curve(t: f64) -> f64 {
+    if t > 216.0 / 24389.0 { t.pow(1.0 / 3.0) }
+    else { ((24389.0 / 27.0) * t + 16.0) / 116.0 }
+}
+
+pub fn lab(rgb: pilots.color_parse.Rgb) -> Lab {
+    let c = pilots.color_luminance.linear(rgb)
+    let x = curve((0.4124564 * c.r + 0.3575761 * c.g + 0.1804375 * c.b) / 0.95047)
+    let y = curve(0.2126729 * c.r + 0.7151522 * c.g + 0.072175 * c.b)
+    let z = curve((0.0193339 * c.r + 0.119192 * c.g + 0.9503041 * c.b) / 1.08883)
+    Lab { l: 116.0 * y - 16.0, a: 500.0 * (x - y), b: 200.0 * (y - z) }
+}
+
+fn coordinates(hex: str) -> ResultLab {
+    let .Some(rgb) = pilots.color_parse.parse(hex) else {
+        return ResultLab { error: .Some(pilots.color_parse.invalid(hex)) }
+    }
+    let p = lab(rgb)
+    ResultLab { value: .Some([pilots.color_luminance.scaled(v) for v in [p.l, p.a, p.b]]) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, ResultLab>(coordinates)?
+}
+
+test "black at origin" {
+    let p = lab(pilots.color_parse.Rgb { r: 0.0, g: 0.0, b: 0.0 })
+    assert p.l == 0.0 && p.a == 0.0 && p.b == 0.0
+}
+test "red chromatic axes" {
+    let p = lab(pilots.color_parse.Rgb { r: 255.0, g: 0.0, b: 0.0 })
+    assert p.a > 80.0 && p.b > 67.0
+}

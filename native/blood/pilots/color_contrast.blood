@@ -1,0 +1,24 @@
+namespace pilots.color_contrast
+
+@derive(std.Json)
+pub struct Pair { a: str, b: str }
+
+fn ratio(q: Pair) -> pilots.color_luminance.Reading {
+    let .Some(a) = pilots.color_parse.parse(q.a) else { return pilots.color_luminance.invalid(q.a) }
+    let .Some(b) = pilots.color_parse.parse(q.b) else { return pilots.color_luminance.invalid(q.b) }
+    let x = pilots.color_luminance.light(a)
+    let y = pilots.color_luminance.light(b)
+    let contrast = (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    pilots.color_luminance.Reading { value: .Some(pilots.color_luminance.scaled(contrast)) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Pair, pilots.color_luminance.Reading>(ratio)?
+}
+
+test "black on white" {
+    assert ratio(Pair { a: "#000", b: "#fff" }).value == .Some(210000000)
+}
+test "same color" {
+    assert ratio(Pair { a: "#fa0", b: "#ffaa00" }).value == .Some(10000000)
+}

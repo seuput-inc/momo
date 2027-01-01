@@ -1,0 +1,141 @@
+namespace pilots.stream_blocks
+
+@derive(std.Json)
+struct Block { end: u64, content: str }
+
+@derive(std.Json)
+struct Segments { blocks: Vec<Block>, tail: str, tailStart: u64, mathOpen: bool }
+
+fn promote(text: str, start: pilots.stream_fences.Position, end: pilots.stream_fences.Position, mut blocks: Vec<Block>) {
+    let content = text[start.bytes..end.bytes]
+    if !pilots.js_text.trim(content).is_empty() {
+        blocks.push(Block { end: end.units, content: content.clone() })
+    }
+}
+
+@derive(Copy)
+struct Indent { bytes: u64, columns: u64 }
+
+fn indent(line: str) -> Indent {
+    let i: u64 = 0
+    let columns: u64 = 0
+    while i < line.len() && pilots.render_tail.gap(line.byte(i)) {
+        columns += if line.byte(i) == 9 { 4 - columns % 4 } else { 1 }
+        i += 1
+    }
+    Indent { bytes: i, columns: columns }
+}
+
+// Zero means there is no complete list marker. Count indentation in visual columns.
+fn list_column(line: str) -> u64 {
+    let leading = indent(line)
+    let i = leading.bytes
+    if i > 3 { return 0 }
+    let end = i
+    while end < line.len() && !pilots.render_tail.gap(line.byte(end)) { end += 1 }
+    if end == line.len() { return 0 }
+    let token = line[i..end]
+    if pilots.render_tail.list_marker(token) {
+        return leading.columns + end - i + 1
+    }
+    0
+}
+
+fn continues(line: str, trimmed: str, column: u64) -> bool {
+    if pilots.render_tail.bullet(trimmed) || pilots.render_tail.numbered(trimmed) || list_column(line) > 0 { return true }
+    indent(line).columns >= column
+}
+
+fn bracket_end(line: str) -> bool {
+    if !line.ends_with("]") { return false }
+    let end = line.len() - 1
+    let i = end
+    while i > 0 && line.byte(i - 1) == 92 { i -= 1 }
+    (end - i) % 2 == 1
+}
+
+fn segment(text: str) -> Segments {
+    let blocks = Vec.new<Block>()
+    let start = pilots.stream_fences.Position {}
+    let end = pilots.stream_fences.Position {}
+    let pending: Option<pilots.stream_fences.Position> = .None
+    let first = true
+    let column: u64 = 0
+    let fence = pilots.code_fence.Fence {}
+    let math = ""
+    for line in text.split("\n") {
+        if end.bytes == text.len() { break }
+        let complete = pilots.stream_fences.advance_line(mut end, line, text.len())
+        let trimmed = pilots.js_text.trim(line)
+        if pending is .Some(boundary) {
+            if !trimmed.is_empty() {
+                if !continues(line, trimmed, column) {
+                    promote(text, start, boundary, mut blocks)
+                    start = boundary
+                    first = true
+                    column = 0
+                }
+                pending = .None
+            }
+        }
+
+        let closed = false
+        if math.is_empty() {
+            let next = pilots.code_fence.advance(line, fence, true)
+            closed = fence.width > 0 && next.width == 0
+            fence = next
+        }
+        if fence.width > 0 { continue }
+        let equation = false
+        if !closed {
+            // Blood string literals escape a dollar sign by doubling it.
+            let dollars = trimmed == "$$$$"
+            if math == "dollars" && dollars {
+                equation = true
+            } else if math.is_empty() {
+                if dollars { math = "dollars" }
+                if trimmed.starts_with("\\[") { math = "\\]" }
+            }
+            if math == "\\]" && bracket_end(trimmed) { equation = true }
+            if equation { math = "" }
+        }
+        if !complete || !math.is_empty() { continue }
+        if closed || (column == 0 && (equation || trimmed.is_empty())) {
+            promote(text, start, end, mut blocks)
+            start = end
+            first = true
+            column = 0
+            pending = .None
+        } else if !equation {
+            if trimmed.is_empty() {
+                if pending is .None { pending = .Some(end) }
+            } else if first {
+                first = false
+                column = list_column(line)
+            }
+        }
+    }
+    Segments {
+        blocks: move blocks, tail: text[start.bytes..text.len()].clone(),
+        tailStart: start.units, mathOpen: !math.is_empty(),
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Segments>(segment)?
+}
+
+test "defer list boundaries until a non-continuation arrives" {
+    assert segment("1. 🧭\n\n2.").blocks.is_empty()
+    assert segment("1. 🧭\n\n\t연속").blocks.is_empty()
+    let result = segment("1. 🧭\n\n~~~\n")
+    assert result.blocks[0].end == 7 && result.tail == "~~~\n"
+}
+
+test "a TeX row break is not a closing bracket" {
+    assert segment("\\[x\\\\]\n").mathOpen
+    assert segment("\\[x\\]\nnext").tail == "next"
+    assert segment("$$$$\n\n").mathOpen
+    assert !segment("$$\n").mathOpen
+    assert !segment("~~~\n$$$$\n").mathOpen
+}

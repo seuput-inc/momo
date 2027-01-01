@@ -1,0 +1,44 @@
+namespace pilots.message_usage
+
+@derive(Copy, std.Json)
+pub struct Cost { total: Option<f64> = .None }
+
+@derive(Copy, std.Json)
+pub struct Record {
+    input: f64 = 0.0, output: f64 = 0.0, cacheRead: f64 = 0.0, cacheWrite: f64 = 0.0,
+    totalTokens: f64 = 0.0, cost: Cost, costKnown: bool = true,
+    costPartial: bool = false, aggregate: bool = false,
+}
+
+@derive(Copy, std.Json)
+pub struct Usage {
+    input: f64, output: f64, cacheRead: f64, cacheWrite: f64, totalTokens: f64,
+    costTotal: Option<f64>, costPartial: bool, aggregate: bool,
+}
+
+pub fn read(row: Record) -> Option<Usage> {
+    let input = row.input.max(0.0)
+    let output = row.output.max(0.0)
+    let cacheRead = row.cacheRead.max(0.0)
+    let cacheWrite = row.cacheWrite.max(0.0)
+    let totalTokens = if row.totalTokens > 0.0 { row.totalTokens }
+        else { input + output + cacheRead + cacheWrite }
+    let cost = row.cost.total ?? -1.0
+    let costTotal: Option<f64> = if row.costKnown && cost >= 0.0 { .Some(cost) } else { .None }
+    if totalTokens == 0.0 && (costTotal ?? 0.0) == 0.0 { return .None }
+    .Some(Usage { input, output, cacheRead, cacheWrite, totalTokens, costTotal,
+        costPartial: row.costPartial, aggregate: row.aggregate })
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Record, Option<Usage>>(read)?
+}
+
+test "zero price counts when tokens exist" {
+    let result = read(Record { output: 2.0, cost: Cost { total: .Some(0.0) } })
+    assert result is .Some(usage) && usage.costTotal == .Some(0.0)
+}
+
+test "ignore unknown costs without tokens" {
+    assert read(Record { costKnown: false, cost: Cost { total: .Some(1.0) } }) is .None
+}

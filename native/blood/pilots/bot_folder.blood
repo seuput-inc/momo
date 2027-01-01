@@ -1,0 +1,16 @@
+namespace pilots.bot_folder
+
+fn default_folder(path: str) -> bool {
+    let parts = pilots.legacy_roots.canonical(path).split("/")
+    let n = parts.len()
+    n >= 4 && !parts[n - 1].is_empty() && parts[n - 2] == "bots" &&
+        (parts[n - 3] == ".momo" || parts[n - 3] == ".omp")
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, bool>(default_folder)?
+}
+
+test "only direct children" { assert !default_folder("/.momo/bots/a/b") }
+
+test "legacy Windows root" { assert default_folder("C:\\.OMP/Bots/a") }

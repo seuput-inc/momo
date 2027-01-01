@@ -1,0 +1,132 @@
+namespace pilots.palette_build
+
+@derive(std.Json)
+struct Palette {
+    label: str, description: str, scheme: str, origin: Option<str> = .None,
+    canvas: str, rail: str, sidebar: str, elevated: str, popover: str, input: str,
+    text: str, textSecondary: str, muted: str, dim: str, border: str, borderStrong: str,
+    accent: str, accentBright: str, onAccent: str, success: str, warning: str, error: str,
+    info: str, onError: str, inlineCode: str, overlay: str, shadow: str, syntax: Map<str, str>,
+    ansi: Vec<str>, ansiBright: Option<Vec<str>> = .None, chart: Vec<str>,
+    modal: Option<str> = .None, selected: Option<str> = .None, lineOpacity: Option<Vec<str>> = .None,
+    link: Option<str> = .None, attention: Option<str> = .None, unread: Option<str> = .None,
+    working: Option<str> = .None, queued: Option<str> = .None, blocked: Option<str> = .None,
+    focusRing: Option<str> = .None, selection: Option<str> = .None, floating: Option<f64> = .None,
+    diffAddedBg: Option<str> = .None, diffRemovedBg: Option<str> = .None,
+}
+
+@derive(std.Json)
+struct Theme {
+    label: str, description: str, scheme: str, origin: Option<str>, tokens: Map<str, str>,
+    ansi: Vec<str>, chart: Vec<str>, focusRing: str, floating: f64,
+}
+
+fn roles(mut tokens: Map<str, str>, value: str, names: Vec<str>) {
+    for name in names { tokens.insert("--sc-$name", value.clone()) }
+}
+
+fn build(p: Palette) -> Option<Theme> {
+    let .Some(ansi) = pilots.palette_ansi.row(pilots.palette_ansi.Terminal {
+        ansi: p.ansi.clone(), ansiBright: p.ansiBright.clone(), text: p.text.clone(),
+    }) else { return .None }
+    let .Some(lines) = pilots.palette_lines.lines(pilots.palette_lines.Input {
+        scheme: p.scheme.clone(), selected: p.selected.clone(), lineOpacity: p.lineOpacity.clone(),
+    }) else { return .None }
+    let .Some(bg) = pilots.palette_washes.washes(pilots.palette_washes.Input {
+        scheme: p.scheme.clone(), success: p.success.clone(), error: p.error.clone(), accent: p.accent.clone(),
+        selection: p.selection.clone(), diffAddedBg: p.diffAddedBg.clone(), diffRemovedBg: p.diffRemovedBg.clone(),
+    }) else { return .None }
+    let shadows = pilots.palette_shadows.shadows(pilots.palette_shadows.Input {
+        scheme: p.scheme.clone(), shadow: p.shadow.clone(),
+    })
+    let .Some(quote) = pilots.palette_ansi.blend(p.border, p.borderStrong, 0.4) else { return .None }
+    let .Some(thumb) = pilots.palette_ansi.blend(p.canvas, p.borderStrong, 0.6) else { return .None }
+
+    let t = Map.new<str, str>()
+    roles(mut t, p.accent, ["accent", "tool-rail-running", "thinking-medium", "status-subagents", "custom-msg-label"])
+    roles(mut t, p.accentBright, ["accent-hover", "thinking-high"])
+    roles(mut t, lines.line, ["line", "user-msg-border", "md-code-block-border", "md-hr"])
+    roles(mut t, lines.strong, ["line-strong"])
+    roles(mut t, p.borderStrong, ["line-control"])
+    roles(mut t, p.success, ["success", "tool-rail-done", "diff-added", "status-git-clean"])
+    roles(mut t, p.error, ["danger", "tool-rail-error", "diff-removed"])
+    roles(mut t, p.warning, ["warning", "status-git-dirty"])
+    roles(mut t, p.info, ["info"])
+    roles(mut t, p.attention ?? p.warning, ["attention"])
+    roles(mut t, p.unread ?? p.info, ["unread"])
+    roles(mut t, p.working ?? p.warning, ["working"])
+    roles(mut t, p.queued ?? p.info, ["queued"])
+    roles(mut t, p.blocked ?? p.warning, ["blocked"])
+    roles(mut t, p.text, ["text", "md-heading", "md-code-block", "thinking-xhigh", "status-text"])
+    roles(mut t, p.textSecondary, ["text-secondary", "tool-output", "md-quote", "thinking-low",
+        "status-model", "status-context", "status-spend"])
+    roles(mut t, p.muted, ["md-link-url", "md-list-bullet", "diff-context", "thinking-minimal",
+        "status-path", "status-muted", "text-muted"])
+    roles(mut t, p.dim, ["thinking-off", "status-dim", "text-subtle"])
+    roles(mut t, p.canvas, ["surface-canvas"])
+    roles(mut t, p.elevated, ["surface-elevated", "user-msg-bg", "custom-msg-bg", "tool-pending-bg"])
+    roles(mut t, p.rail, ["surface-rail"])
+    roles(mut t, p.popover, ["surface-popover"])
+    roles(mut t, p.modal ?? p.popover, ["surface-modal"])
+    roles(mut t, lines.selected, ["selected"])
+    roles(mut t, bg.toolError, ["tool-error-bg"])
+    roles(mut t, p.link ?? p.accent, ["link", "md-link"])
+    roles(mut t, p.inlineCode, ["md-code"])
+    roles(mut t, quote, ["md-quote-border"])
+    roles(mut t, bg.added, ["diff-added-bg"])
+    roles(mut t, bg.removed, ["diff-removed-bg"])
+    for key in ["comment", "keyword", "function", "variable", "string", "number", "type", "operator", "punctuation"] {
+        let .Some(value) = p.syntax.lookup(key) else { return .None }
+        t.insert("--sc-syntax-$key", value.clone())
+    }
+    roles(mut t, p.input, ["surface-input"])
+    roles(mut t, p.onAccent, ["accent-fg"])
+    roles(mut t, p.onError, ["danger-fg"])
+    roles(mut t, p.overlay, ["overlay"])
+    roles(mut t, p.sidebar, ["surface-sidebar"])
+    roles(mut t, bg.selection, ["selection"])
+    roles(mut t, thumb, ["scrollbar-thumb"])
+    roles(mut t, "transparent", ["scrollbar-track"])
+    roles(mut t, shadows.highlight, ["highlight"])
+    roles(mut t, shadows.small, ["shadow-sm"])
+    roles(mut t, shadows.medium, ["shadow-md"])
+    roles(mut t, shadows.large, ["shadow-lg"])
+    .Some(Theme {
+        label: p.label.clone(), description: p.description.clone(), scheme: p.scheme.clone(),
+        origin: p.origin.clone(), tokens: move t, ansi: move ansi, chart: p.chart.clone(),
+        focusRing: (p.focusRing ?? p.accent).clone(), floating: p.floating ?? 1.0,
+    })
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Palette, Option<Theme>>(build)?
+}
+
+priv fn sample() -> Palette {
+    let syntax = Map.new<str, str>()
+    for key in ["comment", "keyword", "function", "variable", "string", "number", "type", "operator", "punctuation"] {
+        syntax.insert(key.clone(), "#333")
+    }
+    Palette {
+        label: "Test", description: "", scheme: "light", canvas: "#fff", rail: "#eee",
+        sidebar: "#eef", elevated: "#fff", popover: "#aaa", input: "#fff", text: "#000",
+        textSecondary: "#444", muted: "#666", dim: "#888", border: "#aaa", borderStrong: "#555",
+        accent: "#00f", accentBright: "#22f", onAccent: "#fff", success: "#080", warning: "#fa0",
+        error: "#f00", info: "#08f", onError: "#fff", inlineCode: "#333", overlay: "#000",
+        shadow: "0, 0, 0", syntax: move syntax, ansi: [], chart: [],
+    }
+}
+
+test "missing roles inherit from the palette" {
+    let .Some(v) = build(sample()) else { assert false; return }
+    assert v.tokens.lookup("--sc-queued") == .Some("#08f")
+    assert v.tokens.lookup("--sc-surface-modal") == .Some("#aaa") && v.focusRing == "#00f"
+}
+test "explicit link feeds both roles and zero opacity survives" {
+    let p = sample()
+    p.link = .Some("#abc")
+    p.floating = .Some(0.0)
+    let .Some(v) = build(p) else { assert false; return }
+    assert v.tokens.lookup("--sc-link") == .Some("#abc") && v.tokens.lookup("--sc-md-link") == .Some("#abc")
+    assert v.floating == 0.0
+}

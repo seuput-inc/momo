@@ -1,0 +1,37 @@
+namespace pilots.summary_failure
+
+@derive(Copy, std.Json)
+struct Restart { attempt: u64, maxAttempts: u64 }
+
+@derive(std.Json)
+struct Payload { status: str, message: Option<str> = .None, restart: Option<Restart> = .None }
+
+@derive(std.Json)
+struct Failure {
+    @std.Json(omit_empty) message: Option<str>,
+    @std.Json(omit_empty) restart: Option<Restart>
+}
+
+@derive(std.Json)
+struct State { down: bool, failure: Option<Failure> }
+
+fn state(p: Payload) -> State {
+    let failed = p.status == "error" || p.status == "exited" || p.status == "restarting"
+    let failure: Option<Failure> = if failed {
+        .Some(Failure { message: p.message.clone(), restart: p.restart })
+    } else { .None }
+    State { down: failed || p.status == "starting", failure: move failure }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Payload, State>(state)?
+}
+
+test "starting suppresses stale errors" {
+    let s = state(Payload { status: "starting", message: .Some("old") })
+    assert s.down && s.failure is .None
+}
+
+test "an exit needs no message" {
+    assert state(Payload { status: "exited" }).failure is .Some(_)
+}

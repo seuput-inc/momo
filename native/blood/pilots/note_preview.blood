@@ -1,0 +1,63 @@
+namespace pilots.note_preview
+
+@derive(std.Json)
+struct Element { tag: str, selector: str, text: str }
+
+@derive(std.Json)
+struct Pin { n: u64, pick: str, elements: Vec<Element>, image: str = "" }
+
+@derive(std.Json)
+struct Note { anchor: Pin, body: str }
+
+@derive(std.Json)
+struct Page { title: str, url: str }
+
+@derive(std.Json)
+struct Input { page: Page, notes: Vec<Note>, prior: u64 }
+
+@derive(std.Json)
+struct Result { lines: Vec<str>, images: Vec<str> }
+
+fn element(items: Vec<Element>) -> str {
+    if items.is_empty() { return "<undefined> `undefined`" }
+    let first = items[0]
+    let out = "<${first.tag}> `${first.selector}`"
+    if !first.text.is_empty() { out.push(" \"${first.text}\"") }
+    out
+}
+
+fn region_line(items: Vec<Element>, count: u64) -> str {
+    let selectors = Vec.new<str>()
+    for item in items { selectors.push("`${item.selector}`") }
+    let shown = if selectors.is_empty() { "—" } else { std.text.join(selectors, ", ") }
+    "panel.preview.feedback.regionLine|$count|$shown"
+}
+
+fn render(q: Input) -> Result {
+    let title = pilots.note_label.page(q.page.title, q.page.url)
+    let lines: Vec<str> = ["panel.preview.feedback.header|$title|${q.page.url}"]
+    let images = Vec.new<str>()
+    for i in 0..q.prior { images.push("prior") }
+    let notes = q.notes.clone()
+    notes.sort_by { a, b => a.anchor.n.cmp(b.anchor.n) }
+    for note in notes {
+        let pin = note.anchor
+        let line = "${pin.n}. "
+        if pin.pick == "element" { line.push(element(pin.elements)) }
+        else {
+            if !pin.image.is_empty() { images.push(pin.image.clone()) }
+            line.push(region_line(pin.elements, images.len()))
+        }
+        let body = pilots.js_text.trim(note.body)
+        if !body.is_empty() { line.push(" — $body") }
+        lines.push(move line)
+    }
+    Result { lines: move lines, images: move images }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Result>(render)?
+}
+
+test "missing element" { assert element([]) == "<undefined> `undefined`" }
+test "empty region" { assert region_line([], 3) == "panel.preview.feedback.regionLine|3|—" }

@@ -1,0 +1,56 @@
+namespace pilots.view_bounds
+
+@derive(Copy, std.Json)
+pub struct View { scale: f64, x: f64, y: f64 }
+
+@derive(Copy, std.Json)
+pub struct Box { width: f64, height: f64, aspect: f64 = 0.0 }
+
+@derive(Copy, std.Json)
+struct Input { view: View, box: Box }
+
+pub fn bounded(scale: f64) -> f64 {
+    scale.max(1.0).min(8.0)
+}
+
+fn axis(offset: f64, size: f64, picture: f64, scale: f64) -> f64 {
+    let center = (1.0 - scale) * size / 2.0
+    let travel = (picture * scale - size).max(0.0) / 2.0
+    offset.max(center - travel).min(center + travel)
+}
+
+pub fn clamp(view: View, box: Box) -> View {
+    let scale = bounded(view.scale)
+    let width = box.width
+    let height = box.height
+    if box.aspect != 0.0 {
+        width = width.min(box.height * box.aspect)
+        height = height.min(box.width / box.aspect)
+    }
+    View {
+        scale: scale,
+        x: axis(view.x, box.width, width, scale),
+        y: axis(view.y, box.height, height, scale),
+    }
+}
+
+fn constrain(input: Input) -> View {
+    clamp(input.view, input.box)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, View>(constrain)?
+}
+
+test "wide image stays centered vertically while horizontal motion stops at the edge" {
+    let box = Box { width: 400.0, height: 600.0, aspect: 4.0 }
+    let next = clamp(View { scale: 2.5, x: -900.0, y: 100.0 }, box)
+    assert next.x == -600.0 && next.y == -450.0
+}
+
+test "scale limits apply before computing travel" {
+    let box = Box { width: 200.0, height: 100.0 }
+    let next = clamp(View { scale: 12.0, x: -2000.0, y: 1.0 }, box)
+    assert next.scale == 8.0 && next.x == -1400.0 && next.y == 0.0
+    assert bounded(0.5) == 1.0
+}

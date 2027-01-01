@@ -1,0 +1,24 @@
+namespace pilots.family_status
+
+@derive(Copy, std.Json)
+pub struct Facts { waiting: bool, running: bool, finished: bool, failed: bool, unmerged: bool }
+
+pub fn status(q: Facts) -> Option<str> {
+    if q.waiting { return .Some("waiting") }
+    if q.running { return .Some("running") }
+    if !q.finished { return .None }
+    if q.failed { return .Some("failed") }
+    if q.unmerged { return .Some("unmerged") }
+    .Some("done")
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Facts, Option<str>>(status)?
+}
+
+test "waiting wins over running" {
+    assert status(Facts { waiting: true, running: true, finished: false, failed: false, unmerged: false }) == .Some("waiting")
+}
+test "unfinished has no final state" {
+    assert status(Facts { waiting: false, running: false, finished: false, failed: true, unmerged: true }) is .None
+}

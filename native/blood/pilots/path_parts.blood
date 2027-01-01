@@ -1,0 +1,32 @@
+namespace pilots.path_parts
+
+@derive(std.Json)
+struct Parts { base: str, dir: str }
+
+fn parts(input: Option<str>) -> Parts {
+    let .Some(path) = input else { return Parts { base: "", dir: "" } }
+    let normalized = path.replace("\\", "/")
+    let start = normalized.len()
+    while start > 0 && normalized.byte(start - 1) != 47 { start -= 1 }
+    let dir = if start == 0 { "" } else if start == 1 { "/" } else {
+        normalized[0..start - 1].clone()
+    }
+    Parts { base: normalized[start..normalized.len()].clone(), dir: move dir }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Option<str>, Parts>(parts)?
+}
+
+test "only rooted names have a root directory" {
+    assert parts(.Some("README")).dir == ""
+    assert parts(.Some("\\README")).dir == "/"
+    assert parts(.None).base == ""
+}
+
+test "preserve trailing empty names and repeated separators" {
+    let pair = parts(.Some("C:\\문서//"))
+    assert pair.base == ""
+    assert pair.dir == "C:/문서/"
+    assert parts(.Some("dir\\자원/🧭")).base == "🧭"
+}

@@ -1,0 +1,35 @@
+namespace pilots.paste_edit
+
+@derive(std.Json)
+pub struct Target { draft: str, id: u64, known: bool, content: str }
+
+@derive(std.Json)
+struct Updated { id: u64, content: str, lineCount: u64, charCount: u64 }
+
+@derive(std.Json)
+struct Edit { draft: str, blob: Option<Updated> }
+
+fn edit(q: Target) -> Edit {
+    if !q.known { return Edit { draft: q.draft.clone(), blob: .None } }
+    let label = pilots.paste_marker.marker(pilots.paste_marker.Query { id: q.id, text: q.content.clone() })
+    let replacement = pilots.paste_expand.Blob { id: q.id, content: move label }
+    let result = pilots.paste_expand.expand(pilots.paste_expand.Query { draft: q.draft.clone(), contents: [replacement] })
+    let blob = Updated {
+        id: q.id, content: q.content.clone(),
+        lineCount: pilots.paste_size.lines(q.content), charCount: pilots.paste_size.units(q.content),
+    }
+    Edit { draft: result.text.clone(), blob: .Some(move blob) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Target, Edit>(edit)?
+}
+
+test "rewrite each matching id and preserve its neighbors" {
+    let result = edit(Target { draft: "[Paste #2][Paste #1][Paste #02]", id: 2, known: true, content: "🍑" })
+    assert result.draft == "[Paste #2, 2 chars][Paste #1][Paste #2, 2 chars]"
+}
+test "an unknown id cannot create a stored paste" {
+    let result = edit(Target { draft: "[Paste #2]", id: 2, known: false, content: "x" })
+    assert result.blob is .None && result.draft == "[Paste #2]"
+}

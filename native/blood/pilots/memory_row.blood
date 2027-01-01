@@ -1,0 +1,39 @@
+namespace pilots.memory_row
+
+@derive(std.Json)
+struct Input { current: str, row: pilots.memory_changes.Row, later: Vec<pilots.memory_changes.Row> }
+
+fn undo(q: Input) -> str {
+    let text = q.current.clone()
+    if pilots.memory_superseded.superseded(q.row, q.later) { return text }
+    let changes = pilots.memory_changes.changes(q.row)
+    let restored = Set.new<str>()
+    // Remove additions first. A single restoration accounts for every owed copy.
+    for kind in ["added", "removed"] {
+        for change in changes {
+            if change.kind != kind { continue }
+            if kind == "removed" {
+                if restored.contains(change.line) { continue }
+                restored.insert(change.line.clone())
+            }
+            text = pilots.memory_line.undo(pilots.memory_line.Input {
+                current: text.clone(), change: change.clone(), row: .Some(q.row.clone()), later: q.later.clone(),
+            })
+        }
+    }
+    text
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, str>(undo)?
+}
+
+test "restored line anchors the next" {
+    let row = pilots.memory_changes.Row { added: ["new"], removed: ["a", "b"], anchors: ["x", "a"] }
+    assert undo(Input { current: "x\nnew\ny", row: row, later: [] }) == "x\na\nb\ny"
+}
+test "later deletion protects the entire row" {
+    let row = pilots.memory_changes.Row { added: ["new"], removed: ["a"] }
+    let later = pilots.memory_changes.Row { added: [], removed: ["new"] }
+    assert undo(Input { current: "x", row: row, later: [later] }) == "x"
+}

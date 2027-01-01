@@ -1,0 +1,62 @@
+namespace pilots.cut_empty
+
+// Strip the same task-result wrappers as the transcript, including attributes.
+fn body(raw: str) -> str {
+    let result = ""
+    let copied: u64 = 0
+    for start in 0..raw.len() {
+        if start < copied || raw.byte(start) != 60 { continue }
+        let tail = raw[start..raw.len()]
+        let prefix = if tail.starts_with("</") { "</task-result" } else { "<task-result" }
+        if !tail.starts_with(prefix) || tail.len() == prefix.len() { continue }
+        let next = tail.byte(prefix.len())
+        if std.text.is_ascii_alnum(next) || next == 95 { continue }
+        let .Ok(end) = try tail.find(">") else { break }
+        result.push(raw[copied..start])
+        copied = start + end + 1
+    }
+    result.push(raw[copied..raw.len()])
+    result
+}
+
+fn placeholder(raw: str) -> bool {
+    let text = pilots.js_text.trim(raw)
+    if text.is_empty() || text == "SYSTEM WARNING: Subagent ended without a final message." { return true }
+    if text == "(no output)" { return true }
+    let prefix = "(no output) after "
+    let suffix = " req"
+    if !text.starts_with(prefix) || !text.ends_with(suffix) || text.len() <= prefix.len() + suffix.len() { return false }
+    for i in prefix.len()..text.len() - suffix.len() {
+        if !std.text.is_ascii_digit(text.byte(i)) { return false }
+    }
+    true
+}
+
+pub fn empty(raw: str) -> bool {
+    let text = body(raw)
+    let copied: u64 = 0
+    for start in 0..text.len() {
+        if start < copied || text.byte(start) != 60 { continue }
+        let tail = text[start..text.len()]
+        let tag = if tail.starts_with("<error>") { "error" } else if tail.starts_with("<output>") { "output" } else { continue }
+        let close = "</$tag>"
+        let begin = start + tag.len() + 2
+        let .Ok(size) = try text[begin..text.len()].find(close) else { return false }
+        if !pilots.js_text.trim(text[copied..start]).is_empty() || !placeholder(text[begin..begin + size]) { return false }
+        copied = begin + size + close.len()
+    }
+    if copied == 0 { return placeholder(text) }
+    pilots.js_text.trim(text[copied..text.len()]).is_empty()
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Option<str>, bool>({ text => empty(text ?? "") })?
+}
+
+test "all blocks must be empty and no outside text can remain" {
+    assert empty("<task-result><error></error><output>(no output) after 2 req</output></task-result>")
+    assert !empty("<error>stop</error><output></output>") && !empty("<output></output>stop")
+}
+test "an empty request count is not a valid placeholder" {
+    assert !empty("(no output) after  req")
+}

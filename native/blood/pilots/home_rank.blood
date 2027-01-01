@@ -1,0 +1,32 @@
+namespace pilots.home_rank
+
+// Missing rank represents positive infinity across the JSON boundary.
+pub fn rank(r: pilots.board_group.Row) -> Option<u64> {
+    if r.status == "review" || r.status == "merge" { return .None }
+    let group = pilots.board_group.group(r)
+    let order = ["needs_you", "working", "review", "merge", "waiting", "planned", "done"]
+    for i in 0..order.len() {
+        if order[i] != group { continue }
+        let base = i * 3
+        if r.snoozed { return .Some(base + 2) }
+        if group == "working" && (r.work == .Some("running") || r.work == .Some("starting")) {
+            return .Some(base)
+        }
+        return .Some(base + 1)
+    }
+    .None
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.board_group.Row, Option<u64>>(rank)?
+}
+
+test "stages alone are not stored statuses" {
+    assert rank(pilots.board_group.Row { status: "merge" }) == .None
+    assert rank(pilots.board_group.Row { status: "working", work: .Some("merge") }) == .Some(10)
+}
+
+test "live work leads its group" {
+    assert rank(pilots.board_group.Row { status: "working", work: .Some("running") }) == .Some(3)
+    assert rank(pilots.board_group.Row { status: "working" }) == .Some(4)
+}

@@ -1,0 +1,42 @@
+namespace pilots.bot_sort
+
+@derive(std.Json)
+struct Row {
+    key: str, id: str, paused: bool, created: i64, recent: i64,
+    needs: bool, nameRank: u64, keyRank: u64,
+}
+
+@derive(std.Json)
+struct List { order: Vec<str>, mode: str, hide: bool, rows: Vec<Row> }
+
+fn place(order: Vec<str>, key: str, id: str) -> u64 {
+    let at = pilots.bot_drag.position(order, key)
+    if at < order.len() { return at }
+    pilots.bot_drag.position(order, id)
+}
+
+fn arrange(q: List) -> Vec<str> {
+    let slots = [place(q.order, row.key, row.id) for row in q.rows]
+    let indices = [i for i in 0..q.rows.len() if !q.hide || !q.rows[i].paused]
+    indices.sort_by { i, j =>
+        let a = q.rows[i]
+        let b = q.rows[j]
+        if q.mode == "smart" && a.needs != b.needs {
+            if a.needs { .Less } else { .Greater }
+        } else if (q.mode == "recent" || q.mode == "smart") && a.recent != b.recent {
+            b.recent.cmp(a.recent)
+        } else if q.mode == "name" && a.nameRank != b.nameRank {
+            a.nameRank.cmp(b.nameRank)
+        } else if slots[i] != slots[j] { slots[i].cmp(slots[j]) }
+        else if a.created != b.created { a.created.cmp(b.created) }
+        else { a.keyRank.cmp(b.keyRank) }
+    }
+    [q.rows[i].key.clone() for i in indices]
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<List, Vec<str>>(arrange)?
+}
+
+test "specific key precedes bare id lookup" { assert place(["a", "d\0a"], "d\0a", "a") == 1 }
+test "legacy order" { assert place(["a", "b"], "d\0a", "a") == 0 }

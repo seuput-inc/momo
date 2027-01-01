@@ -1,0 +1,45 @@
+namespace pilots.view_zoom
+
+@derive(std.Json)
+pub struct Zoom {
+    view: pilots.view_bounds.View,
+    box: pilots.view_bounds.Box,
+    at: pilots.graph_camera.Point,
+    factor: f64,
+}
+
+pub fn zoom(input: Zoom) -> pilots.view_bounds.View {
+    let view = input.view
+    let scale = pilots.view_bounds.bounded(view.scale * input.factor)
+    let ratio = scale / view.scale
+    let at = input.at
+    pilots.view_bounds.clamp(pilots.view_bounds.View {
+        scale: scale,
+        x: at.x - (at.x - view.x) * ratio,
+        y: at.y - (at.y - view.y) * ratio,
+    }, input.box)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Zoom, pilots.view_bounds.View>(zoom)?
+}
+
+test "anchor uses the actual zoom after reaching the ceiling" {
+    let next = zoom(Zoom {
+        view: pilots.view_bounds.View { scale: 4.0, x: -60.0, y: -25.0 },
+        box: pilots.view_bounds.Box { width: 400.0, height: 300.0 },
+        at: pilots.graph_camera.Point { x: 40.0, y: 50.0 },
+        factor: 3.0,
+    })
+    assert next.scale == 8.0 && next.x == -160.0 && next.y == -100.0
+}
+
+test "zooming out past fit resets both axes" {
+    let next = zoom(Zoom {
+        view: pilots.view_bounds.View { scale: 2.0, x: -80.0, y: -65.0 },
+        box: pilots.view_bounds.Box { width: 200.0, height: 100.0 },
+        at: pilots.graph_camera.Point { x: 5.0, y: 10.0 },
+        factor: 0.25,
+    })
+    assert next.scale == 1.0 && next.x == 0.0 && next.y == 0.0
+}

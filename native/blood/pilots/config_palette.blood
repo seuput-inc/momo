@@ -1,0 +1,45 @@
+namespace pilots.config_palette
+
+// Both slot vectors follow TERMINAL_ANSI_KEYS. None leaves the original slot untouched.
+@derive(std.Json)
+struct Theme {
+    background: str, foreground: str, cursor: str, cursorAccent: str,
+    selectionBackground: str, ansi: Vec<Option<str>>,
+}
+
+@derive(std.Json)
+struct Palette { background: str, foreground: str, cursor: Option<str> = .None, ansi: Vec<Option<str>> }
+
+@derive(std.Json)
+struct Input { theme: Theme, palette: Option<Palette> = .None }
+
+fn apply(q: Input) -> Theme {
+    let out = q.theme.clone()
+    if q.palette is .Some(p) {
+        out.background = p.background.clone()
+        out.foreground = p.foreground.clone()
+        out.cursor = p.cursor.clone() ?? p.foreground.clone()
+        out.cursorAccent = p.background.clone()
+        for i in 0..p.ansi.len() {
+            if i >= out.ansi.len() { break }
+            if p.ansi[i] is .Some(color) { out.ansi[i] = .Some(color.clone()) }
+        }
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Theme>(apply)?
+}
+
+test "missing palette" {
+    let theme = Theme { background: "a", foreground: "b", cursor: "c", cursorAccent: "d", selectionBackground: "e", ansi: [] }
+    assert apply(Input { theme: theme }).cursor == "c"
+}
+
+test "unspecified slot and cursor" {
+    let theme = Theme { background: "a", foreground: "b", cursor: "c", cursorAccent: "d", selectionBackground: "e", ansi: [.Some("red")] }
+    let palette = Palette { background: "bg", foreground: "fg", ansi: [.None] }
+    let result = apply(Input { theme: theme, palette: .Some(palette) })
+    assert result.cursor == "fg" && result.ansi[0] == .Some("red")
+}

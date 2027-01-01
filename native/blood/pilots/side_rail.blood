@@ -1,0 +1,23 @@
+namespace pilots.side_rail
+
+@derive(std.Json)
+struct Pin { current: Vec<str>, pin: str, pinned: bool }
+
+fn apply(p: Pin) -> Option<Vec<str>> {
+    if p.current.contains(p.pin) == p.pinned { return .None }
+    if !p.pinned { return .Some([id.clone() for id in p.current if id != p.pin]) }
+    let order = ["usage", "agents", "stats", "terminal", "diff", "preview", "files", "jobs", "schedules"]
+    .Some([id.clone() for id in order if id == p.pin || p.current.contains(id)])
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Pin, Option<Vec<str>>>(apply)?
+}
+
+test "a new pin uses canonical order" {
+    assert apply(Pin { current: ["usage", "jobs"], pin: "files", pinned: true }) == .Some(["usage", "files", "jobs"])
+}
+
+test "repeated removal is a no-op" {
+    assert apply(Pin { current: [], pin: "usage", pinned: false }) is .None
+}

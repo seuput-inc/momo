@@ -1,0 +1,71 @@
+namespace pilots.workspace_project
+
+@derive(std.Json)
+struct Search { cwd: str, projects: Vec<str> }
+
+pub fn repository(cwd: str) -> Option<str> {
+    let path = cwd.replace("\\", "/")
+    let windows = pilots.drive_path.windows(cwd)
+    let parts = path.split("/")
+    let n = if path.ends_with("/") { parts.len() - 1 } else { parts.len() }
+    if n < 5 || parts[n - 1].is_empty() || parts[n - 2].is_empty() { return .None }
+    let matches = if windows {
+        std.text.ascii_lower_str(parts[n - 4]) == "momo" &&
+            std.text.ascii_lower_str(parts[n - 3]) == "workspaces"
+    } else {
+        parts[n - 4] == "momo" && parts[n - 3] == "workspaces"
+    }
+    if matches { .Some(parts[n - 2].clone()) } else { .None }
+}
+
+pub fn basename(path: str) -> str {
+    let name = path.clone()
+    for part in path.replace("\\", "/").split("/") {
+        if !part.is_empty() { name = part.clone() }
+    }
+    name
+}
+
+fn unique(projects: Vec<str>, name: str) -> Option<str> {
+    let found: Option<str> = .None
+    for project in projects {
+        if basename(project) != name { continue }
+        if found is .Some(_) { return .None }
+        found = .Some(project.clone())
+    }
+    found
+}
+
+fn resolve(input: Search) -> Option<str> {
+    let .Some(repo) = repository(input.cwd) else { return .None }
+    let exact = unique(input.projects, repo)
+    if exact is .Some(_) { return exact }
+    let .Some(stem) = without_suffix(repo) else { return .None }
+    unique(input.projects, stem)
+}
+
+pub fn without_suffix(repo: str) -> Option<str> {
+    let n = repo.len()
+    if n < 8 || repo.byte(n - 8) != 45 { return .None }
+    for i in (n - 7)..n {
+        let b = repo.byte(i)
+        if !std.text.is_ascii_digit(b) && !(b >= 97 && b <= 102) { return .None }
+    }
+    .Some(repo[0..n - 8].clone())
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Search, Option<str>>(resolve)?
+}
+
+test "exact basename wins over suffix removal" {
+    let cwd = "/momo/workspaces/app-abcd123/tab"
+    assert resolve(Search { cwd: cwd.clone(), projects: ["app", "app-abcd123"] }) == .Some("app-abcd123")
+    assert resolve(Search { cwd: cwd, projects: ["a/app", "b/app"] }) == .None
+}
+
+test "fold only the workspace markers on Windows" {
+    let cwd = "D:\\Momo\\Workspaces\\Demo-0123abc\\tab\\"
+    assert resolve(Search { cwd: cwd, projects: ["demo", "Demo"] }) == .Some("Demo")
+    assert repository("/Momo/Workspaces/Demo/tab") == .None
+}

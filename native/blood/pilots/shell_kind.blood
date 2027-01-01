@@ -1,0 +1,32 @@
+namespace pilots.shell_kind
+
+@derive(std.Json)
+struct Input { shell: str, windows: bool }
+
+fn kind(input: Input) -> str {
+    let path = input.shell
+    let start: u64 = 0
+    for i in 0..path.len() {
+        if path.byte(i) == 47 || path.byte(i) == 92 { start = i + 1 }
+    }
+    if start == path.len() && input.windows { return "windows" }
+    let name = std.text.ascii_lower_str(path[start..path.len()].clone())
+    for base in ["cmd", "powershell", "pwsh"] {
+        if name == base || name == "${base}.exe" { return "windows" }
+    }
+    "posix"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, str>(kind)?
+}
+
+test "only the final path component matters" {
+    assert kind(Input { shell: "cmd.exe/sh", windows: true }) == "posix"
+    assert kind(Input { shell: "bin\\PwSh.ExE", windows: false }) == "windows"
+}
+
+test "an empty basename uses the host" {
+    assert kind(Input { shell: "bin/", windows: true }) == "windows"
+    assert kind(Input { shell: "", windows: false }) == "posix"
+}

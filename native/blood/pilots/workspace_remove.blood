@@ -1,0 +1,35 @@
+namespace pilots.workspace_remove
+
+@derive(std.Json)
+struct Removal { current: Vec<pilots.workspace_touch.Stamp>, folder: str, fold: bool }
+
+@derive(std.Json)
+struct Update { changed: bool, kept: Vec<pilots.workspace_touch.Stamp> }
+
+fn remove(q: Removal) -> Update {
+    let kept = Vec.new<pilots.workspace_touch.Stamp>()
+    let changed = false
+    let folder = std.text.ascii_lower_str(q.folder)
+    for row in q.current {
+        if row.key.is_empty() || row.at <= 0.0 { continue }
+        let same = if q.fold { std.text.ascii_lower_str(row.key) == folder } else { row.key == q.folder }
+        if same { changed = true } else { kept.push(row.clone()) }
+    }
+    Update { changed, kept }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Removal, Update>(remove)?
+}
+
+test "folded removal drops all matching spellings" {
+    let current: Vec<pilots.workspace_touch.Stamp> = [pilots.workspace_touch.Stamp { key: "/A", at: 1.0 }, pilots.workspace_touch.Stamp { key: "/a", at: 2.0 }]
+    let result = remove(Removal { current, folder: "/a", fold: true })
+    assert result.changed && result.kept.is_empty()
+}
+
+test "invalid timestamp cannot cause a change" {
+    let current: Vec<pilots.workspace_touch.Stamp> = [pilots.workspace_touch.Stamp { key: "/a", at: 0.0 }]
+    let result = remove(Removal { current, folder: "/a", fold: false })
+    assert !result.changed && result.kept.is_empty()
+}

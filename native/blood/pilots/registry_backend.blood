@@ -1,0 +1,30 @@
+namespace pilots.registry_backend
+
+@derive(std.Json)
+struct Pair { a: Option<pilots.route_provider.Backend>, b: Option<pilots.route_provider.Backend> }
+
+@derive(std.Json)
+struct Result { key: Option<str>, equal: bool }
+
+pub fn key(backend: pilots.route_provider.Backend) -> str {
+    if backend.kind == "omp" { return "omp" }
+    "${backend.kind}:${backend.provider}"
+}
+
+fn compare(q: Pair) -> Result {
+    let .Some(a) = q.a else { return Result { key: .None, equal: false } }
+    let name = key(a)
+    let same = if q.b is .Some(b) { name == key(b) } else { false }
+    Result { key: .Some(move name), equal: same }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Pair, Result>(compare)?
+}
+
+test "absent backends are never equal" {
+    assert !compare(Pair { a: .None, b: .None }).equal
+}
+test "OMP has no provider suffix" {
+    assert key(pilots.route_provider.Backend { kind: "omp" }) == "omp"
+}

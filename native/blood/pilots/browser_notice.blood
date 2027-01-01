@@ -1,0 +1,46 @@
+namespace pilots.browser_notice
+
+@derive(std.Json)
+struct Input {
+    specs: Vec<str>,
+    imports: Map<str, Vec<str>>,
+    missing: Vec<str>,
+}
+
+fn notice(input: Input) -> Option<str> {
+    if input.missing.is_empty() { return .None }
+    let unavailable = Set.new<str>()
+    for name in input.missing { unavailable.insert(name.clone()) }
+    let blocked = Vec.new<str>()
+    for spec in input.specs {
+        let .Some(names) = input.imports.lookup(spec) else { continue }
+        for name in names {
+            if unavailable.contains(name) {
+                blocked.push(spec.clone())
+                break
+            }
+        }
+    }
+    let list = std.text.join(input.missing, " and ")
+    let args = std.text.join(input.missing, " ")
+    let files = std.text.join(blocked, " ")
+    let plural = input.missing.len() > 1
+    let verb = if plural { "are" } else { "is" }
+    let object = if plural { "them" } else { "it" }
+    .Some("Playwright's $list $verb not installed: $files cannot start $object unless skipped; run `bunx playwright install $args`")
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Option<str>>(notice)?
+}
+
+test "no warning when all browsers are available" {
+    assert notice(Input { specs: [], imports: Map.new<str, Vec<str>>(), missing: [] }) == .None
+}
+
+test "a blocked spec appears once per occurrence even with two missing browsers" {
+    let imports = Map.new<str, Vec<str>>()
+    imports.insert("a", ["webkit", "firefox"])
+    let result = notice(Input { specs: ["unknown", "a"], imports: move imports, missing: ["firefox", "webkit"] })
+    assert result == .Some("Playwright's firefox and webkit are not installed: a cannot start them unless skipped; run `bunx playwright install firefox webkit`")
+}

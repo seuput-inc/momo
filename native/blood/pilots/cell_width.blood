@@ -1,0 +1,29 @@
+namespace pilots.cell_width
+
+fn width(text: str) -> u64 {
+    if text.is_empty() { return 1 }
+    let cp = std.text.decode_char(text, 0).c
+    if (cp >= 0x1100 && cp <= 0x115f) ||
+        (cp >= 0x2e80 && cp <= 0xa4cf && cp != 0x303f) ||
+        (cp >= 0xac00 && cp <= 0xd7a3) ||
+        (cp >= 0xf900 && cp <= 0xfaff) ||
+        (cp >= 0xfe30 && cp <= 0xfe6f) ||
+        (cp >= 0xff00 && cp <= 0xff60) ||
+        (cp >= 0xffe0 && cp <= 0xffe6) ||
+        (cp >= 0x1f300 && cp <= 0x1f9ff) ||
+        (cp >= 0x20000 && cp <= 0x3fffd) { return 2 }
+    1
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, u64>(width)?
+}
+
+test "only the first scalar determines width" {
+    assert width("") == 1 && width("x한") == 1
+    assert width("한x") == 2 && width("😀") == 2
+}
+
+test "CJK exceptional narrow character" {
+    assert width("〾") == 2 && width("〿") == 1 && width("ぁ") == 2
+}

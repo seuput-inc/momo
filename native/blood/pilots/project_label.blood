@@ -1,0 +1,48 @@
+namespace pilots.project_label
+
+@derive(std.Json)
+struct Worktree { kind: str, branch: Option<str>, slug: str }
+
+@derive(std.Json)
+struct Input {
+    project: str,
+    worktree: Option<Worktree>,
+    title: Option<str>,
+    agent: str,
+    fallback: str,
+}
+
+@derive(std.Json)
+struct Labels { label: Option<str>, display: str }
+
+fn label_for(tree: Worktree, title: Option<str>, agent: str) -> str {
+    if tree.kind != "agent" { return (tree.branch ?? tree.slug).clone() }
+    let trimmed = pilots.js_text.trim(title ?? "")
+    if trimmed.is_empty() { agent.clone() } else { trimmed }
+}
+
+fn labels(input: Input) -> Labels {
+    let .Some(tree) = input.worktree else {
+        return Labels { label: .None, display: input.fallback.clone() }
+    }
+    let label = label_for(tree, input.title, input.agent)
+    let display = if label.is_empty() { input.fallback.clone() } else { "${input.project} · $label" }
+    Labels { label: .Some(move label), display: move display }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Labels>(labels)?
+}
+
+test "empty branch is distinct from an absent branch" {
+    assert label_for(Worktree { kind: "other", branch: .Some(""), slug: "demo" }, .None, "job") == ""
+    assert label_for(Worktree { kind: "other", branch: .None, slug: "demo" }, .None, "job") == "demo"
+}
+
+test "blank agent titles use the translated label" {
+    let result = labels(Input {
+        project: "A", title: .Some("　"), agent: "병렬 작업", fallback: "other",
+        worktree: .Some(Worktree { kind: "agent", branch: .None, slug: "demo" }),
+    })
+    assert result.display == "A · 병렬 작업"
+}

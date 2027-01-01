@@ -1,0 +1,41 @@
+namespace pilots.notice_text
+
+pub fn skip_space(text: str, start: u64) -> u64 {
+    let at = start
+    while at < text.len() {
+        let ch = std.text.decode_char(text, at)
+        if !pilots.js_text.whitespace(ch.c) { break }
+        at += ch.len
+    }
+    at
+}
+
+// Scan the original text once so removing a tag cannot create another match.
+pub fn clean(text: str) -> str {
+    let out = ""
+    let copied: u64 = 0
+    for i in 0..text.len() {
+        if i < copied || text.byte(i) != 60 { continue }
+        let tail = text[i..text.len()]
+        let tag = if tail.starts_with("</") { "</system-notice" } else { "<system-notice" }
+        if !tail.starts_with(tag) { continue }
+        let end = skip_space(text, i + tag.len())
+        if end == text.len() || text.byte(end) != 62 { continue }
+        out.push(text[copied..i])
+        copied = end + 1
+    }
+    out.push(text[copied..text.len()])
+    pilots.js_text.trim(out)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, str>(clean)?
+}
+
+test "whitespace before the closing angle is allowed but attributes are literal" {
+    assert clean(" <system-notice\n>🍑</system-notice > ") == "🍑"
+    assert clean("<system-notice x>") == "<system-notice x>"
+}
+test "newly adjacent fragments are not stripped again" {
+    assert clean("<system-<system-notice>notice>") == "<system-notice>"
+}

@@ -1,0 +1,44 @@
+namespace pilots.usage_window
+
+@derive(std.Json)
+pub struct Window {
+    label: str = "", durationMs: Option<f64> = .None,
+    id: str, used: Option<f64> = .None, group: Option<str> = .None, kind: str = "other",
+}
+
+@derive(std.Json)
+pub struct Entry { primary: Option<str>, windows: Vec<Window> }
+
+@derive(Copy, std.Json)
+pub struct Choice { index: Option<u64>, measured: bool }
+
+pub fn choose(entry: Entry) -> Choice {
+    let selected: Option<u64> = .None
+    let measured: Option<u64> = .None
+    for i in 0..entry.windows.len() {
+        let window = entry.windows[i]
+        if selected == .None && entry.primary is .Some(id) && window.id == id {
+            selected = .Some(i)
+        }
+        if measured == .None && window.used is .Some(_) { measured = .Some(i) }
+        if selected != .None && measured != .None { break }
+    }
+    Choice { index: if selected == .None { measured } else { selected }, measured: measured != .None }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Entry, Choice>(choose)?
+}
+
+test "a primary ID can lead without a measurement" {
+    let result = choose(Entry { primary: .Some("b"), windows: [
+        Window { id: "a", used: .Some(0.0) }, Window { id: "b" }, Window { id: "b", used: .Some(0.7) },
+    ] })
+    assert result.index == .Some(1) && result.measured
+}
+
+test "zero is measured and an absent value is not" {
+    let result = choose(Entry { primary: .None, windows: [Window { id: "a", used: .Some(0.0) }] })
+    assert result.index == .Some(0) && result.measured
+    assert choose(Entry { primary: .None, windows: [Window { id: "a" }] }).index == .None
+}

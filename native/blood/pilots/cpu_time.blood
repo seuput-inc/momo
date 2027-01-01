@@ -1,0 +1,42 @@
+namespace pilots.cpu_time
+
+// Decimal fields from ps. Keep the field order and arithmetic of cpuTimeMs.
+fn number(field: str) -> Option<f64> {
+    let value = field.trim()
+    if value.is_empty() { return .Some(0.0) }
+    let .Ok(n) = try std.num.parse_f64(value) else { return .None }
+    .Some(n)
+}
+
+pub fn milliseconds(text: str) -> Option<f64> {
+    let parts = text.split("-")
+    let has_days = parts.len() > 1
+    let days: Option<f64> = if has_days { number(parts[0]) } else { .Some(0.0) }
+    let .Some(d) = days else { return .None }
+    let clock = if has_days { parts[1].split(":") } else { parts[0].split(":") }
+    let count = std.num.min(clock.len(), 3)
+    if count == 0 { return .Some(0.0) }
+    let hours: Option<f64> = if count == 3 { number(clock[0]) } else { .Some(0.0) }
+    let minutes: Option<f64> = if count >= 2 { number(clock[count - 2]) } else { .Some(0.0) }
+    let .Some(h) = hours else { return .None }
+    let .Some(m) = minutes else { return .None }
+    let .Some(s) = number(clock[count - 1]) else { return .None }
+    let ms = ((d * 24.0 + h) * 3600.0 + m * 60.0 + s) * 1000.0
+    if !ms.is_finite() { return .None }
+    .Some(pilots.js_number.rounded(ms))
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Option<f64>>(milliseconds)?
+}
+
+test "optional day and hour fields" {
+    assert milliseconds("1-02:03:04.50") == .Some(93784500.0)
+    assert milliseconds("12:34.56") == .Some(754560.0)
+}
+
+test "round only the final milliseconds" {
+    assert milliseconds("0.0005") == .Some(1.0)
+    assert milliseconds("00:00.00049") == .Some(0.0)
+    assert milliseconds("bad") == .None
+}

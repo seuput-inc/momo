@@ -1,0 +1,70 @@
+namespace pilots.split_inventory
+
+@derive(std.Json)
+pub struct Node {
+    pane: Option<pilots.split_placement.Leaf> = .None,
+    axis: str = "",
+    ratio: f64 = 0.0,
+    children: Vec<Node> = [],
+}
+
+@derive(std.Json)
+struct Input { node: Node, query: str }
+
+@derive(std.Json)
+struct Inventory {
+    leaves: Vec<pilots.split_placement.Leaf>,
+    keys: Vec<str>,
+    tabs: Vec<str>,
+    found: Option<pilots.split_placement.Leaf> = .None,
+}
+
+pub fn key(leaf: pilots.split_placement.Leaf) -> str {
+    if leaf.view is .Some(view) { return "${leaf.tab}#$view" }
+    leaf.tab.clone()
+}
+
+fn collect(node: Node, mut result: Inventory, mut seen: Set<str>, query: str) {
+    if node.pane is .Some(leaf) {
+        let id = key(leaf)
+        if id == query { result.found = .Some(leaf.clone()) }
+        if !seen.contains(leaf.tab) {
+            seen.insert(leaf.tab.clone())
+            result.tabs.push(leaf.tab.clone())
+        }
+        result.keys.push(move id)
+        result.leaves.push(leaf.clone())
+    } else {
+        for child in node.children { collect(child, mut result, mut seen, query) }
+    }
+}
+
+fn inventory(input: Input) -> Inventory {
+    let result = Inventory { leaves: [], keys: [], tabs: [] }
+    let seen = Set.new<str>()
+    collect(input.node, mut result, mut seen, input.query)
+    result
+}
+
+pub fn tabs(node: Node) -> Vec<str> {
+    inventory(Input { node: node.clone(), query: "" }).tabs
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Inventory>(inventory)?
+}
+
+test "chat and terminal share a tab but have distinct keys" {
+    let tree = Node { axis: "rows", ratio: 0.5, children: [
+        Node { pane: .Some(pilots.split_placement.Leaf { tab: "a" }) },
+        Node { pane: .Some(pilots.split_placement.Leaf { tab: "a", view: .Some("terminal") }) },
+    ] }
+    let result = inventory(Input { node: move tree, query: "a#terminal" })
+    assert result.tabs.len() == 1 && result.keys[0] == "a"
+    assert result.found is .Some(_)
+}
+
+test "a view key does not match the chat" {
+    let node = Node { pane: .Some(pilots.split_placement.Leaf { tab: "b" }) }
+    assert inventory(Input { node: move node, query: "b#files" }).found is .None
+}

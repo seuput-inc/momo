@@ -1,0 +1,21 @@
+namespace pilots.decimal_percent
+
+@derive(Copy, std.Json)
+pub struct Amount { value: Option<f64>, digits: u64 }
+
+fn percent(q: Amount) -> str {
+    let .Some(n) = q.value else { return "—" }
+    "${pilots.decimal_fixed.fixed(n, q.digits)}%"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Amount, str>(percent)?
+}
+
+test "missing percentages have no unit" {
+    assert percent(Amount { value: .None, digits: 1 }) == "—"
+}
+
+test "percentages are already scaled" {
+    assert percent(Amount { value: .Some(0.5), digits: 2 }) == "0.50%"
+}

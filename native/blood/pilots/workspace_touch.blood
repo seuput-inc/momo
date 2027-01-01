@@ -1,0 +1,40 @@
+namespace pilots.workspace_touch
+
+@derive(std.Json)
+pub struct Stamp { key: str, at: f64 }
+
+@derive(std.Json)
+struct Touch { current: Vec<Stamp>, cwd: str, now: f64 }
+
+fn touch(q: Touch) -> Vec<Stamp> {
+    let latest: f64 = 0.0
+    for row in q.current { latest = latest.max(row.at) }
+    let at = q.now.max(latest + 1.0)
+    let order = [i for i in 0..q.current.len() if q.current[i].key != q.cwd]
+    order.sort_by { i, j =>
+        let a = q.current[i].at
+        let b = q.current[j].at
+        if a > b { .Less } else if a < b { .Greater } else { i.cmp(j) }
+    }
+    let result = Vec.new<Stamp>()
+    result.push(Stamp { key: q.cwd.clone(), at })
+    for i in order {
+        if result.len() >= 100 { break }
+        result.push(q.current[i].clone())
+    }
+    result
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Touch, Vec<Stamp>>(touch)?
+}
+
+test "touching the latest workspace advances its own timestamp" {
+    let result = touch(Touch { current: [Stamp { key: "x", at: 5.0 }], cwd: "x", now: 1.0 })
+    assert result.len() == 1 && result[0].at == 6.0
+}
+
+test "equal timestamps retain order" {
+    let result = touch(Touch { current: [Stamp { key: "z", at: 1.0 }, Stamp { key: "a", at: 1.0 }], cwd: "x", now: 3.0 })
+    assert result[1].key == "z" && result[2].key == "a"
+}

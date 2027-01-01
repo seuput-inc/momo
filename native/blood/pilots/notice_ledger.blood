@@ -1,0 +1,78 @@
+namespace pilots.notice_ledger
+
+@derive(std.Json)
+struct Frame {
+    kind: str, id: str = "", notice: Option<pilots.notice_evidence.Notice> = .None,
+    status: str = "", resultText: Option<str> = .None, errorText: Option<str> = .None,
+    exitCode: Option<i64> = .None
+}
+
+@derive(std.Json)
+struct Verdict { failed: bool, text: str, lost: bool = false, exitCode: Option<i64> = .None }
+
+@derive(std.Json)
+struct Row { verdict: Option<Verdict>, calls: Map<str, u64> }
+
+fn lose(mut rows: Vec<Row>, index: u64) {
+    if rows[index].verdict is .None {
+        rows[index].verdict = .Some(Verdict { failed: false, text: "", lost: true })
+    }
+}
+
+fn settled(status: str) -> bool {
+    status == "failed" || status == "completed"
+}
+
+// A call is identified by its transcript position. Job IDs can be reused.
+fn ledger(frames: Vec<Frame>) -> Vec<Row> {
+    let opened = Map.new<str, u64>()
+    let current = Vec.new<u64>()
+    let rows = Vec.new<Row>()
+    for i in 0..frames.len() {
+        let frame = frames[i]
+        rows.push(Row { verdict: .None, calls: Map.new<str, u64>() })
+        if frame.kind == "restart" {
+            for index in current { lose(mut rows, index) }
+            current = []
+            opened = Map.new<str, u64>()
+        } else if frame.kind == "open" && !frame.id.is_empty() {
+            if opened.lookup(frame.id) is .Some(previous) { lose(mut rows, previous) }
+            opened.insert(frame.id.clone(), i)
+            current.push(i)
+        } else if frame.kind == "wait" && settled(frame.status) {
+            let .Some(index) = opened.lookup(frame.id) else { continue }
+            rows[index].verdict = .Some(Verdict {
+                failed: frame.status == "failed", exitCode: frame.exitCode,
+                text: (frame.resultText ?? (frame.errorText ?? "")).clone()
+            })
+        } else if frame.notice is .Some(notice) {
+            for job in pilots.notice_evidence.decoded(notice) {
+                let .Some(id) = job.jobId else { continue }
+                let .Some(index) = opened.lookup(id) else { continue }
+                rows[i].calls.insert(id.clone(), index)
+                if settled(job.status) {
+                    rows[index].verdict = .Some(Verdict { failed: job.status == "failed", text: job.text.clone() })
+                }
+            }
+        }
+    }
+    move rows
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Vec<Frame>, Vec<Row>>(ledger)?
+}
+
+test "reopening an unresolved ID loses the previous call only" {
+    let start = Frame { kind: "open", id: "a" }
+    let rows = ledger([start.clone(), start])
+    assert rows[0].verdict is .Some(v) && v.lost
+    assert rows[1].verdict is .None
+}
+test "a late wait after restart cannot replace the old verdict" {
+    let start = Frame { kind: "open", id: "a" }
+    let wait = Frame { kind: "wait", id: "a", status: "completed" }
+    let late = Frame { kind: "wait", id: "a", status: "failed" }
+    let rows = ledger([start, wait, Frame { kind: "restart" }, late])
+    assert rows[0].verdict is .Some(v) && !v.failed && !v.lost
+}

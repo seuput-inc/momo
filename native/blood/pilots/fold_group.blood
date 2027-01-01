@@ -1,0 +1,13 @@
+namespace pilots.fold_group
+
+@derive(std.Json)
+struct Group { device: str, cwd: str }
+
+fn key(q: Group) -> str { "${q.device}\n${q.cwd}" }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Group, str>(key)?
+}
+
+test "preserve trailing separator" { assert key(Group { device: "a", cwd: "" }) == "a\n" }
+test "preserve path" { assert key(Group { device: "b", cwd: "/a/" }) == "b\n/a/" }

@@ -1,0 +1,21 @@
+namespace pilots.role_legacy
+
+pub fn legacy(id: str) -> bool {
+    std.text.ascii_lower_str(pilots.js_text.trim(id)) == "default"
+}
+
+fn alias(id: Option<str>) -> Option<str> {
+    if id is .Some(value) && legacy(value) { return .Some("default") }
+    .None
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Option<str>, Option<str>>(alias)?
+}
+
+test "bare alias tolerates case and padding" {
+    assert alias(.Some("  DeFAult　")) == .Some("default")
+}
+test "role and router selectors do not name a legacy alias" {
+    assert !legacy("@default") && !legacy("r/default") && alias(.None) == .None
+}

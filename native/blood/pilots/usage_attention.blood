@@ -1,0 +1,23 @@
+namespace pilots.usage_attention
+
+fn attention(q: pilots.usage_suppress.Input) -> bool {
+    match q.state.state {
+        "auth_expired" => true,
+        "refresh_failed" => !pilots.usage_suppress.suppress(q),
+        _ => false,
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.usage_suppress.Input, bool>(attention)?
+}
+
+test "expired sign-in still needs attention with cached usage" {
+    let state = pilots.usage_suppress.State { state: "auth_expired" }
+    let window = pilots.usage_window.Window { id: "5h", used: .Some(0.25) }
+    assert attention(pilots.usage_suppress.Input { state, windows: [window] })
+}
+test "no data alone needs no intervention" {
+    let state = pilots.usage_suppress.State { state: "no_data" }
+    assert !attention(pilots.usage_suppress.Input { state, windows: [] })
+}

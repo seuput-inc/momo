@@ -1,0 +1,29 @@
+namespace pilots.avatar_stream
+
+// bot-face.ts (MIT, LICENSES/MIT-momobot.txt) uses unsigned 32-bit state.
+pub fn next(state: u64) -> u64 {
+    let x = if state == 0 { 2654435769 } else { state }
+    let a = (x ^ (x << 13)) % 4294967296
+    let b = a ^ (a >> 17)
+    (b ^ (b << 5)) % 4294967296
+}
+
+@derive(std.Json)
+pub struct Input { id: str, count: u64 }
+
+pub fn stream(q: Input) -> Vec<u64> {
+    let state = pilots.avatar_seed.seed(q.id)
+    let words = Vec.new<u64>()
+    for _ in 0..q.count {
+        state = next(state)
+        words.push(state)
+    }
+    words
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Vec<u64>>(stream)?
+}
+
+test "two consecutive draws" { assert next(1) == 270369 && next(270369) == 67634689 }
+test "zero starts from the fallback seed" { assert next(0) == next(2654435769) && next(0) != 0 }

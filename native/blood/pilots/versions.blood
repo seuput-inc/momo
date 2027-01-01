@@ -1,0 +1,108 @@
+namespace pilots.versions
+
+@derive(std.Json)
+struct Pair { latest: str, installed: Option<str> }
+
+@derive(Copy, std.Json)
+struct Decision { order: Option<i64>, newer: bool, major: Option<f64> }
+
+struct Version { core: Vec<f64>, pre: Vec<str> }
+
+fn tag(text: str) -> bool {
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        if !std.text.is_ascii_alnum(byte) && byte != 45 && byte != 46 { return false }
+    }
+    !text.is_empty()
+}
+
+fn numeric(text: str) -> Option<f64> {
+    if text.is_empty() { return .None }
+    for i in 0..text.len() {
+        if !std.text.is_ascii_digit(text.byte(i)) { return .None }
+    }
+    let .Ok(n) = try std.num.parse_f64(text) else { return .None }
+    .Some(n)
+}
+
+// Accept the repository's dotted-number grammar, including short versions.
+fn parse(text: str) -> Option<Version> {
+    let body = text.strip_prefix("v") ?? text.clone()
+    let plus = body.find("+") ?? body.len()
+    if plus < body.len() && !tag(body[plus + 1..body.len()]) { return .None }
+    let base = body[0..plus]
+    let dash = base.find("-") ?? base.len()
+    let pre: Vec<str> = []
+    if dash < base.len() {
+        let part = base[dash + 1..base.len()].clone()
+        if !tag(part) { return .None }
+        pre = part.split(".")
+    }
+    let core: Vec<f64> = []
+    for field in base[0..dash].clone().split(".") {
+        let .Some(n) = numeric(field) else { return .None }
+        core.push(n)
+    }
+    .Some(Version { core: move core, pre: move pre })
+}
+
+fn identifier(a: str, b: str) -> i64 {
+    match (numeric(a), numeric(b)) {
+        (.Some(x), .Some(y)) => if x == y { 0 } else if x < y { -1 } else { 1 },
+        (.Some(_), .None) => -1,
+        (.None, .Some(_)) => 1,
+        (.None, .None) => if a == b { 0 } else if a < b { -1 } else { 1 },
+    }
+}
+
+fn compare(a: Version, b: Version) -> i64 {
+    for i in 0..std.num.max(a.core.len(), b.core.len()) {
+        let x = a.core.get(i) ?? 0.0
+        let y = b.core.get(i) ?? 0.0
+        if x != y { return if x < y { -1 } else { 1 } }
+    }
+    if a.pre.is_empty() != b.pre.is_empty() {
+        return if a.pre.is_empty() { 1 } else { -1 }
+    }
+    for i in 0..std.num.min(a.pre.len(), b.pre.len()) {
+        let order = identifier(a.pre[i], b.pre[i])
+        if order != 0 { return order }
+    }
+    if a.pre.len() == b.pre.len() { 0 } else if a.pre.len() < b.pre.len() { -1 } else { 1 }
+}
+
+fn decide(pair: Pair) -> Decision {
+    let latest = pilots.js_text.trim(pair.latest)
+    let parsed = parse(latest)
+    let major: Option<f64> = match parsed {
+        .Some(v) if v.core[0].is_finite() => .Some(v.core[0]),
+        _ => .None,
+    }
+    let .Some(value) = pair.installed else {
+        return Decision { order: .None, newer: true, major }
+    }
+    let installed = pilots.js_text.trim(value)
+    match (parsed, parse(installed)) {
+        (.Some(a), .Some(b)) => {
+            let order = compare(a, b)
+            Decision { order: .Some(order), newer: order > 0, major }
+        },
+        _ => Decision { order: .None, newer: latest != installed, major },
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Pair, Decision>(decide)?
+}
+
+test "numeric prerelease identifiers and ignored metadata" {
+    assert decide(Pair { latest: "v1.2-beta.10", installed: .Some("1.2-beta.2") }).newer
+    assert decide(Pair { latest: "1.2+abc", installed: .Some("1.2.0") }).order == .Some(0)
+}
+
+test "unknown versions fall back to trimmed inequality" {
+    let unknown = decide(Pair { latest: " main ", installed: .Some("main") })
+    assert unknown.order == .None
+    assert !unknown.newer
+    assert decide(Pair { latest: "1.0rc1", installed: .None }).newer
+}

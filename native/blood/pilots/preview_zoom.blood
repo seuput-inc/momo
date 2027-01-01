@@ -1,0 +1,19 @@
+namespace pilots.preview_zoom
+
+fn zoom(value: Option<f64>) -> f64 {
+    let bounded = (value ?? 1.0).max(0.5).min(2.0)
+    pilots.js_number.rounded(bounded * 10.0) / 10.0
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Option<f64>, f64>(zoom)?
+}
+
+test "clamp both ends and default missing readings" {
+    assert zoom(.Some(0.1)) == 0.5 && zoom(.Some(3.0)) == 2.0
+    assert zoom(.None) == 1.0
+}
+
+test "round half steps up" {
+    assert zoom(.Some(1.249)) == 1.2 && zoom(.Some(1.25)) == 1.3
+}

@@ -1,0 +1,38 @@
+namespace pilots.route_role
+
+@derive(std.Json)
+pub struct Account {
+    id: str, destination: pilots.route_tab.Destination, cachedModels: Vec<pilots.role_answers.Model>,
+}
+
+@derive(std.Json)
+struct Query {
+    accounts: Vec<Account>, ref: pilots.role_effort.Selection, aliases: Map<str, str>,
+}
+
+pub fn key(accounts: Vec<Account>, saved: pilots.role_effort.Selection, aliases: Map<str, str>) -> str {
+    for account in accounts {
+        if account.id != saved.accountId { continue }
+        let model = pilots.role_lookup.find(account.cachedModels, saved.modelId, saved.subProvider)
+        if model is .Some(row) {
+            return pilots.route_model.key(account.destination, row.subProvider ?? row.provider, row.id, aliases)
+        }
+        return pilots.route_model.key(account.destination, saved.subProvider ?? "omp", saved.modelId, aliases)
+    }
+    pilots.pool_ref.key(saved)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, str>({ q => key(q.accounts, q.ref, q.aliases) })?
+}
+
+test "a missing account keeps its provider path" {
+    let saved = pilots.role_effort.Selection { accountId: "gone", modelId: "a", subProvider: .Some("one") }
+    assert key([], saved, Map.new<str, str>()) == "gone:one/a"
+}
+test "an existing account keeps an unlisted concrete id" {
+    let dest = pilots.route_tab.Destination { backend: pilots.route_provider.Backend { kind: "omp" } }
+    let account = Account { id: "a", destination: dest, cachedModels: [] }
+    let saved = pilots.role_effort.Selection { accountId: "a", modelId: "new" }
+    assert key([account], saved, Map.new<str, str>()) == "[null,\"new\"]"
+}

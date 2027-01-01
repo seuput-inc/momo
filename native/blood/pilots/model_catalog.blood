@@ -1,0 +1,57 @@
+namespace pilots.model_catalog
+
+@derive(std.Json)
+struct Model {
+    id: str,
+    @std.Json(omit_empty) name: Option<str> = .None,
+}
+
+// A parenthesized hint may contain an opening parenthesis but no closing one.
+fn label(text: str) -> str {
+    if text.ends_with(")") {
+        if (try text.find("(")) is .Ok(at) {
+            if !text[at + 1..text.len() - 1].contains(")") {
+                return pilots.js_text.trim(text[0..at])
+            }
+        }
+    }
+    text.clone()
+}
+
+pub fn concrete(raw: str) -> bool {
+    let id = std.text.ascii_lower_str(pilots.js_text.trim(raw))
+    if id.is_empty() || id.ends_with("/@default") { return false }
+    match pilots.one_line.collapse(label(id)) {
+        "default" | "@default" | "default model" | "@default model" |
+            "기본값" | "기본 모델" | "기본모델" => false,
+        _ => true,
+    }
+}
+
+fn clean(models: Vec<Model>) -> Vec<Model> {
+    let rows = Vec.new<Model>()
+    for model in models {
+        if !concrete(model.id) { continue }
+        if model.name is .Some(name) && !name.is_empty() && !concrete(name) {
+            rows.push(Model { id: model.id.clone(), name: .Some(model.id.clone()) })
+        } else {
+            rows.push(model.clone())
+        }
+    }
+    rows
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Vec<Model>, Vec<Model>>(clean)?
+}
+
+test "a real default path survives while a role placeholder is removed" {
+    let rows = clean([Model { id: "v/@DEFAULT" }, Model { id: "v/default", name: .Some("기본 모델") }])
+    assert rows.len() == 1 && rows[0].name == .Some("v/default")
+}
+
+test "match only whole placeholder labels" {
+    assert !concrete("  @Default　Model (recommended) ")
+    assert concrete("Default (v2) Pro")
+    assert concrete("Default (one) (two)")
+}

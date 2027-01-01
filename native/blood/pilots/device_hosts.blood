@@ -1,0 +1,31 @@
+namespace pilots.device_hosts
+
+@derive(std.Json)
+struct Host { id: str, name: str, offline: bool }
+
+fn known(rows: Vec<Host>) -> Vec<Host> {
+    let seen = Vec.new<str>()
+    let hosts = Vec.new<Host>()
+    for row in rows {
+        if !pilots.fold_session.valid(row.id) || seen.contains(row.id) { continue }
+        if !row.name.is_empty() && !pilots.fold_session.valid(row.name) { continue }
+        seen.push(row.id.clone())
+        hosts.push(row.clone())
+        if hosts.len() == 50 { break }
+    }
+    hosts
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Vec<Host>, Vec<Host>>(known)?
+}
+
+test "first host remains offline" {
+    let a = Host { id: "a", name: "", offline: true }
+    let b = Host { id: "a", name: "new", offline: false }
+    let hosts = known([a, b])
+    assert hosts.len() == 1 && hosts[0].offline
+}
+test "ignore empty id" {
+    assert known([Host { id: "", name: "local", offline: false }]).is_empty()
+}

@@ -1,0 +1,24 @@
+namespace pilots.desktop_empty
+
+@derive(std.Json)
+pub struct Failure { command: str, code: Option<str> }
+
+fn empty(q: Failure) -> bool {
+    let .Some(code) = q.code else { return false }
+    if code == "NOTIFICATION_NOT_FOUND" { return true }
+    if code == "ELEMENT_NOT_FOUND" {
+        return q.command == "desktop_find" || q.command == "desktop_get" || q.command == "desktop_is"
+    }
+    code == "TIMEOUT" && q.command == "desktop_wait"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Failure, bool>(empty)?
+}
+
+test "wait timeout" {
+    assert empty(Failure { command: "desktop_wait", code: .Some("TIMEOUT") })
+}
+test "a missing click target remains a failure" {
+    assert !empty(Failure { command: "desktop_click", code: .Some("ELEMENT_NOT_FOUND") })
+}

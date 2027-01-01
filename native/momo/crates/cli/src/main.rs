@@ -74,6 +74,21 @@ fn main() {
     if let Some(code) = momo_checks::cli::dispatch(&argv) {
         std::process::exit(code);
     }
+    if argv.first().is_some_and(|arg| arg == "package-layout") {
+        let [_, root] = argv.as_slice() else {
+            eprintln!("usage: momo package-layout <app-folder>");
+            std::process::exit(2);
+        };
+        let layout = momo_package_probe::layout::Layout::resolve(std::path::Path::new(root));
+        let report = serde_json::json!({
+            "resources": layout.resources,
+            "executable": layout.executable,
+        });
+        if writeln!(io::stdout().lock(), "{report}").is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     let env: HashMap<String, String> = std::env::vars_os()
         .map(|(k, v)| {
             (

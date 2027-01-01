@@ -1,0 +1,37 @@
+namespace pilots.question_split
+
+@derive(std.Json)
+pub struct Input { options: Vec<str>, answer: str }
+
+@derive(std.Json)
+pub struct Answer { picks: Vec<str>, words: str }
+
+pub fn split(q: Input) -> Answer {
+    let picks = Vec.new<str>()
+    let rest = pilots.js_text.trim(q.answer)
+    while !rest.is_empty() {
+        // Matching prefixes are nested, so the longest also has the most UTF-8 bytes.
+        let best = ""
+        for label in q.options {
+            if label.len() <= best.len() || picks.contains(label) { continue }
+            if rest == label || rest.starts_with("$label, ") { best = label.clone() }
+        }
+        if best.is_empty() { break }
+        picks.push(best.clone())
+        if rest == best { rest = ""; break }
+        rest = pilots.js_text.trim(rest[best.len() + 2..rest.len()])
+    }
+    Answer { picks: move picks, words: move rest }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Answer>(split)?
+}
+
+test "longest label wins" {
+    let result = split(Input { options: ["A", "A, B"], answer: "A, B, note" })
+    assert result.picks == ["A, B"] && result.words == "note"
+}
+test "repeated choice becomes free text" {
+    assert split(Input { options: ["A"], answer: "A, A" }).words == "A"
+}

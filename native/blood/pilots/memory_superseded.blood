@@ -1,0 +1,28 @@
+namespace pilots.memory_superseded
+
+@derive(std.Json)
+struct Input { row: pilots.memory_changes.Row, later: Vec<pilots.memory_changes.Row> }
+
+pub fn superseded(row: pilots.memory_changes.Row, later: Vec<pilots.memory_changes.Row>) -> bool {
+    for next in later {
+        for line in row.added {
+            if next.removed.contains(line) { return true }
+        }
+    }
+    false
+}
+
+fn check(q: Input) -> bool { superseded(q.row, q.later) }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, bool>(check)?
+}
+
+test "later removal" {
+    let row = pilots.memory_changes.Row { added: ["a"], removed: [] }
+    assert superseded(row, [pilots.memory_changes.Row { added: [], removed: ["a"] }])
+}
+test "later addition is independent" {
+    let row = pilots.memory_changes.Row { added: ["a"], removed: [] }
+    assert !superseded(row, [pilots.memory_changes.Row { added: ["a"], removed: [] }])
+}

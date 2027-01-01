@@ -1,0 +1,44 @@
+namespace pilots.finder_filter
+
+@derive(std.Json)
+pub struct Scope { cwd: str, path: str, project: Option<str> = .None }
+
+@derive(std.Json)
+struct Filter { scope: Scope, query: pilots.finder_query.Query }
+
+fn project_name(scope: Scope) -> str {
+    if scope.project is .Some(name) { return name.clone() }
+    let parts = [s.clone() for s in scope.cwd.replace("\\", "/").split("/") if !s.is_empty()]
+    let n = parts.len()
+    if n == 0 { return "" }
+    if n == 1 { return parts[0].clone() }
+    "${parts[n - 2]}/${parts[n - 1]}"
+}
+
+fn includes_all(value: str, terms: Vec<str>) -> bool {
+    let lower = std.text.ascii_lower_str(value)
+    for term in terms {
+        if !lower.contains(term) { return false }
+    }
+    true
+}
+
+pub fn matches(scope: Scope, query: pilots.finder_query.Query) -> bool {
+    if !query.repo.is_empty() && !includes_all(project_name(scope), query.repo) { return false }
+    query.path.is_empty() || includes_all("${scope.cwd} ${scope.path}", query.path)
+}
+
+fn accepts(q: Filter) -> bool { matches(q.scope, q.query) }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Filter, bool>(accepts)?
+}
+
+test "project defaults to two nonempty path components" {
+    assert project_name(Scope { cwd: "C:\\Dev\\org//app/", path: "" }) == "org/app"
+}
+test "project override and path constraints are independent" {
+    let scope = Scope { cwd: "/dev/app", path: "logs", project: .Some("Tool") }
+    assert matches(scope, pilots.finder_query.parse("repo:tool path:app path:logs"))
+    assert !matches(scope, pilots.finder_query.parse("repo:app"))
+}

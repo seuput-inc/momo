@@ -1,0 +1,32 @@
+namespace pilots.bot_drag
+
+@derive(std.Json)
+pub struct Drag { keys: Vec<str>, active: str, over: str }
+
+pub fn position(keys: Vec<str>, key: str) -> u64 {
+    for i in 0..keys.len() {
+        if keys[i] == key { return i }
+    }
+    keys.len()
+}
+
+pub fn reorder(q: Drag) -> Option<Vec<str>> {
+    let start = position(q.keys, q.active)
+    let end = position(q.keys, q.over)
+    if start == end || start == q.keys.len() || end == q.keys.len() { return .None }
+    let out = Vec.new<str>()
+    for i in 0..q.keys.len() {
+        if i == start { continue }
+        if out.len() == end { out.push(q.active.clone()) }
+        out.push(q.keys[i].clone())
+    }
+    if out.len() == end { out.push(q.active.clone()) }
+    .Some(move out)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Drag, Option<Vec<str>>>(reorder)?
+}
+
+test "move down to last" { assert reorder(Drag { keys: ["a", "b"], active: "a", over: "b" }) == .Some(["b", "a"]) }
+test "missing target" { assert reorder(Drag { keys: ["a"], active: "a", over: "b" }) is .None }

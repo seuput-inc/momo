@@ -1,0 +1,33 @@
+namespace pilots.active_report
+
+@derive(std.Json)
+struct Row { provider: str, active: bool, present: bool }
+
+@derive(std.Json)
+struct Query { provider: str, rows: Vec<Row> }
+
+fn choose(query: Query) -> Option<u64> {
+    let first: Option<u64> = .None
+    for i in 0..query.rows.len() {
+        let row = query.rows[i]
+        if row.provider != query.provider || !row.present { continue }
+        if row.active { return .Some(i) }
+        if first is .None { first = .Some(i) }
+    }
+    first
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, Option<u64>>(choose)?
+}
+
+test "an empty active report cannot hide another report" {
+    assert choose(Query { provider: "a", rows: [
+        Row { provider: "a", active: true, present: false },
+        Row { provider: "a", active: false, present: true },
+    ] }) == .Some(1)
+}
+
+test "empty list has no selection" {
+    assert choose(Query { provider: "a", rows: [] }) == .None
+}

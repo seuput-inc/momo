@@ -1,0 +1,40 @@
+namespace pilots.paste_size
+
+@derive(std.Json)
+struct Query { text: str, threshold: i64 }
+
+@derive(Copy, std.Json)
+struct Decision { collapse: bool, menu: bool }
+
+pub fn lines(text: str) -> u64 {
+    let count: u64 = 1
+    for i in 0..text.len() {
+        if text.byte(i) == 10 { count += 1 }
+    }
+    count
+}
+
+pub fn units(text: str) -> u64 { std.utf16.utf8_to_utf16(text).len() }
+
+pub fn show_lines(count: u64) -> bool { count > 10 }
+
+fn decide(q: Query) -> Decision {
+    let n = lines(q.text)
+    Decision {
+        collapse: show_lines(n) || units(q.text) > 1000,
+        menu: q.threshold > 0 && n.to_i64() >= q.threshold,
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, Decision>(decide)?
+}
+
+test "the menu can open before text collapses" {
+    let result = decide(Query { text: "a\r\nb\n", threshold: 3 })
+    assert result.menu && !result.collapse
+}
+test "a disabled menu still allows a marker" {
+    let result = decide(Query { text: "\n\n\n\n\n\n\n\n\n\n", threshold: 0 })
+    assert !result.menu && result.collapse
+}

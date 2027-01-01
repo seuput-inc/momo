@@ -1,0 +1,37 @@
+namespace pilots.palette_lines
+
+@derive(std.Json)
+pub struct Input {
+    scheme: str, lineOpacity: Option<Vec<str>> = .None, selected: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct Lines { line: str, strong: str, selected: str }
+
+pub fn alpha(hex: str, opacity: str) -> Option<str> {
+    pilots.color_alpha.rgba(pilots.color_alpha.Layer { hex: hex.clone(), alpha: opacity.clone() }).value
+}
+
+pub fn lines(q: Input) -> Option<Lines> {
+    let dark = q.scheme == "dark"
+    let neutral = if dark { "#ffffff" } else { "#000000" }
+    let opacity: Vec<str> = q.lineOpacity ?? ["0.08", if dark { "0.14" } else { "0.13" }]
+    if opacity.len() != 2 { return .None }
+    let .Some(line) = alpha(neutral, opacity[0]) else { return .None }
+    let .Some(strong) = alpha(neutral, opacity[1]) else { return .None }
+    let .Some(defaultColor) = alpha(neutral, if dark { "0.08" } else { "0.06" }) else { return .None }
+    .Some(Lines { line: move line, strong: move strong, selected: (q.selected ?? defaultColor).clone() })
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Option<Lines>>(lines)?
+}
+
+test "light uses black separators" {
+    let .Some(v) = lines(Input { scheme: "light" }) else { assert false; return }
+    assert v.strong == "rgba(0, 0, 0, 0.13)"
+}
+test "a selected color overrides the wash" {
+    let .Some(v) = lines(Input { scheme: "dark", selected: .Some("#abc") }) else { assert false; return }
+    assert v.selected == "#abc" && v.line == "rgba(255, 255, 255, 0.08)"
+}

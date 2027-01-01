@@ -1,0 +1,63 @@
+namespace pilots.finder_rank
+
+@derive(std.Json)
+struct Row {
+    id: str, title: str, auto: str, first: str, label: str,
+    scope: pilots.finder_filter.Scope, time: i64, alpha: u64,
+}
+
+@derive(std.Json)
+struct Search { query: str, alpha: bool, rows: Vec<Row> }
+
+@derive(Copy)
+struct Hit { index: u64, literal: bool, score: u64 }
+
+fn hit(tokens: Vec<str>, text: str, index: u64) -> Option<Hit> {
+    let literal = for word in tokens {
+        if !text.contains(word) { break false }
+    } else { true }
+    let score: u64 = 0
+    if !literal {
+        for word in tokens {
+            let .Some(points) = pilots.search_fuzzy.score(word, text) else { return .None }
+            score += points
+        }
+    }
+    .Some(Hit { index: index, literal: literal, score: score })
+}
+
+fn rank(q: Search) -> Vec<str> {
+    let query = pilots.finder_query.parse(q.query)
+    let words = std.text.ascii_lower_str(pilots.one_line.line(query.text))
+    let tokens = [word.clone() for word in words.split(" ") if !word.is_empty()]
+    let hits = Vec.new<Hit>()
+    for i in 0..q.rows.len() {
+        let r = q.rows[i]
+        if !pilots.finder_filter.matches(r.scope, query) { continue }
+        let text = "${r.title} ${r.auto} ${r.first} ${r.scope.cwd} ${r.id} ${r.label}"
+        if hit(tokens, std.text.ascii_lower_str(text), i) is .Some(h) { hits.push(h) }
+    }
+    hits.sort_by { a, b =>
+        let x = q.rows[a.index]
+        let y = q.rows[b.index]
+        if a.literal != b.literal {
+            if a.literal { .Less } else { .Greater }
+        } else if a.score != b.score { b.score.cmp(a.score) }
+        else if q.alpha && x.alpha != y.alpha { x.alpha.cmp(y.alpha) }
+        else if x.time != y.time { y.time.cmp(x.time) }
+        else { a.index.cmp(b.index) }
+    }
+    [q.rows[h.index].id.clone() for h in hits]
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Search, Vec<str>>(rank)?
+}
+
+test "literal hits bypass fuzzy scoring" {
+    let .Some(h) = hit(["fix", "log"], "login fix", 1) else { assert false; return }
+    assert h.literal && h.score == 0
+}
+test "require every fuzzy token" {
+    assert hit(["lf", "new"], "login fix", 0) is .None
+}

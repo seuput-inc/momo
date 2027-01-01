@@ -1,0 +1,46 @@
+namespace pilots.notice_failures
+
+@derive(std.Json)
+struct Daemon { name: Option<str>, state: Option<str>, exitCode: Option<i64> }
+
+@derive(std.Json)
+struct Query { customType: str, daemons: Vec<Daemon> = [], jobs: Vec<pilots.notice_evidence.Job> = [] }
+
+@derive(std.Json)
+struct Summary { completion: bool, names: Vec<str>, failures: u64 }
+
+fn summarize(q: Query) -> Summary {
+    let names = Vec.new<str>()
+    let failures: u64 = 0
+    let launch = q.customType == "launch-completion"
+    let delivery = q.customType == "async-result"
+    if launch {
+        for daemon in q.daemons {
+            let name = pilots.js_text.trim(daemon.name ?? "")
+            if name.is_empty() { continue }
+            names.push(move name)
+            if daemon.state == .Some("failed") || (daemon.exitCode ?? 0) != 0 { failures += 1 }
+        }
+    } else if delivery {
+        // Task failures already appear in their own agent lane.
+        for job in q.jobs {
+            if job.status == "failed" && job.kind != "task" { failures += 1 }
+        }
+    }
+    Summary { completion: launch || delivery, names: move names, failures: failures }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, Summary>(summarize)?
+}
+
+test "a named process with both failure signals counts once" {
+    let row = Daemon { name: .Some(" build "), state: .Some("failed"), exitCode: .Some(1) }
+    let result = summarize(Query { customType: "launch-completion", daemons: [row] })
+    assert result.names[0] == "build" && result.failures == 1
+}
+test "a task failure is already reported separately" {
+    let task = pilots.notice_evidence.Job { kind: "task", status: "failed" }
+    let shell = pilots.notice_evidence.Job { kind: "bash", status: "failed" }
+    assert summarize(Query { customType: "async-result", jobs: [task, shell] }).failures == 1
+}

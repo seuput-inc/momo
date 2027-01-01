@@ -1,0 +1,19 @@
+namespace pilots.summary_key
+
+@derive(std.Json)
+struct Identity { key: str, unsaved: bool }
+
+const PREFIX: str = "tab:"
+
+pub fn unsaved(path: str) -> bool { path.starts_with(PREFIX) }
+
+fn identify(path: str) -> Identity {
+    Identity { key: "${PREFIX}${path}", unsaved: unsaved(path) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Identity>(identify)?
+}
+
+test "a prefixed id gains its own prefix" { assert identify("tab:a").key == "tab:tab:a" }
+test "the marker must start the path" { assert !unsaved("/tab:a") }

@@ -1,0 +1,54 @@
+namespace pilots.role_effort
+
+@derive(std.Json)
+pub struct Account { id: str, kind: str, cachedModels: Vec<pilots.role_answers.Model> }
+
+@derive(std.Json)
+pub struct Selection {
+    accountId: str, modelId: str, subProvider: Option<str> = .None, effort: Option<str> = .None,
+}
+
+@derive(std.Json)
+struct Input { accounts: Vec<Account>, ref: Selection }
+
+@derive(std.Json)
+struct Resolution { model: Option<pilots.role_answers.Model>, effort: Option<str> }
+
+pub struct Choice { model: pilots.role_answers.Model, kind: str }
+
+pub fn choose(accounts: Vec<Account>, saved: Selection) -> Option<Choice> {
+    for account in accounts {
+        if account.id != saved.accountId { continue }
+        let .Some(model) = pilots.role_lookup.find(account.cachedModels, saved.modelId, saved.subProvider) else { return .None }
+        return .Some(Choice { model: move model, kind: account.kind.clone() })
+    }
+    .None
+}
+
+fn resolve(accounts: Vec<Account>, saved: Selection) -> Resolution {
+    let result = Resolution { model: .None, effort: saved.effort.clone() }
+    let .Some(choice) = choose(accounts, saved) else { return result }
+    let id = saved.modelId
+    if result.effort is .None && pilots.model_catalog.concrete(id) && !pilots.role_answers.answers(choice.model, id) {
+        result.effort = .Some(id[choice.model.id.len() + 1..id.len()].clone())
+    }
+    result.model = .Some(choice.model.clone())
+    result
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Resolution>({ q => resolve(q.accounts, q.ref) })?
+}
+
+test "a saved effort overrides the family suffix" {
+    let m = pilots.role_answers.Model { id: "별", name: "Star", provider: "demo", reasoningEfforts: .Some(["high"]) }
+    let a = Account { id: "a", kind: "provider_cli", cachedModels: [m] }
+    let saved = Selection { accountId: "a", modelId: "별-high" }
+    assert resolve([a.clone()], saved).effort == .Some("high")
+    saved.effort = .Some("auto")
+    assert resolve([a], saved).effort == .Some("auto")
+}
+test "an absent account preserves only explicit effort" {
+    let v = resolve([], Selection { accountId: "missing", modelId: "a-high", effort: .Some("low") })
+    assert v.model is .None && v.effort == .Some("low")
+}

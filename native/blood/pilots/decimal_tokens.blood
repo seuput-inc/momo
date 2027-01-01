@@ -1,0 +1,27 @@
+namespace pilots.decimal_tokens
+
+@derive(Copy, std.Json)
+struct Count { value: Option<f64>, trimZero: bool }
+
+fn tokens(q: Count) -> str {
+    let .Some(n) = q.value else { return "–" }
+    if n < 1000.0 { return "${pilots.js_number.rounded(n).to_i64()}" }
+    let million = n >= 1000000.0
+    let scaled = if million { n / 1000000.0 } else { n / 1000.0 }
+    let label = pilots.decimal_fixed.fixed(scaled, 1)
+    if q.trimZero { label = pilots.decimal_price.compact(label) }
+    label.push(if million { "M" } else { "k" })
+    label
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Count, str>(tokens)?
+}
+
+test "select the unit before rounding" {
+    assert tokens(Count { value: .Some(999999.0), trimZero: false }) == "1000.0k"
+}
+
+test "drop the decimal only for compact whole values" {
+    assert tokens(Count { value: .Some(2000000.0), trimZero: true }) == "2M"
+}

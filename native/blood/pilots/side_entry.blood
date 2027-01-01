@@ -1,0 +1,26 @@
+namespace pilots.side_entry
+
+@derive(std.Json)
+struct Edit { field: str, current: Vec<pilots.side_alias.Entry>, key: str, value: Option<str> }
+
+fn update(q: Edit) -> Option<Vec<pilots.side_alias.Entry>> {
+    let value = if q.field == "sessionParents" { q.value.clone() } else { pilots.side_alias.clean(q.value) }
+    if pilots.side_alias.lookup(q.current, q.key) == value { return .None }
+    let next = [row.clone() for row in q.current if row.key != q.key]
+    if value is .Some(text) {
+        next.push(pilots.side_alias.Entry { key: q.key.clone(), value: text.clone() })
+    }
+    .Some([next[i].clone() for i in 0..next.len() if next.len() - i <= 500])
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Edit, Option<Vec<pilots.side_alias.Entry>>>(update)?
+}
+
+test "parent identifiers preserve whitespace" {
+    assert update(Edit { field: "sessionParents", current: [], key: "a", value: .Some(" ") }) is .Some(_)
+}
+
+test "blank emoji does not create a record" {
+    assert update(Edit { field: "projectEmoji", current: [], key: "a", value: .Some(" ") }) is .None
+}

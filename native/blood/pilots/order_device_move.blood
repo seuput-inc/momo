@@ -1,0 +1,16 @@
+namespace pilots.order_device_move
+
+fn move_device(q: pilots.order_move.Step) -> Vec<str> {
+    pilots.order_move.shift(q) ?? q.keys.clone()
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.order_move.Step, Vec<str>>(move_device)?
+}
+
+test "unknown device with offset" {
+    assert move_device(pilots.order_move.Step { keys: ["a"], id: "b", delta: 1 }) == ["a"]
+}
+test "move to first" {
+    assert move_device(pilots.order_move.Step { keys: ["a", "b"], id: "b", delta: -1 }) == ["b", "a"]
+}

@@ -1,0 +1,25 @@
+namespace pilots.fold_families
+
+@derive(std.Json)
+struct Families { expanded: Vec<str>, hidden: Vec<str> }
+
+pub fn start(size: u64) -> u64 { if size > 50 { size - 50 } else { 0 } }
+
+fn paths(rows: Vec<str>) -> Vec<str> {
+    let unique = Vec.new<str>()
+    for row in rows {
+        if pilots.fold_session.remember(row) && !unique.contains(row) { unique.push(row.clone()) }
+    }
+    [unique[i].clone() for i in start(unique.len())..unique.len()]
+}
+
+fn parse(q: Families) -> Families {
+    Families { expanded: paths(q.expanded), hidden: paths(q.hidden) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Families, Families>(parse)?
+}
+
+test "keep first occurrence" { assert paths(["b", "a", "b"]) == ["b", "a"] }
+test "filter before trimming" { assert paths(["tab:x", "", "a"]) == ["a"] }

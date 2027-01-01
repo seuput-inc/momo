@@ -1,0 +1,17 @@
+namespace pilots.title_join
+
+pub fn join(q: pilots.title_parts.Parts) -> str {
+    if q.auto is .Some(other) && !other.is_empty() { return "${q.title} · $other" }
+    q.title.clone()
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.title_parts.Parts, str>(join)?
+}
+
+test "empty automatic title" {
+    assert join(pilots.title_parts.Parts { title: "one", auto: .Some("") }) == "one"
+}
+test "join without trimming" {
+    assert join(pilots.title_parts.Parts { title: "one", auto: .Some(" ") }) == "one ·  "
+}

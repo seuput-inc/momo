@@ -1,0 +1,39 @@
+namespace pilots.limit_label
+
+@derive(std.Json)
+struct Limit { id: str, label: str, windowId: Option<str> = .None, windowLabel: Option<str> = .None }
+
+fn label(row: Limit) -> str {
+    let key = match row.id {
+        "anthropic:5h" => "5h",
+        "anthropic:7d" => "weekly",
+        "anthropic:7d:opus" => "7dOpus",
+        "anthropic:7d:sonnet" => "7dSonnet",
+        "anthropic:7d:fable" => "7dFable",
+        "anthropic:extra" => "extra",
+        _ => "",
+    }
+    if !key.is_empty() { return "usage.limit.${key}" }
+    let original = row.windowLabel ?? ""
+    if original.is_empty() { return row.label.clone() }
+    let .Some(name) = pilots.window_name.name(row.windowId ?? "") else { return row.label.clone() }
+    if row.label == original { return name }
+    if row.label.starts_with("${original} (") && row.label.ends_with(")") {
+        let suffix = row.label[original.len()..row.label.len()]
+        return "${name}${suffix}"
+    }
+    row.label.clone()
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Limit, str>(label)?
+}
+
+test "known ids override supplied labels" {
+    assert label(Limit { id: "anthropic:extra", label: "x" }) == "usage.limit.extra"
+}
+
+test "preserve the tier after a Unicode label" {
+    assert label(Limit { id: "x", label: "주 (A)", windowId: .Some("1w"),
+        windowLabel: .Some("주") }) == "usage.limit.weekly (A)"
+}

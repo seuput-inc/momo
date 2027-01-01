@@ -1,0 +1,32 @@
+namespace pilots.bot_faces
+
+@derive(std.Json)
+struct Face { key: str, needs: bool, failed: bool, unread: bool, working: bool }
+
+fn rank(f: Face) -> u64 {
+    if f.needs || f.failed { return 0 }
+    if f.unread { return 1 }
+    if f.working { return 2 }
+    3
+}
+
+fn faces(rows: Vec<Face>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for priority in 0..4 {
+        for row in rows {
+            if rank(row) == priority { out.push(row.key.clone()) }
+        }
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Vec<Face>, Vec<str>>(faces)?
+}
+
+test "failure precedes unread" {
+    assert rank(Face { key: "x", needs: false, failed: true, unread: true, working: true }) == 0
+}
+test "unread precedes working" {
+    assert rank(Face { key: "x", needs: false, failed: false, unread: true, working: true }) == 1
+}

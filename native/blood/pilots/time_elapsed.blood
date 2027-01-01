@@ -1,0 +1,22 @@
+namespace pilots.time_elapsed
+
+pub fn minutes_seconds(total: u64) -> str {
+    "time.minutesSecondsShort minutes=${total / 60} seconds=${total % 60}"
+}
+
+fn elapsed(ms: f64) -> str {
+    let total = pilots.time_span.seconds(ms)
+    if total == 0 { return "" }
+    if total < 60 { return "time.secondsShort count=$total" }
+    if total < 3600 { return minutes_seconds(total) }
+    pilots.time_span.hours_minutes(total / 60)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<f64, str>(elapsed)?
+}
+
+test "hide subsecond activity" { assert elapsed(999.9) == "" }
+test "elapsed hours continue past a day" {
+    assert elapsed(90000000.0) == "time.hoursMinutesShort hours=25 minutes=0"
+}

@@ -1,0 +1,88 @@
+namespace pilots.lock_summary
+
+// Synthetic projection of scripts/lock-stats.ts inputs after applying its key callback.
+@derive(std.Json)
+pub struct Entry {
+    key: str,
+    @std.Json(rename: "waitedMs") waited: f64,
+    @std.Json(rename: "heldMs") held: f64,
+}
+
+@derive(std.Json)
+pub struct Row {
+    key: str,
+    runs: u64,
+    @std.Json(rename: "waitTotal") wait_total: f64,
+    @std.Json(rename: "waitP50") wait_p50: f64,
+    @std.Json(rename: "waitP90") wait_p90: f64,
+    @std.Json(rename: "holdTotal") hold_total: f64,
+    @std.Json(rename: "holdP50") hold_p50: f64,
+    @std.Json(rename: "holdP90") hold_p90: f64,
+}
+
+@derive(Copy)
+struct Stats { total: f64, p50: f64, p90: f64 }
+
+fn compare(a: f64, b: f64) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+fn stats(move values: Vec<f64>) -> Stats {
+    values.sort_by(compare)
+    let total: f64 = 0.0
+    for ms in values { total += ms }
+    Stats {
+        total,
+        p50: pilots.percentile.rank_value(values, 50.0),
+        p90: pilots.percentile.rank_value(values, 90.0),
+    }
+}
+
+pub fn summarize(entries: Vec<Entry>) -> Vec<Row> {
+    let groups = Map.new<str, Vec<(f64, f64)>>()
+    for entry in entries {
+        groups.push_entry(entry.key.clone(), (entry.waited, entry.held))
+    }
+    let rows: Vec<Row> = []
+    for pair in move groups.into_entries() {
+        let wait = stats([times.0 for times in pair.1])
+        let hold = stats([times.1 for times in pair.1])
+        rows.push(Row {
+            key: move pair.0,
+            runs: pair.1.len(),
+            wait_total: wait.total, wait_p50: wait.p50, wait_p90: wait.p90,
+            hold_total: hold.total, hold_p50: hold.p50, hold_p90: hold.p90,
+        })
+    }
+    // Stable sort retains first-seen order when both totals match.
+    rows.sort_by { a, b =>
+        if a.wait_total == b.wait_total { compare(b.hold_total, a.hold_total) }
+        else { compare(b.wait_total, a.wait_total) }
+    }
+    rows
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Vec<Entry>, Vec<Row>>(summarize)?
+}
+
+test "sum and rank waits independently of holds" {
+    let rows = summarize([
+        Entry { key: "a", waited: 5.0, held: 1.0 },
+        Entry { key: "b", waited: 6.0, held: 8.0 },
+        Entry { key: "a", waited: 2.0, held: 4.0 },
+    ])
+    assert rows.len() == 2
+    assert rows[0].key == "a"
+    assert rows[0].wait_total == 7.0
+    assert rows[0].wait_p50 == 2.0
+    assert rows[0].hold_p90 == 4.0
+}
+
+test "equal totals retain insertion order" {
+    let rows = summarize([
+        Entry { key: "z", waited: 0.0, held: 1.0 },
+        Entry { key: "a", waited: 0.0, held: 1.0 },
+    ])
+    assert rows[0].key == "z"
+}

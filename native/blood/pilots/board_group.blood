@@ -1,0 +1,33 @@
+namespace pilots.board_group
+
+@derive(std.Json)
+pub struct Row { status: str, work: Option<str> = .None, snoozed: bool = false, paused: bool = false, landing: str = "", workerPresence: str = "" }
+
+pub fn group(r: Row) -> str {
+    let work = r.work ?? ""
+    if r.status == "done" && work == "merge" { return "merge" }
+    if r.status == "planned" || r.status == "waiting" {
+        if work == "starting" { return "working" }
+        return r.status.clone()
+    }
+    if r.status != "working" { return r.status.clone() }
+    if work == "done" { return "done" }
+    if r.snoozed || work == "queued" { return "waiting" }
+    if work == "review" || work == "reviewing" { return "review" }
+    if work == "merge" { return "merge" }
+    if r.paused { "waiting" } else { "working" }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Row, str>(group)?
+}
+
+test "snooze outranks review but pause does not" {
+    assert group(Row { status: "working", work: .Some("review"), snoozed: true }) == "waiting"
+    assert group(Row { status: "working", work: .Some("review"), paused: true }) == "review"
+}
+
+test "starting lifts planned work but leaves questions alone" {
+    assert group(Row { status: "planned", work: .Some("starting") }) == "working"
+    assert group(Row { status: "needs_you", work: .Some("starting") }) == "needs_you"
+}

@@ -1,0 +1,26 @@
+namespace pilots.profile_name
+
+fn profile(raw: str) -> Option<str> {
+    let name = pilots.js_text.trim(raw)
+    if name.is_empty() { return .None }
+    let count: u64 = 0
+    for c in name.chars() {
+        count += 1
+        if count > 40 || c < 32 || (c >= 127 && c <= 159) { return .None }
+    }
+    .Some(move name)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Option<str>>(profile)?
+}
+
+test "trim before checking controls" {
+    assert profile(" \t팀😀\n") == .Some("팀😀")
+    assert profile("a\tb") == .None
+}
+
+test "reject empty and overlong names" {
+    assert profile("  ") == .None
+    assert profile("1234567890123456789012345678901234567890😀") == .None
+}

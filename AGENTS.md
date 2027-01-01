@@ -52,11 +52,11 @@ Paired web page → WebSocket → momo-core
 
 Tauri 2 (WKWebView on macOS, WebView2 on Windows) starts and supervises the native desktop (`entry::start_desktop` and `cores.rs` under `native/momo/crates/tauri-shell/src`). Preview uses installed Chrome, then Edge, then Chromium. Brave requires an explicit `MOMO_PREVIEW_BROWSER` override (owner's rule). Ship no browser or `scripts/tooling` clients.
 
-`native/momo/Cargo.toml` includes ten packages under `native/momo/crates`. Each member directory is its package name without the `momo-` prefix.
+`native/momo/Cargo.toml` includes eleven packages under `native/momo/crates`. Each member directory is its package name without the `momo-` prefix.
 
 - `momo-core` owns IPC and the desktop pool. `momo-agent` owns adapters, accounts and preferences. `momo-agentctl` owns session lanes, orchestration, bots and schedules.
 - `momo-base` provides disk, filesystem, Git and process primitives. `momo-services` runs shared services including stock helpers, SSH and terminals. `momo-remote` handles paired devices and web access.
-- `momo-cli` builds `momo`. `momo-checks` owns local checks and admission. `momo-shellenv` and `momo-sysproxy` resolve the login environment and system proxy.
+- `momo-cli` builds `momo`. `momo-package-probe` resolves package layouts for offline inspection. `momo-checks` owns local checks and admission. `momo-shellenv` and `momo-sysproxy` resolve the login environment and system proxy.
 - Three workspaces are excluded from that glob. `tauri-shell` (`momo-tauri-shell`) is the desktop host, `shell` (`momo-shell`) holds shared shell and launcher code, and `shell-preview` (`momo-shell-preview`) controls the installed browser.
 
 ### Agents and orchestration

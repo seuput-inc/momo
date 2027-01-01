@@ -1,0 +1,23 @@
+namespace pilots.display_reset
+
+// Match the time fixture translator, including the nested span request.
+fn reset(q: pilots.overview_reset.Input) -> Option<str> {
+    let .Some(at) = q.at else { return .None }
+    if at == 0.0 { return .None }
+    let left = at - q.now
+    if left <= 0.0 { return .Some("usage.resetting") }
+    let time = pilots.time_span.span(left)
+    .Some("usage.resetsIn time=$time")
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.overview_reset.Input, Option<str>>(reset)?
+}
+
+test "reset begins at the deadline" {
+    assert reset(pilots.overview_reset.Input { now: 1.0, at: .Some(1.0) }) == .Some("usage.resetting")
+}
+test "positive time requests the translated span" {
+    assert reset(pilots.overview_reset.Input { now: 1.0, at: .Some(60001.0) }) ==
+        .Some("usage.resetsIn time=time.minutesShort count=1")
+}

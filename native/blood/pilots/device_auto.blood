@@ -1,0 +1,21 @@
+namespace pilots.device_auto
+
+pub fn automatic(id: str) -> str {
+    let hash: u64 = 0
+    let at: u64 = 0
+    while at < id.len() {
+        let ch = std.text.decode_char(id, at)
+        // Match the unsigned 32-bit result after each JS Math.imul step.
+        hash = (hash * 31 + ch.c.to_u64()) % 4294967296
+        at += ch.len
+    }
+    let palette = pilots.device_choice.colors()
+    palette[hash % palette.len()].clone()
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, str>(automatic)?
+}
+
+test "single supplementary code point" { assert automatic("🚀") == "blue" }
+test "wrap before choosing a slot" { assert automatic("abcdefghi") == "amber" }

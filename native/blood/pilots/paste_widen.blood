@@ -1,0 +1,35 @@
+namespace pilots.paste_widen
+
+@derive(std.Json)
+struct Query { input: pilots.paste_spans.Draft, from: u64, to: u64 }
+
+@derive(std.Json)
+struct Edit { from: u64, to: u64, ids: Vec<u64> }
+
+fn widen(q: Query) -> Option<Edit> {
+    let edit = Edit { from: q.from, to: q.to, ids: [] }
+    for span in pilots.paste_spans.spans(q.input) {
+        if span.start < q.to && span.end > q.from {
+            edit.from = std.num.min(edit.from, span.start)
+            edit.to = std.num.max(edit.to, span.end)
+            edit.ids.push(span.id)
+        }
+    }
+    if edit.ids.is_empty() { return .None }
+    .Some(move edit)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, Option<Edit>>(widen)?
+}
+
+test "touching a marker at its boundary leaves it intact" {
+    let input = pilots.paste_spans.Draft { draft: "x[Paste #1]y", known: [1] }
+    assert widen(Query { input: input.clone(), from: 0, to: 1 }) is .None
+    assert widen(Query { input: move input, from: 11, to: 12 }) is .None
+}
+test "a deletion spanning repeated markers reports both occurrences" {
+    let input = pilots.paste_spans.Draft { draft: "[Paste #2][Paste #2]", known: [2] }
+    let result = widen(Query { input: move input, from: 9, to: 11 })
+    assert result is .Some(edit) && edit.from == 0 && edit.to == 20 && edit.ids == [2, 2]
+}

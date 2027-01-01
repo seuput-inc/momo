@@ -1,0 +1,51 @@
+namespace pilots.decimal_fixed
+
+@derive(Copy, std.Json)
+struct Input { value: f64, digits: u64 }
+
+// For 0..4 decimal places, split 10^digits into powers of two and five.
+// Scaling by two keeps the original binary fraction exact. Its numerator
+// has at most 53 bits, so multiplying by at most 625 fits in u64.
+fn magnitude(value: f64, digits: u64) -> u64 {
+    let scaled = value.abs()
+    let factor: u64 = 1
+    for _ in 0..digits {
+        scaled *= 2.0
+        factor *= 5
+    }
+    // Below 2^-11 even the largest factor leaves less than half a unit.
+    if scaled < 0.00048828125 { return 0 }
+    let whole = scaled.floor()
+    let numerator = scaled - whole
+    let denominator: u64 = 1
+    while numerator != numerator.floor() {
+        numerator *= 2.0
+        denominator *= 2
+    }
+    whole.to_u64() * factor + (numerator.to_u64() * factor + denominator / 2) / denominator
+}
+
+pub fn fixed(value: f64, digits: u64) -> str {
+    let sign = if value < 0.0 { "-" } else { "" }
+    let n = magnitude(value, digits)
+    if digits == 0 { return "$sign$n" }
+    let raw = "$n"
+    let padding = "00000"
+    let text = if raw.len() <= digits {
+        "${padding[0..digits + 1 - raw.len()]}${raw}"
+    } else { raw.clone() }
+    let at = text.len() - digits
+    "$sign${text[0..at]}.${text[at..text.len()]}"
+}
+
+fn render(q: Input) -> str { fixed(q.value, q.digits) }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, str>(render)?
+}
+
+test "round the stored binary value only once" {
+    assert fixed(1.005, 2) == "1.00" && fixed(-1.25, 1) == "-1.3"
+}
+
+test "negative tiny values retain their sign" { assert fixed(-0.000001, 4) == "-0.0000" }

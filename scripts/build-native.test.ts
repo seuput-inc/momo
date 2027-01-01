@@ -223,10 +223,12 @@ it("refuses a link in the built-in skills, which would embed a file from elsewhe
 	}
 });
 
-it("refuses to stage either binary if Cargo reports a source outside the fingerprint", () => {
+it.each(["default", "external"])("checks the %s Cargo output for sources outside the fingerprint", location => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "native-dep-info-"));
 	const workspace = path.join(root, "native/momo");
-	const target = path.join(workspace, "target/release");
+	const external = location === "external" ? path.join(root, "external target") : undefined;
+	vi.stubEnv("CARGO_TARGET_DIR", external);
+	const target = path.join(external ?? path.join(workspace, "target"), "release");
 	try {
 		fs.mkdirSync(target, { recursive: true });
 		fs.mkdirSync(path.join(workspace, "crates/shared/src"), { recursive: true });
@@ -237,7 +239,8 @@ it("refuses to stage either binary if Cargo reports a source outside the fingerp
 		fs.writeFileSync(path.join(workspace, "crates/shared/src/build input.txt"), "shared input");
 		// The CLI's build script watches the skills folder itself (absolute: it is outside the workspace).
 		// Its generated file (`OUT_DIR`) is derived from those inputs.
-		const deps = `target/release/bin: crates/shared/src/build\\ input.txt ${skills.replaceAll(" ", "\\ ")} target/release/build/momo-cli/ce64eb8c/out/skills.rs\n`;
+		const generated = path.join(target, "build/momo-cli/ce64eb8c/out/skills.rs").replaceAll(" ", "\\ ");
+		const deps = `target/release/bin: crates/shared/src/build\\ input.txt ${skills.replaceAll(" ", "\\ ")} ${generated}\n`;
 		fs.writeFileSync(path.join(target, "momo.d"), deps);
 		// The core's browsing relay imports this module from the separate shell workspace.
 		fs.writeFileSync(path.join(target, "momo-core.d"), `${deps.trimEnd()} crates/shell/src/preview_id.rs\n`);

@@ -1,0 +1,34 @@
+namespace pilots.split_remember
+
+@derive(std.Json)
+struct Input { splits: Vec<pilots.split_inventory.Node>, next: pilots.split_inventory.Node }
+
+fn remember(q: Input) -> Vec<pilots.split_inventory.Node> {
+    let saved = q.splits.clone()
+    for id in pilots.split_inventory.tabs(q.next) {
+        saved = pilots.split_forget.forget(pilots.split_owner.Input {
+            splits: move saved, tab: id.clone(),
+        })
+    }
+    saved.push(q.next.clone())
+    saved
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Vec<pilots.split_inventory.Node>>(remember)?
+}
+
+priv fn layout(tab: str) -> pilots.split_inventory.Node {
+    pilots.split_inventory.Node { axis: "columns", ratio: 0.5, children: [
+        pilots.split_inventory.Node { pane: .Some(pilots.split_placement.Leaf { tab: tab.clone() }) },
+        pilots.split_inventory.Node { pane: .Some(pilots.split_placement.Leaf { tab: tab.clone(), view: .Some("terminal") }) },
+    ] }
+}
+
+test "replacing a split does not duplicate it" {
+    assert remember(Input { splits: [layout("a")], next: layout("a") }).len() == 1
+}
+test "unrelated splits stay before the new one" {
+    let saved = remember(Input { splits: [layout("a")], next: layout("b") })
+    assert saved.len() == 2 && pilots.split_inventory.tabs(saved[0])[0] == "a"
+}

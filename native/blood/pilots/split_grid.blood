@@ -1,0 +1,41 @@
+namespace pilots.split_grid
+
+@derive(std.Json)
+struct Track { axis: str, ratio: f64 }
+
+@derive(std.Json)
+struct Grid {
+    @std.Json(rename: "gridTemplateColumns") columns: str,
+    @std.Json(rename: "gridTemplateRows") rows: str,
+}
+
+fn grid(input: Track) -> Grid {
+    // Keep the shortest round-trip decimal for each share, including the
+    // floating-point remainder of the second track.
+    let first = std.json.encode(input.ratio)
+    let second = std.json.encode(1.0 - input.ratio)
+    let divider = pilots.pane_room.divider().to_u64()
+    let pair = "minmax(0, ${first}fr) ${divider}px minmax(0, ${second}fr)"
+    let full = "minmax(0, 1fr)"
+    if input.axis == "columns" {
+        Grid { columns: move pair, rows: move full }
+    } else {
+        Grid { columns: move full, rows: move pair }
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Track, Grid>(grid)?
+}
+
+test "a horizontal split spans the full row" {
+    let result = grid(Track { axis: "columns", ratio: 0.375 })
+    assert result.columns == "minmax(0, 0.375fr) 5px minmax(0, 0.625fr)"
+    assert result.rows == "minmax(0, 1fr)"
+}
+
+test "the complement of 0.8 keeps its precise decimal" {
+    let result = grid(Track { axis: "rows", ratio: 0.8 })
+    assert result.columns == "minmax(0, 1fr)"
+    assert result.rows == "minmax(0, 0.8fr) 5px minmax(0, 0.19999999999999996fr)"
+}

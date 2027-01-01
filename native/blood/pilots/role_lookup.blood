@@ -1,0 +1,60 @@
+namespace pilots.role_lookup
+
+@derive(std.Json)
+struct Query { models: Vec<pilots.role_answers.Model>, modelId: str, subProvider: Option<str> }
+
+pub fn clean(model: pilots.role_answers.Model) -> Option<pilots.role_answers.Model> {
+    if !pilots.model_catalog.concrete(model.id) { return .None }
+    let row = model.clone()
+    if !row.name.is_empty() && !pilots.model_catalog.concrete(row.name) { row.name = row.id.clone() }
+    .Some(move row)
+}
+
+fn hasDefault(model: pilots.role_answers.Model) -> bool {
+    if model.aliases is .Some(names) {
+        for name in names {
+            if pilots.role_legacy.legacy(name) { return true }
+        }
+    }
+    false
+}
+
+// A later exact match takes priority over a previously seen effort suffix.
+pub fn find(models: Vec<pilots.role_answers.Model>, id: str, provider: Option<str>) -> Option<pilots.role_answers.Model> {
+    let placeholder = !id.is_empty() && !pilots.model_catalog.concrete(id)
+    let legacy = pilots.role_legacy.legacy(id)
+    let fallback: Option<u64> = .None
+    for i in 0..models.len() {
+        let row = models[i]
+        if provider is .Some(name) && !name.is_empty() && row.subProvider != provider { continue }
+        if placeholder {
+            if !pilots.model_catalog.concrete(row.id) { continue }
+            if !legacy || hasDefault(row) { return clean(row) }
+            if fallback is .None { fallback = .Some(i) }
+        } else {
+            if pilots.role_answers.answers(row, id) { return clean(row) }
+            if fallback is .None && id.starts_with("${row.id}-") && row.reasoningEfforts is .Some(levels) {
+                if levels.contains(id[row.id.len() + 1..id.len()]) { fallback = .Some(i) }
+            }
+        }
+    }
+    if fallback is .Some(i) { return clean(models[i]) }
+    .None
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, Option<pilots.role_answers.Model>>({ q => find(q.models, q.modelId, q.subProvider) })?
+}
+
+test "an exact model wins over an effort suffix" {
+    let rows: Vec<pilots.role_answers.Model> = [
+        pilots.role_answers.Model { id: "a", name: "A", provider: "demo", reasoningEfforts: .Some(["high"]) },
+        pilots.role_answers.Model { id: "a-high", name: "Default", provider: "demo" },
+    ]
+    let .Some(row) = find(rows, "a-high", .None) else { assert false; return }
+    assert row.id == "a-high" && row.name == "a-high"
+}
+test "a placeholder stays within the selected provider" {
+    let row = pilots.role_answers.Model { id: "a", name: "A", provider: "demo", subProvider: .Some("one") }
+    assert find([row], "@default", .Some("two")) is .None
+}

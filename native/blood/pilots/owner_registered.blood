@@ -1,0 +1,21 @@
+namespace pilots.owner_registered
+
+fn registered(q: pilots.owner_alias.Query) -> Option<str> {
+    if pilots.owner_alias.listed(q, q.path) is .Some(path) { return .Some(path.clone()) }
+    if pilots.owner_alias.replacement(q) is .Some(path) { return .Some(path.clone()) }
+    if pilots.owner_alias.same(q.chatHome, q.path, q.windows) { return .Some(q.chatHome.clone()) }
+    .None
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.owner_alias.Query, Option<str>>(registered)?
+}
+
+test "chat home falls back to the host spelling" {
+    assert registered(pilots.owner_alias.Query { path: "/tmp/a", chatHome: "/private/tmp/a" }) == .Some("/private/tmp/a")
+}
+
+test "an exact file wins over an equivalent home" {
+    assert registered(pilots.owner_alias.Query { path: "/tmp/a", home: .Some("/private/tmp/a"),
+        sessions: ["/tmp/a"] }) == .Some("/tmp/a")
+}

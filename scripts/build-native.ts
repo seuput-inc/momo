@@ -182,24 +182,31 @@ export function fingerprintEnv(
 		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
+// Cargo resolves a relative CARGO_TARGET_DIR against the build command's working directory.
+function releaseDir(workspace: string): string {
+	return path.resolve(workspace, process.env.CARGO_TARGET_DIR || "target", "release");
+}
+
 /** Refuse to cache a binary if a path dependency or include! starts reading outside our fingerprint. */
 export function checkCompilerInputs(root = REPO_ROOT): void {
 	const workspace = path.join(root, "native/momo");
 	const files = new Set(sourceFiles(root));
 	for (const name of BINARIES) {
-		const depInfo = fs.readFileSync(path.join(workspace, "target", "release", `${name}.d`), "utf8").trimEnd();
+		const depInfo = fs.readFileSync(path.join(releaseDir(workspace), `${name}.d`), "utf8").trimEnd();
 		const split = depInfo.indexOf(": ");
 		if (split < 0) throw new BuildError(`missing Cargo dependencies for ${name}`);
 		for (const escaped of depInfo.slice(split + 2).split(/(?<!\\) /)) {
 			const input = escaped.replaceAll("\\ ", " ");
-			const file = path.relative(root, path.resolve(workspace, input)).split(path.sep).join("/");
+			const absolute = path.resolve(workspace, input);
+			const file = path.relative(root, absolute).split(path.sep).join("/");
 			// A build script's `rerun-if-changed` folder (crates/cli/build.rs watches the skills folder for new topics)
 			// is covered when the fingerprint walks its files.
-			const folder = fs.statSync(path.join(root, file), { throwIfNoEntry: false })?.isDirectory() === true;
+			const folder = fs.statSync(absolute, { throwIfNoEntry: false })?.isDirectory() === true;
 			if (folder && [...files].some(each => each.startsWith(`${file}/`))) continue;
 			// A build script's generated file (`OUT_DIR`), made from that script and the inputs it names, which are
 			// fingerprinted and listed here too.
-			if (/^native\/momo\/target\/[^/]+\/build\/[^/]+(\/[^/]+)?\/out\//.test(file)) continue;
+			const generated = path.relative(releaseDir(workspace), absolute).split(path.sep).join("/");
+			if (/^build\/[^/]+(\/[^/]+)?\/out\//.test(generated)) continue;
 			if (!files.has(file))
 				throw new BuildError(`${name} compiled ${file}, missing from the native build fingerprint`);
 		}
@@ -397,7 +404,7 @@ export function buildNative(options: { quiet?: boolean } = {}): string {
 	const binaries: Record<string, string> = {};
 	for (const name of BINARIES) {
 		const file = binaryFile(name);
-		const built = path.join(NATIVE_DIR, "target", "release", file);
+		const built = path.join(releaseDir(NATIVE_DIR), file);
 		if (!fs.existsSync(built)) throw new BuildError(`${built} was not produced.`);
 		const staged = path.join(target, file);
 		stageFile(staged, temp => {

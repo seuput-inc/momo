@@ -1,0 +1,35 @@
+namespace pilots.poll_delay
+
+@derive(Copy, std.Json)
+struct Delays { github: u64, usage: u64 }
+
+fn capped(rounds: u64, initial: u64, limit: u64) -> u64 {
+    let delay = initial
+    let left = rounds
+    while left > 0 && delay < limit {
+        delay *= 2
+        left -= 1
+    }
+    if delay > limit { limit } else { delay }
+}
+
+pub fn github(rounds: u64) -> u64 {
+    capped(rounds, 60000, 900000)
+}
+
+fn delays(rounds: u64) -> Delays {
+    Delays { github: github(rounds), usage: capped(rounds, 300000, 1200000) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<u64, Delays>(delays)?
+}
+
+test "usage reaches its ceiling first" {
+    assert delays(3).github == 480000 && delays(3).usage == 1200000
+}
+
+test "large counts saturate without overflowing" {
+    assert github(1024) == 900000
+    assert delays(1024).usage == 1200000
+}

@@ -1,0 +1,41 @@
+namespace pilots.finder_merge
+
+@derive(std.Json)
+pub struct Row { id: str, path: str }
+
+@derive(std.Json)
+struct Matches { source: Vec<Row>, ranked: Vec<Row>, paths: Vec<str> }
+
+@derive(std.Json)
+struct Result { ids: Vec<str>, reused: bool }
+
+fn merge(q: Matches) -> Result {
+    let ids = [row.id.clone() for row in q.ranked]
+    if q.paths.is_empty() { return Result { ids: move ids, reused: true } }
+    let seen = Set.new<str>()
+    for row in q.ranked { seen.insert(row.path.clone()) }
+    let found = Set.new<str>()
+    for path in q.paths { found.insert(path.clone()) }
+    // Only metadata hits suppress a path, even when the source repeats it.
+    for row in q.source {
+        if found.contains(row.path) && !seen.contains(row.path) { ids.push(row.id.clone()) }
+    }
+    let reused = ids.len() == q.ranked.len()
+    Result { ids: move ids, reused: reused }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Matches, Result>(merge)?
+}
+
+test "suppress by path across different ids" {
+    let a = Row { id: "a", path: "one" }
+    let b = Row { id: "b", path: "one" }
+    let result = merge(Matches { ranked: [a], source: [b], paths: ["one"] })
+    assert result.ids == ["a"] && result.reused
+}
+test "retain source order for additional matches" {
+    let rows: Vec<Row> = [Row { id: "a", path: "two" }, Row { id: "b", path: "one" }]
+    let result = merge(Matches { ranked: [], source: rows, paths: ["one", "two"] })
+    assert result.ids == ["a", "b"] && !result.reused
+}

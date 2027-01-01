@@ -1,0 +1,35 @@
+namespace pilots.route_unique
+
+@derive(std.Json)
+struct Query {
+    accounts: Vec<pilots.route_role.Account>, items: Vec<pilots.role_effort.Selection>, aliases: Map<str, str>,
+}
+
+// Return source positions so callers retain the original reference and all its optional fields.
+fn retained(q: Query) -> Vec<u64> {
+    let seen = Set.new<str>()
+    let indices = Vec.new<u64>()
+    for i in 0..q.items.len() {
+        let key = pilots.route_role.key(q.accounts, q.items[i], q.aliases)
+        if seen.contains(key) { continue }
+        seen.insert(move key)
+        indices.push(i)
+    }
+    indices
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, Vec<u64>>(retained)?
+}
+
+test "different saved efforts retain only the first position" {
+    let first = pilots.role_effort.Selection { accountId: "a", modelId: "m", effort: .Some("high") }
+    let second = pilots.role_effort.Selection { accountId: "a", modelId: "m", effort: .Some("low") }
+    let other = pilots.role_effort.Selection { accountId: "b", modelId: "m" }
+    let q = Query { accounts: [], items: [first, second, other], aliases: Map.new<str, str>() }
+    assert retained(q) == [0, 2]
+}
+test "an empty list keeps no positions" {
+    let q = Query { accounts: [], items: [], aliases: Map.new<str, str>() }
+    assert retained(q).is_empty()
+}

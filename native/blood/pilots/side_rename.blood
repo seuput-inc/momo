@@ -1,0 +1,33 @@
+namespace pilots.side_rename
+
+@derive(std.Json)
+struct Rename { current: Vec<pilots.side_alias.Entry>, from: str, to: Option<str> }
+
+fn rename(q: Rename) -> Option<Vec<pilots.side_alias.Entry>> {
+    let target = pilots.side_alias.clean(q.to)
+    if target == .Some(q.from.clone()) { return .None }
+    let moved = false
+    let result = Vec.new<pilots.side_alias.Entry>()
+    for row in q.current {
+        if row.value != q.from { result.push(row.clone()); continue }
+        moved = true
+        if target is .Some(name) {
+            result.push(pilots.side_alias.Entry { key: row.key.clone(), value: name.clone() })
+        }
+    }
+    if moved { return .Some(result) }
+    .None
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Rename, Option<Vec<pilots.side_alias.Entry>>>(rename)?
+}
+
+test "missing source leaves groups alone" {
+    assert rename(Rename { current: [], from: "x", to: .Some("y") }) is .None
+}
+
+test "trim before comparing the target" {
+    let row = pilots.side_alias.Entry { key: "a", value: "A" }
+    assert rename(Rename { current: [row], from: "A", to: .Some(" A ") }) is .None
+}

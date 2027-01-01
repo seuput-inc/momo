@@ -1,0 +1,51 @@
+namespace pilots.command_kind
+
+pub fn word(c: u32) -> bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
+}
+
+fn token(text: str, needle: str) -> bool {
+    text.starts_with(needle) && (text.len() == needle.len() ||
+        pilots.js_text.whitespace(std.text.decode_char(text, needle.len()).c))
+}
+
+fn classify(command: str) -> str {
+    if command.contains("check:changed") || command.contains("check-changed") { return "gate" }
+    let e2e = "test:e2e"
+    let playwright = command.contains("playwright")
+    let vitest = command.contains("vitest")
+    let build = command.contains("electron-vite") || command.contains("electron-builder")
+    let at: u64 = 0
+    let previous = std.text.Char(32)
+    while at < command.len() {
+        let ch = std.text.decode_char(command, at)
+        if !word(previous) {
+            let tail = command[at..command.len()]
+            if (previous == 47 || pilots.js_text.whitespace(previous)) &&
+                (token(tail, "gate") || token(tail, "gate.ts")) { return "gate" }
+            if tail.starts_with(e2e) && (tail.len() == e2e.len() || !word(std.text.decode_char(tail, e2e.len()).c)) {
+                playwright = true
+            }
+            if token(tail, "run test") || token(tail, "run test:platform") { vitest = true }
+            if tail.starts_with("run build") || tail.starts_with("run package") { build = true }
+        }
+        previous = ch.c
+        at += ch.len
+    }
+    if playwright { "playwright" } else if vitest { "vitest" } else if build { "build" } else { "other" }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, str>(classify)?
+}
+
+test "higher priority markers can follow the build command" {
+    assert classify("run build vitest test:e2e") == "playwright"
+    assert classify("playwright scripts/gate.ts --test") == "gate"
+}
+
+test "separate word boundaries from token separators" {
+    assert classify("-gate") == "other"
+    assert classify("test:e2e_more") == "other"
+    assert classify("한run test:platform　more") == "vitest"
+}

@@ -1,0 +1,34 @@
+namespace pilots.context_tone
+
+@derive(Copy, std.Json)
+struct Reading { view: pilots.context_view.View, compactAt: Option<f64> }
+
+fn tone(input: Reading) -> str {
+    let view = input.view
+    if !view.capacityKnown { return "unknown" }
+    let limit = input.compactAt ?? 0.0
+    if limit > 0.0 {
+        if view.usedTokens >= limit { return "danger" }
+        if view.usedTokens >= limit * 0.85 { return "warning" }
+    } else {
+        if view.percent >= 95.0 { return "danger" }
+        if view.percent >= 80.0 { return "warning" }
+    }
+    "ok"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Reading, str>(tone)?
+}
+
+
+test "unknown capacity wins" {
+    let unknown = pilots.context_view.View { capacityKnown: false, contextWindow: 0.0, percent: 0.0, remainingTokens: 0.0, usedTokens: 85.0 }
+    assert tone(Reading { view: unknown, compactAt: .Some(50.0) }) == "unknown"
+}
+
+test "configured threshold takes priority" {
+    let known = pilots.context_view.View { capacityKnown: true, contextWindow: 100.0, percent: 85.0, remainingTokens: 15.0, usedTokens: 85.0 }
+    assert tone(Reading { view: known, compactAt: .Some(85.0) }) == "danger"
+    assert tone(Reading { view: known, compactAt: .None }) == "warning"
+}

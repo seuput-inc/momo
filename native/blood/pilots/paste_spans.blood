@@ -1,0 +1,78 @@
+namespace pilots.paste_spans
+
+@derive(std.Json)
+pub struct Draft { draft: str, known: Vec<u64> }
+
+@derive(Copy, std.Json)
+pub struct Span { id: u64, start: u64, end: u64 }
+
+pub fn suffix(text: str, at: u64) -> Option<u64> {
+    let rest = text[at..text.len()]
+    if rest.starts_with("]") { return .Some(at + 1) }
+    if !rest.starts_with(", ") { return .None }
+    let lines = rest.starts_with(", +")
+    let first = at + if lines { 3 } else { 2 }
+    let i = first
+    while i < text.len() && std.text.is_ascii_digit(text.byte(i)) { i += 1 }
+    if i == first { return .None }
+    let label = if lines { " lines]" } else { " chars]" }
+    if text[i..text.len()].starts_with(label) { return .Some(i + label.len()) }
+    .None
+}
+
+// The ID ends at the first non-digit even for an unknown or oversized marker.
+pub fn digits(text: str, first: u64) -> Option<Span> {
+    let i = first
+    let id: u64 = 0
+    while i < text.len() && std.text.is_ascii_digit(text.byte(i)) {
+        // Stored ids are JS safe integers. Keep scanning after the value exceeds that range.
+        if id <= 9007199254740991 { id = id * 10 + text.byte(i).to_u64() - 48 }
+        i += 1
+    }
+    if i == first { return .None }
+    .Some(Span { id: id, start: first, end: i })
+}
+
+pub fn markers(text: str) -> Vec<Span> {
+    let out = Vec.new<Span>()
+    let prefix = "[Paste #"
+    for start in 0..text.len() {
+        if text.byte(start) != 91 || !text[start..text.len()].starts_with(prefix) { continue }
+        let .Some(token) = digits(text, start + prefix.len()) else { continue }
+        if suffix(text, token.end) is .Some(end) { out.push(Span { id: token.id, start: start, end: end }) }
+    }
+    out
+}
+
+// Only a stored id can turn literal text into an editable marker.
+pub fn byte_spans(text: str, known: Vec<u64>) -> Vec<Span> {
+    [span for span in markers(text) if known.contains(span.id)]
+}
+
+pub fn spans(q: Draft) -> Vec<Span> {
+    let result = Vec.new<Span>()
+    let byte: u64 = 0
+    let units: u64 = 0
+    for span in byte_spans(q.draft, q.known) {
+        units += pilots.paste_size.units(q.draft[byte..span.start])
+        let start = units
+        // Marker syntax contains only ASCII.
+        units += span.end - span.start
+        result.push(Span { id: span.id, start: start, end: units })
+        byte = span.end
+    }
+    result
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Draft, Vec<Span>>(spans)?
+}
+
+test "known short markers use UTF-16 offsets" {
+    let found = spans(Draft { draft: "🍑[Paste #07][Paste #8]", known: [7] })
+    assert found.len() == 1 && found[0].start == 2 && found[0].end == 13
+}
+test "a malformed suffix does not hide a valid following marker" {
+    let found = byte_spans("[Paste #1, 2 lines][Paste #1, +2 lines]", [1])
+    assert found.len() == 1 && found[0].start == 19
+}

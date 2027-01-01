@@ -1,0 +1,30 @@
+namespace pilots.js_text
+
+// JS trim() and regular expression \s include Unicode spaces and the BOM.
+// Blood 0.0.28's str.trim() only removes ASCII whitespace.
+pub fn whitespace(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 32 || c == 0xa0 || c == 0x1680 ||
+        (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 ||
+        c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff
+}
+
+pub fn trim(text: str) -> str {
+    let start = text.len()
+    let end: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let ch = std.text.decode_char(text, at)
+        if !whitespace(ch.c) {
+            if start == text.len() { start = at }
+            end = at + ch.len
+        }
+        at += ch.len
+    }
+    if end == 0 { return "" }
+    text[start..end].clone()
+}
+
+// Unicode lowercase can map the Kelvin sign to ASCII k in English tokens.
+pub fn lower_ascii_token(raw: str) -> str {
+    std.text.ascii_lower_str(raw.replace("K", "k"))
+}

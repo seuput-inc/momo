@@ -1,0 +1,41 @@
+namespace pilots.family_counts
+
+@derive(std.Json)
+pub struct Input { roster: Vec<str>, children: Vec<str>, include: bool }
+
+@derive(Copy, std.Json)
+pub struct Counts { agents: u64 = 0, sessions: u64, running: u64 = 0, waiting: u64 = 0 }
+
+fn tally(counts: Counts, state: str) -> Counts {
+    let out = counts
+    if state == "running" { out.running += 1 }
+    if state == "waiting" { out.waiting += 1 }
+    out
+}
+
+pub fn count(q: Input) -> Counts {
+    let counts = Counts { sessions: q.children.len() }
+    if q.include {
+        for status in q.roster {
+            let agent = pilots.family_agent.display(status)
+            if agent.folded { continue }
+            counts.agents += 1
+            counts = tally(counts, agent.state)
+        }
+    }
+    for state in q.children { counts = tally(counts, state) }
+    counts
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Counts>(count)?
+}
+
+test "only visible agents count" {
+    let c = count(Input { roster: ["completed", "stale", "pending"], children: ["running"], include: true })
+    assert c.agents == 2 && c.running == 2 && c.waiting == 1
+}
+test "hiding agents leaves sessions" {
+    let c = count(Input { roster: ["stale"], children: ["waiting"], include: false })
+    assert c.agents == 0 && c.sessions == 1 && c.waiting == 1
+}

@@ -1,0 +1,40 @@
+namespace pilots.chain_put
+
+@derive(std.Json)
+struct Edit { rows: Vec<pilots.side_alias.Entry>, key: str, value: str }
+
+// JS enumerates canonical array indices first, then other keys in insertion order.
+pub fn rank(key: str) -> u64 {
+    let other: u64 = 4294967295
+    if key.is_empty() || key.len() > 10 || (key.len() > 1 && key.starts_with("0")) { return other }
+    let n: u64 = 0
+    for i in 0..key.len() {
+        let byte = key.byte(i)
+        if byte < 48 || byte > 57 { return other }
+        n = n * 10 + byte.to_u64() - 48
+    }
+    if n < other { n } else { other }
+}
+
+fn put(q: Edit) -> Vec<pilots.side_alias.Entry> {
+    let out = Vec.new<pilots.side_alias.Entry>()
+    let item = pilots.side_alias.Entry { key: q.key.clone(), value: q.value.clone() }
+    let position = rank(q.key)
+    let inserted = false
+    for row in q.rows {
+        if !inserted && (row.key == q.key || rank(row.key) > position) {
+            out.push(item.clone())
+            inserted = true
+        }
+        if row.key != q.key { out.push(row.clone()) }
+    }
+    if !inserted { out.push(move item) }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Edit, Vec<pilots.side_alias.Entry>>(put)?
+}
+
+test "leading zero is ordinary" { assert rank("01") == rank("default") }
+test "last array index" { assert rank("4294967294") < rank("4294967295") }

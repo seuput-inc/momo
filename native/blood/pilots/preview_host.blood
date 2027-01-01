@@ -1,0 +1,55 @@
+namespace pilots.preview_host
+
+@derive(std.Json)
+struct Input { folder: str, port: u64 }
+
+@derive(std.Json)
+struct Address { host: str, address: str }
+
+fn hostname(folder: str) -> str {
+    let name = ""
+    for part in folder.replace("\\", "/").split("/") {
+        let trimmed = pilots.js_text.trim(part)
+        if !trimmed.is_empty() { name = move trimmed }
+    }
+    // U+0130 lowercases to i plus a combining mark (a slug separator).
+    let lower = pilots.js_text.lower_ascii_token(name.replace("İ", "i-"))
+    let slug = ""
+    let gap = false
+    for c in lower.chars() {
+        if c == 39 || c == 34 { continue }
+        if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) {
+            // Never spend the last available byte on a trailing separator.
+            let width: u64 = if gap { 2 } else { 1 }
+            if slug.len() + width > 48 { break }
+            if gap { slug.push("-") }
+            slug.push_char(c)
+            gap = false
+        } else {
+            gap = !slug.is_empty()
+        }
+    }
+    if slug.is_empty() { return "worktree.localhost" }
+    "${slug}.localhost"
+}
+
+fn address(input: Input) -> Address {
+    let host = hostname(input.folder)
+    let target = if input.folder.is_empty() { "localhost" } else { host.clone() }
+    let port = input.port
+    Address { host: move host, address: "http://${target}:${port}/" }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Address>(address)?
+}
+
+test "choose the last nonblank folder and drop quotes" {
+    assert hostname("C:\\repo\\A'B...c/  /") == "ab-c.localhost"
+    assert hostname("팀") == "worktree.localhost"
+}
+
+test "no worktree uses the bare host" {
+    let result = address(Input { folder: "", port: 8080 })
+    assert result.address == "http://localhost:8080/"
+}

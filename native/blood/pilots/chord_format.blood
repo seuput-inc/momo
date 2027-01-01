@@ -1,0 +1,32 @@
+namespace pilots.chord_format
+
+fn windows(key: str) -> str {
+    match key {
+        "↵" => "Enter", "⇥" => "Tab", "␣" => "Space", "⎋" => "Esc",
+        "⌫" => "Backspace", "⌦" => "Delete", "⇞" => "PageUp", "⇟" => "PageDown",
+        _ => key.clone(),
+    }
+}
+
+pub fn display(q: pilots.chord_platform.Input) -> str {
+    if q.platform == "mac" { return q.label.replace("⎋", "Esc") }
+    let .Some(c) = pilots.chord_parse.parts(q.label) else { return q.label.clone() }
+    let out = ""
+    if c.ctrl { out.push("Ctrl+") }
+    if c.alt { out.push("Alt+") }
+    if c.shift { out.push("Shift+") }
+    if c.meta { out.push("Win+") }
+    out.push(windows(c.key))
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.chord_platform.Input, str>(display)?
+}
+
+test "literal Windows binding" {
+    assert display(pilots.chord_platform.Input { label: "⌘⇥", platform: "windows" }) == "Win+Tab"
+}
+test "Mac escape glyph" {
+    assert display(pilots.chord_platform.Input { label: "⌘⎋", platform: "mac" }) == "⌘Esc"
+}

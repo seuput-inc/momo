@@ -1,0 +1,30 @@
+namespace pilots.decimal_cost
+
+fn cost(q: pilots.decimal_percent.Amount) -> str {
+    let .Some(n) = q.value else { return "—" }
+    let divisor: f64 = 1.0
+    for _ in 0..q.digits { divisor *= 10.0 }
+    let threshold = 1.0 / divisor
+    let out = ""
+    if n != 0.0 && n.abs() < threshold {
+        if n < 0.0 { out.push("−") }
+        out.push("< $")
+        out.push(pilots.decimal_fixed.fixed(threshold, q.digits))
+    } else {
+        out.push("$")
+        out.push(pilots.decimal_fixed.fixed(n, q.digits))
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.decimal_percent.Amount, str>(cost)?
+}
+
+test "zero is exact" {
+    assert cost(pilots.decimal_percent.Amount { value: .Some(0.0), digits: 2 }) == "$0.00"
+}
+
+test "negative subthreshold costs keep the sign before the comparison" {
+    assert cost(pilots.decimal_percent.Amount { value: .Some(-0.001), digits: 2 }) == "−< $0.01"
+}

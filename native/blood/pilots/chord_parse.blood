@@ -1,0 +1,75 @@
+namespace pilots.chord_parse
+
+@derive(std.Json)
+pub struct Chord { ctrl: bool = false, alt: bool = false, shift: bool = false, meta: bool = false, key: str = "" }
+
+pub fn base(raw: str) -> str {
+    if std.utf16.utf8_to_utf16(raw).len() == 1 {
+        let code = std.text.decode_char(raw, 0).c
+        if code < 97 || code > 122 { return raw.clone() }
+        let out = ""
+        out.push_char(std.text.Char(code - 32))
+        return out
+    }
+    let name = pilots.js_text.lower_ascii_token(raw)
+    if name.starts_with("f") && (name.len() == 2 || name.len() == 3) {
+        let n: u64 = 0
+        for i in 1..name.len() {
+            let c = name.byte(i)
+            if c < 48 || c > 57 { return "" }
+            n = n * 10 + c.to_u64() - 48
+        }
+        if n >= 1 && n <= 12 { return "F${n}" }
+    }
+    match name {
+        "up" | "arrowup" => "↑", "down" | "arrowdown" => "↓",
+        "left" | "arrowleft" => "←", "right" | "arrowright" => "→",
+        "enter" | "return" => "↵", "tab" => "⇥", "space" | "spacebar" => "␣",
+        "esc" | "escape" => "⎋", "backspace" => "⌫", "delete" | "del" => "⌦",
+        "pageup" => "⇞", "pagedown" => "⇟", _ => "",
+    }
+}
+
+pub fn parts(input: str) -> Option<Chord> {
+    let chord = Chord {}
+    let rest = pilots.js_text.trim(input)
+    if rest.contains("⌘") || rest.contains("⇧") || rest.contains("⌥") || rest.contains("⌃") {
+        chord.meta = rest.contains("⌘")
+        chord.shift = rest.contains("⇧")
+        chord.alt = rest.contains("⌥")
+        chord.ctrl = rest.contains("⌃")
+        rest = rest.replace("⌘", "").replace("⇧", "").replace("⌥", "").replace("⌃", "")
+    } else {
+        loop {
+            let plus = rest.find("+") ?? rest.len()
+            let dash = rest.find("-") ?? rest.len()
+            let end = if plus < dash { plus } else { dash }
+            if end == rest.len() { break }
+            let token = std.text.ascii_lower_str(pilots.js_text.trim(rest[0..end]))
+            match token {
+                "ctrl" | "control" => { chord.ctrl = true },
+                "alt" | "option" => { chord.alt = true },
+                "shift" => { chord.shift = true },
+                "cmd" | "command" | "meta" | "super" => { chord.meta = true },
+                _ => { break },
+            }
+            rest = pilots.js_text.trim(rest[end + 1..rest.len()])
+        }
+    }
+    chord.key = base(pilots.js_text.trim(rest))
+    if chord.key.is_empty() { return .None }
+    .Some(move chord)
+}
+
+pub fn parse(input: str) -> Option<Chord> {
+    let .Some(c) = parts(input) else { return .None }
+    if !c.ctrl && !c.alt && !c.meta { return .None }
+    .Some(move c)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Option<Chord>>(parse)?
+}
+
+test "shift alone cannot bind" { assert parse("⇧T") is .None }
+test "separator as base" { assert parse("ctrl++") is .Some(c) && c.ctrl && c.key == "+" }

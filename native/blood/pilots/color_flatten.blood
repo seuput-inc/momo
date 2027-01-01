@@ -1,0 +1,60 @@
+namespace pilots.color_flatten
+
+@derive(std.Json)
+struct Layer { color: str, base: str }
+
+fn numeric(text: str, alpha: bool) -> bool {
+    if text.is_empty() { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if alpha && c == 46 { continue }
+        if c < 48 || c > 57 { return false }
+    }
+    true
+}
+
+fn unsupported(text: str) -> pilots.color_hex.Output {
+    pilots.color_hex.Output { error: .Some("Unsupported color: $text") }
+}
+
+fn flatten(input: Layer) -> pilots.color_hex.Output {
+    let text = input.color
+    if text.starts_with("#") { return pilots.color_hex.Output { value: .Some(text.clone()) } }
+    if !text.starts_with("rgba(") || !text.ends_with(")") { return unsupported(text) }
+    let fields = text[5..text.len() - 1].clone().split(", ")
+    if fields.len() != 4 { return unsupported(text) }
+    for i in 0..4 {
+        if !numeric(fields[i], i == 3) { return unsupported(text) }
+    }
+    let .Some(base) = pilots.color_parse.parse(input.base) else {
+        return pilots.color_hex.rejected(input.base)
+    }
+    // The original pattern accepts dots even when Number(alpha) is NaN.
+    let .Ok(alpha) = try std.num.parse_f64(fields[3]) else {
+        return pilots.color_hex.Output { value: .Some("#NaNNaNNaN") }
+    }
+    let .Ok(r) = try std.num.parse_f64(fields[0]) else { return unsupported(text) }
+    let .Ok(g) = try std.num.parse_f64(fields[1]) else { return unsupported(text) }
+    let .Ok(b) = try std.num.parse_f64(fields[2]) else { return unsupported(text) }
+    let under = 1.0 - alpha
+    let rgb = pilots.color_parse.Rgb {
+        r: r * alpha + base.r * under,
+        g: g * alpha + base.g * under,
+        b: b * alpha + base.b * under,
+    }
+    pilots.color_hex.Output { value: .Some(pilots.color_hex.encode(rgb)) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Layer, pilots.color_hex.Output>(flatten)?
+}
+
+test "blend on the background before rounding" {
+    let result = flatten(Layer { color: "rgba(255, 0, 0, 0.5)", base: "#00f" })
+    assert result.value == .Some("#800080")
+}
+
+test "hex passes through and unsupported syntax fails before the base is read" {
+    assert flatten(Layer { color: "#AbC", base: "bad" }).value == .Some("#AbC")
+    assert flatten(Layer { color: "rgba(1,2,3,0)", base: "bad" }).error == .Some("Unsupported color: rgba(1,2,3,0)")
+}

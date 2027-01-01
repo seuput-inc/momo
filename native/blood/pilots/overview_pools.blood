@@ -1,0 +1,31 @@
+namespace pilots.overview_pools
+
+@derive(std.Json)
+struct Pool { group: Option<str>, ids: Vec<str> }
+
+fn pools(windows: Vec<pilots.usage_window.Window>) -> Vec<Pool> {
+    let out = Vec.new<Pool>()
+    for window in windows {
+        let slot = out.len()
+        for i in 0..out.len() {
+            if out[i].group == window.group { slot = i; break }
+        }
+        if slot == out.len() {
+            out.push(Pool { group: window.group.clone(), ids: [window.id.clone()] })
+        } else { out[slot].ids.push(window.id.clone()) }
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Vec<pilots.usage_window.Window>, Vec<Pool>>(pools)?
+}
+
+test "absent and empty groups are distinct" {
+    assert pools([pilots.usage_window.Window { id: "a" },
+        pilots.usage_window.Window { id: "b", group: .Some("") }]).len() == 2
+}
+test "unnamed windows stay in order" {
+    let result = pools([pilots.usage_window.Window { id: "a" }, pilots.usage_window.Window { id: "b" }])
+    assert result.len() == 1 && result[0].ids == ["a", "b"]
+}

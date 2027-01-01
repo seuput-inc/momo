@@ -1,0 +1,30 @@
+namespace pilots.item_activity
+
+@derive(Copy, std.Json)
+struct Activity { now: i64, changed: Option<i64>, woke: Option<i64> }
+
+pub fn snoozed(until: Option<i64>, now: i64) -> bool {
+    if until is .Some(time) { return time > now }
+    false
+}
+
+fn activity(a: Activity) -> i64 {
+    let changed = a.changed ?? 0
+    if snoozed(a.woke, a.now) { return changed }
+    let woke = a.woke ?? changed
+    if woke > changed { woke } else { changed }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Activity, i64>(activity)?
+}
+
+test "wake counts from its exact deadline" {
+    assert activity(Activity { now: 9, changed: .Some(5), woke: .Some(10) }) == 5
+    assert activity(Activity { now: 10, changed: .Some(5), woke: .Some(10) }) == 10
+}
+
+test "newer edits win and invalid updates fall back to epoch" {
+    assert activity(Activity { now: 12, changed: .Some(11), woke: .Some(10) }) == 11
+    assert activity(Activity { now: 12, changed: .None, woke: .None }) == 0
+}

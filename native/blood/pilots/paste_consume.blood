@@ -1,0 +1,35 @@
+namespace pilots.paste_consume
+
+@derive(std.Json)
+struct Query { contents: Vec<pilots.paste_expand.Blob>, draft: str, background: str }
+
+@derive(std.Json)
+struct Result { remaining: Vec<u64>, background: pilots.paste_expand.Expansion }
+
+fn consume(q: Query) -> Result {
+    let known = [blob.id for blob in q.contents]
+    let consumed = Set.new<u64>()
+    for span in pilots.paste_spans.byte_spans(q.draft, known) { consumed.insert(span.id) }
+    let kept = [blob.clone() for blob in q.contents if !consumed.contains(blob.id)]
+    let remaining = [blob.id for blob in kept]
+    let background = pilots.paste_expand.expand(pilots.paste_expand.Query {
+        draft: q.background.clone(), contents: move kept,
+    })
+    Result { remaining: move remaining, background: move background }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, Result>(consume)?
+}
+
+test "only consumed IDs become literal in the other draft" {
+    let a = pilots.paste_expand.Blob { id: 1, content: "a" }
+    let b = pilots.paste_expand.Blob { id: 2, content: "b" }
+    let result = consume(Query { contents: [a, b], draft: "[Paste #1][Paste #1]", background: "[Paste #2][Paste #1]" })
+    assert result.remaining == [2] && result.background.text == "b[Paste #1]"
+}
+test "a partial marker cannot consume content" {
+    let blob = pilots.paste_expand.Blob { id: 1, content: "a" }
+    let result = consume(Query { contents: [blob], draft: "[Paste #1", background: "[Paste #1]" })
+    assert result.background.ids == [1] && result.background.text == "a"
+}

@@ -1,0 +1,70 @@
+namespace pilots.view_pinch
+
+@derive(Copy, std.Json)
+struct Fingers { a: pilots.graph_camera.Point, b: pilots.graph_camera.Point }
+
+@derive(std.Json)
+struct Pinch {
+    view: pilots.view_bounds.View,
+    box: pilots.view_bounds.Box,
+    before: Fingers,
+    after: Fingers,
+}
+
+fn spread(pair: Fingers) -> f64 {
+    pilots.graph_cluster.length(pair.a.x - pair.b.x, pair.a.y - pair.b.y)
+}
+
+fn midpoint(pair: Fingers) -> pilots.graph_camera.Point {
+    pilots.graph_camera.Point { x: (pair.a.x + pair.b.x) / 2.0, y: (pair.a.y + pair.b.y) / 2.0 }
+}
+
+fn pinch(input: Pinch) -> pilots.view_bounds.View {
+    let before = spread(input.before)
+    if before < 1.0 { return input.view }
+    let view = input.view
+    let scale = pilots.view_bounds.bounded(view.scale * (spread(input.after) / before))
+    let start = midpoint(input.before)
+    let finish = midpoint(input.after)
+    let px = (start.x - view.x) / view.scale
+    let py = (start.y - view.y) / view.scale
+    pilots.view_bounds.clamp(pilots.view_bounds.View {
+        scale: scale, x: finish.x - px * scale, y: finish.y - py * scale,
+    }, input.box)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Pinch, pilots.view_bounds.View>(pinch)?
+}
+
+test "subpixel starting distance ignores even a large translation" {
+    let next = pinch(Pinch {
+        view: pilots.view_bounds.View { scale: 2.0, x: -70.0, y: -10.0 },
+        box: pilots.view_bounds.Box { width: 400.0, height: 300.0 },
+        before: Fingers {
+            a: pilots.graph_camera.Point { x: 5.0, y: 100.0 },
+            b: pilots.graph_camera.Point { x: 5.75, y: 100.0 },
+        },
+        after: Fingers {
+            a: pilots.graph_camera.Point { x: 200.0, y: 100.0 },
+            b: pilots.graph_camera.Point { x: 360.0, y: 100.0 },
+        },
+    })
+    assert next.scale == 2.0 && next.x == -70.0 && next.y == -10.0
+}
+
+test "doubling the spread and moving the midpoint preserves the picture anchor" {
+    let next = pinch(Pinch {
+        view: pilots.view_bounds.View { scale: 1.0, x: 0.0, y: 0.0 },
+        box: pilots.view_bounds.Box { width: 400.0, height: 300.0 },
+        before: Fingers {
+            a: pilots.graph_camera.Point { x: 150.0, y: 100.0 },
+            b: pilots.graph_camera.Point { x: 250.0, y: 100.0 },
+        },
+        after: Fingers {
+            a: pilots.graph_camera.Point { x: 120.0, y: 100.0 },
+            b: pilots.graph_camera.Point { x: 320.0, y: 100.0 },
+        },
+    })
+    assert next.scale == 2.0 && next.x == -180.0 && next.y == -100.0
+}

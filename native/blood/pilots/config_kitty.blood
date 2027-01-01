@@ -1,0 +1,54 @@
+namespace pilots.config_kitty
+
+fn letter(c: u8) -> bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+pub fn key_end(line: str) -> u64 {
+    let i: u64 = 0
+    while i < line.len() {
+        let c = line.byte(i)
+        if !letter(c) && !(c >= 48 && c <= 57) && c != 45 && c != 95 { break }
+        i += 1
+    }
+    i
+}
+
+fn logical_lines(text: str) -> Vec<str> {
+    let lines = Vec.new<str>()
+    for raw in text.replace("\r\n", "\n").split("\n") {
+        // Keep trailing spaces until continuations have been joined.
+        let i: u64 = 0
+        while i < raw.len() {
+            let ch = std.text.decode_char(raw, i)
+            if !pilots.js_text.whitespace(ch.c) { break }
+            i += ch.len
+        }
+        let line = raw[i..raw.len()]
+        if line.starts_with("\\") && !lines.is_empty() {
+            lines[lines.len() - 1].push(line[1..line.len()])
+        } else { lines.push(line.clone()) }
+    }
+    lines
+}
+
+fn entries(text: str) -> Vec<pilots.config_ghostty.Entry> {
+    let out = Vec.new<pilots.config_ghostty.Entry>()
+    for raw in logical_lines(text) {
+        let line = pilots.js_text.trim(raw)
+        if line.is_empty() || !letter(line.byte(0)) { continue }
+        let end = key_end(line)
+        if end == line.len() || !pilots.js_text.whitespace(std.text.decode_char(line, end).c) { continue }
+        let value = pilots.js_text.trim(line[end..line.len()])
+        if pilots.config_ghostty.multiline(value) { continue }
+        out.push(pilots.config_ghostty.Entry { key: line[0..end].clone(), value: move value })
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Vec<pilots.config_ghostty.Entry>>(entries)?
+}
+
+test "continuation keeps preceding space" { assert entries("x a \r\n  \\b")[0].value == "a b" }
+test "key starts with letter" { assert entries("1a b\n_x c").is_empty() }

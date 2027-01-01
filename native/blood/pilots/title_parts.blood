@@ -1,0 +1,27 @@
+namespace pilots.title_parts
+
+@derive(std.Json)
+pub struct Names { title: str, autoTitle: Option<str> = .None }
+
+@derive(std.Json)
+pub struct Parts { title: str, auto: Option<str> = .None }
+
+pub fn parts(q: Names) -> Parts {
+    let title = pilots.title_shown.shown(q.title)
+    if !title.is_empty() && q.autoTitle is .Some(raw) {
+        let other = pilots.title_shown.shown(raw)
+        if !other.is_empty() && other != title { return Parts { title, auto: .Some(other) } }
+    }
+    Parts { title }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Names, Parts>(parts)?
+}
+
+test "equal after stripping" {
+    assert parts(Names { title: "one", autoTitle: .Some("Title: one") }).auto is .None
+}
+test "case matters after the prefix" {
+    assert parts(Names { title: "one", autoTitle: .Some("One") }).auto == .Some("One")
+}

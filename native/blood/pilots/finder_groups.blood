@@ -1,0 +1,39 @@
+namespace pilots.finder_groups
+
+@derive(std.Json)
+struct Input { ranked: Vec<pilots.finder_merge.Row>, open: Vec<str>, hidden: Vec<str> }
+
+@derive(std.Json)
+struct Groups { held: Vec<str> = [], rest: Vec<str> = [] }
+
+fn partition(q: Input) -> Groups {
+    let tabs = Set.new<str>()
+    for path in q.open { tabs.insert(path.clone()) }
+    let hidden = Set.new<str>()
+    for id in q.hidden { hidden.insert(id.clone()) }
+    let out = Groups {}
+    for row in q.ranked {
+        let held = tabs.contains(row.path)
+        if !held && hidden.contains(row.id) { continue }
+        if held { out.held.push(row.id.clone()) }
+        else { out.rest.push(row.id.clone()) }
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Groups>(partition)?
+}
+
+test "hidden closed rows drop out but open ones remain" {
+    let a = pilots.finder_merge.Row { id: "a", path: "one" }
+    let b = pilots.finder_merge.Row { id: "b", path: "two" }
+    let out = partition(Input { ranked: [a, b], open: ["two"], hidden: ["a", "b"] })
+    assert out.held == ["b"] && out.rest.is_empty()
+}
+test "keep ranked order within the open group" {
+    let a = pilots.finder_merge.Row { id: "a", path: "one" }
+    let b = pilots.finder_merge.Row { id: "b", path: "two" }
+    let out = partition(Input { ranked: [b, a], open: ["one", "two"], hidden: [] })
+    assert out.held == ["b", "a"]
+}

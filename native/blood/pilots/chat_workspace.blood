@@ -1,0 +1,26 @@
+namespace pilots.chat_workspace
+
+@derive(std.Json)
+struct Query { workspace: Option<str>, cwd: str, windows: bool }
+
+fn matches(q: Query) -> bool {
+    let .Some(workspace) = q.workspace else { return false }
+    if workspace.is_empty() || q.cwd.is_empty() { return false }
+    let wanted = pilots.session_path.key(q.cwd, q.windows)
+    for root in pilots.legacy_roots.chats(workspace) {
+        if pilots.session_path.key(root, q.windows) == wanted { return true }
+    }
+    false
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, bool>(matches)?
+}
+
+test "legacy chat under a private alias" {
+    assert matches(Query { workspace: .Some("/private/tmp/momo/chats"), cwd: "/tmp/.omp/work", windows: false })
+}
+
+test "subfolders are not chats" {
+    assert !matches(Query { workspace: .Some("/custom"), cwd: "/custom/a", windows: false })
+}

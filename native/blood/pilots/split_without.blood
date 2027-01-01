@@ -1,0 +1,33 @@
+namespace pilots.split_without
+
+@derive(std.Json)
+pub struct Input { node: pilots.split_inventory.Node, tab: str }
+
+pub fn without(q: Input) -> Option<pilots.split_inventory.Node> {
+    let keep = Map.new<str, str>()
+    for id in pilots.split_inventory.tabs(q.node) {
+        if id != q.tab { keep.insert(id.clone(), id.clone()) }
+    }
+    let .Some(rest) = pilots.split_tabs.remap(q.node, keep) else { return .None }
+    if rest.pane is .Some(_) { return .None }
+    .Some(move rest)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Option<pilots.split_inventory.Node>>(without)?
+}
+
+test "one surviving pane is no split" {
+    let root = pilots.split_inventory.Node { axis: "rows", ratio: 0.5, children: [
+        pilots.split_inventory.Node { pane: .Some(pilots.split_placement.Leaf { tab: "a" }) },
+        pilots.split_inventory.Node { pane: .Some(pilots.split_placement.Leaf { tab: "b" }) },
+    ] }
+    assert without(Input { node: root, tab: "b" }) is .None
+}
+test "remove every view of one tab" {
+    let root = pilots.split_inventory.Node { axis: "columns", ratio: 0.5, children: [
+        pilots.split_inventory.Node { pane: .Some(pilots.split_placement.Leaf { tab: "a" }) },
+        pilots.split_inventory.Node { pane: .Some(pilots.split_placement.Leaf { tab: "a", view: .Some("files") }) },
+    ] }
+    assert without(Input { node: root, tab: "a" }) is .None
+}

@@ -1,0 +1,28 @@
+namespace pilots.read_due
+
+@derive(Copy, std.Json)
+pub struct Freshness { readAt: u64, failures: u64, holdUntil: u64 }
+
+@derive(Copy, std.Json)
+struct Read { now: u64, prior: Option<Freshness> }
+
+fn due(r: Read) -> bool {
+    if r.prior is .Some(f) {
+        return r.now >= f.readAt && r.now - f.readAt >= 60000 && r.now >= f.holdUntil
+    }
+    true
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Read, bool>(due)?
+}
+
+test "never read is immediately due" {
+    assert due(Read { now: 0, prior: .None })
+}
+
+test "both age and hold must pass" {
+    let prior: Option<Freshness> = .Some(Freshness { readAt: 1, failures: 1, holdUntil: 60002 })
+    assert !due(Read { now: 60001, prior })
+    assert due(Read { now: 60002, prior })
+}

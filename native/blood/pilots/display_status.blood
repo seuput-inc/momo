@@ -1,0 +1,17 @@
+namespace pilots.display_status
+
+pub fn update(code: str) -> bool {
+    code == "agy_update" || code == "omp_update"
+}
+
+fn status(message: str) -> str {
+    if update(pilots.usage_failure.parse(message).code) { return "usageView.state.updateRequired" }
+    "usageView.state.refreshFailed"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, str>(status)?
+}
+
+test "update without version" { assert status("agy_update") == "usageView.state.updateRequired" }
+test "detail is not a code" { assert status("http:omp_update") == "usageView.state.refreshFailed" }

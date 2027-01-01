@@ -1,0 +1,68 @@
+namespace pilots.theme_pair
+
+@derive(std.Json)
+struct Pair { light: str, dark: str }
+
+@derive(std.Json)
+struct Request {
+    sets: Vec<Pair>,
+    legacy: Map<str, str>,
+    defaults: Pair,
+    light: Option<str>,
+    dark: Option<str>,
+}
+
+@derive(std.Json)
+struct Choice { selection: Option<str>, resolved: str }
+
+@derive(std.Json)
+struct Choices { light: Choice, dark: Choice }
+
+fn migrate(input: Request, value: Option<str>) -> Option<str> {
+    let .Some(name) = value else { return .None }
+    if name == "system" { return .Some(name.clone()) }
+    for pair in input.sets {
+        if pair.light == name || pair.dark == name { return .Some(name.clone()) }
+    }
+    let .Ok(replacement) = try input.legacy.get(name) else { return .None }
+    .Some(replacement.clone())
+}
+
+fn choose(input: Request, value: Option<str>, light: bool) -> Choice {
+    let selection = migrate(input, value)
+    let resolved = for pair in input.sets {
+        let candidate = if light { pair.light } else { pair.dark }
+        if selection is .Some(name) && name == candidate { break candidate.clone() }
+    } else {
+        if light { input.defaults.light.clone() } else { input.defaults.dark.clone() }
+    }
+    Choice { selection: move selection, resolved: move resolved }
+}
+
+fn pair_for(input: Request) -> Choices {
+    Choices { light: choose(input, input.light, true), dark: choose(input, input.dark, false) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Request, Choices>(pair_for)?
+}
+
+test "a retired name resolves only on its matching side" {
+    let legacy = Map.new<str, str>()
+    legacy.insert("old", "night")
+    let result = pair_for(Request {
+        sets: [Pair { light: "day", dark: "night" }], legacy: move legacy,
+        defaults: Pair { light: "a", dark: "b" }, light: .Some("old"), dark: .Some("old"),
+    })
+    assert result.light.selection == .Some("night") && result.light.resolved == "a"
+    assert result.dark.resolved == "night"
+}
+
+test "system is a selection while an unknown id is not" {
+    let result = pair_for(Request {
+        sets: [], legacy: Map.new<str, str>(), defaults: Pair { light: "a", dark: "b" },
+        light: .Some("system"), dark: .Some("unknown"),
+    })
+    assert result.light.selection == .Some("system") && result.light.resolved == "a"
+    assert result.dark.selection == .None && result.dark.resolved == "b"
+}

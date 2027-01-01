@@ -1,0 +1,35 @@
+namespace pilots.review_result
+
+@derive(std.Json)
+struct Record { source: str, status: str }
+
+@derive(std.Json)
+struct History { reviewPassed: bool = false, evidence: Vec<Record> = [] }
+
+fn passed(h: History) -> bool {
+    if h.reviewPassed { return true }
+    let i = h.evidence.len()
+    while i > 0 {
+        i -= 1
+        let row = h.evidence[i]
+        if row.source == "review" { return row.status == "passed" }
+    }
+    false
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<History, bool>(passed)?
+}
+
+test "the most recent review wins over earlier reviews and later checks" {
+    assert !passed(History { evidence: [
+        Record { source: "review", status: "passed" },
+        Record { source: "review", status: "stale" },
+        Record { source: "check", status: "passed" }
+    ] })
+}
+
+test "explicit pass needs no records" {
+    assert passed(History { reviewPassed: true })
+    assert !passed(History {})
+}

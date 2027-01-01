@@ -1,0 +1,21 @@
+namespace pilots.usage_failure
+
+@derive(std.Json)
+pub struct Failure { code: str, detail: str }
+
+pub fn parse(message: str) -> Failure {
+    let .Ok(at) = try message.find(":") else {
+        return Failure { code: message.clone(), detail: "" }
+    }
+    Failure { code: message[0..at].clone(), detail: message[at + 1..message.len()].clone() }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Failure>(parse)?
+}
+
+test "only the first colon separates the code" {
+    let result = parse("실패: a:b")
+    assert result.code == "실패" && result.detail == " a:b"
+}
+test "no detail" { assert parse("timeout").detail.is_empty() }

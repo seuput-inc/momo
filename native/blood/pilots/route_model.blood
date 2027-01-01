@@ -1,0 +1,29 @@
+namespace pilots.route_model
+
+@derive(std.Json)
+struct Model { id: str, provider: str, subProvider: Option<str> = .None }
+
+@derive(std.Json)
+struct Query { destination: pilots.route_tab.Destination, model: Model, aliases: Map<str, str> }
+
+pub fn key(dest: pilots.route_tab.Destination, provider: str, id: str, aliases: Map<str, str>) -> str {
+    let route = pilots.route_tab.resolve(dest, .Some(provider.clone()), false, aliases)
+    let scoped = route.endpoint is .Some || id == "default" || id == "auto"
+    let pair: Vec<Option<str>> = [if scoped { .Some(route.tab.clone()) } else { .None }, .Some(id.clone())]
+    std.json.encode(pair)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, str>({ q =>
+        key(q.destination, q.model.subProvider ?? q.model.provider, q.model.id, q.aliases)
+    })?
+}
+
+test "concrete ids ignore the public provider" {
+    let dest = pilots.route_tab.Destination { backend: pilots.route_provider.Backend { kind: "omp" } }
+    assert key(dest, "company", "a", Map.new<str, str>()) == "[null,\"a\"]"
+}
+test "auto stays local to the provider" {
+    let dest = pilots.route_tab.Destination { backend: pilots.route_provider.Backend { kind: "omp" } }
+    assert key(dest, "demo", "auto", Map.new<str, str>()) == "[\"demo\",\"auto\"]"
+}

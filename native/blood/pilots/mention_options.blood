@@ -1,0 +1,36 @@
+namespace pilots.mention_options
+
+@derive(std.Json)
+struct Member { id: str, lower: str }
+
+@derive(std.Json)
+struct Search { members: Vec<Member>, wanted: str, korean: bool }
+
+fn options(s: Search) -> Vec<str> {
+    let result = Vec.new<str>()
+    let inside = Vec.new<str>()
+    let token = " ${s.wanted}"
+    for member in s.members {
+        if member.lower.starts_with(s.wanted) { result.push("bot:${member.id}") }
+        else if member.lower.contains(token) { inside.push("bot:${member.id}") }
+    }
+    for id in inside { result.push(id.clone()) }
+    if s.members.len() > 1 && ("all".starts_with(s.wanted) || "전체".starts_with(s.wanted)) {
+        result.push(if s.korean { "everyone:전체" } else { "everyone:all" })
+    }
+    result
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Search, Vec<str>>(options)?
+}
+
+test "prefixes precede word matches" {
+    assert options(Search { members: [
+        Member { id: "1", lower: "blue ada" }, Member { id: "2", lower: "ada" }
+    ], wanted: "ad", korean: false }) == ["bot:2", "bot:1"]
+}
+
+test "no everyone option for one member" {
+    assert options(Search { members: [Member { id: "1", lower: "all" }], wanted: "all", korean: true }) == ["bot:1"]
+}

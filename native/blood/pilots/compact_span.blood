@@ -1,0 +1,33 @@
+namespace pilots.compact_span
+
+fn pair(major: u64, unit: str, minor: u64, suffix: str) -> str {
+    if minor == 0 { return "$major$unit" }
+    "$major$unit $minor$suffix"
+}
+
+pub fn compact(ms: f64) -> str {
+    let seconds = pilots.time_span.seconds(ms)
+    if seconds < 60 { return "${seconds}s" }
+    let minutes = seconds / 60
+    if minutes < 60 { return "${minutes}m" }
+    let hours = minutes / 60
+    if hours < 24 { return pair(hours, "h", minutes % 60, "m") }
+    pair(hours / 24, "d", hours % 24, "h")
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<f64, str>(compact)?
+}
+
+test "never round a countdown up to the next minute" {
+    assert compact(-1.0) == "0s"
+    assert compact(59999.9) == "59s"
+    assert compact(119999.0) == "1m"
+}
+
+test "drop zero secondary units across day boundaries" {
+    assert compact(7200000.0) == "2h"
+    assert compact(86399999.0) == "23h 59m"
+    assert compact(86400000.0) == "1d"
+    assert compact(90000000.0) == "1d 1h"
+}
