@@ -1,0 +1,22 @@
+namespace pilots.order_move
+
+@derive(std.Json)
+pub struct Step { keys: Vec<str>, id: str, delta: i64 }
+
+pub fn shift(q: Step) -> Option<Vec<str>> {
+    let from = pilots.bot_drag.position(q.keys, q.id)
+    if from == q.keys.len() { return .None }
+    let target = from.to_i64() + q.delta
+    if target < 0 || target >= q.keys.len().to_i64() { return .None }
+    let drag = pilots.bot_drag.Drag {
+        keys: q.keys.clone(), active: q.id.clone(), over: q.keys[target.to_u64()].clone(),
+    }
+    .Some(pilots.order_drag.projects(drag))
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Step, Option<Vec<str>>>(shift)?
+}
+
+test "past first" { assert shift(Step { keys: ["a"], id: "a", delta: -1 }) is .None }
+test "zero is valid" { assert shift(Step { keys: ["a"], id: "a", delta: 0 }) == .Some(["a"]) }
