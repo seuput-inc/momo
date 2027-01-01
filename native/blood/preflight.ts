@@ -1,6 +1,7 @@
 // Opt-in artifact replay only. Run with a trusted, locally built pilot.
 import { execFileSync } from "node:child_process";
-import { resolve } from "node:path";
+import { readdirSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 import sharp from "sharp";
 import { screenshotBitmap } from "../../e2e/screenshot-bitmap";
 
@@ -19,6 +20,35 @@ function run(input: Buffer | string): unknown {
 }
 
 async function replay(file: string) {
+	if (mode === "node") {
+		const pending = [file];
+		const forbidden: string[] = [];
+		let scanned = 0;
+		let paths: string[] = [];
+		function flush() {
+			if (!paths.length) return;
+			const input = JSON.stringify(paths.map(path => basename(path)));
+			if (Buffer.byteLength(input) > 1048576) throw new Error("Package name batch too large");
+			const flags = run(input);
+			if (!Array.isArray(flags) || flags.length !== paths.length || !flags.every(x => typeof x === "boolean"))
+				throw new Error("Incomplete package report");
+			forbidden.push(...paths.filter((_, i) => flags[i]));
+			scanned += paths.length;
+			paths = [];
+		}
+		while (pending.length) {
+			const dir = pending.pop();
+			if (!dir) throw new Error("Expected a package directory");
+			for (const entry of readdirSync(dir, { withFileTypes: true })) {
+				const full = join(dir, entry.name);
+				if (entry.isDirectory()) pending.push(full);
+				else paths.push(full);
+				if (paths.length >= 512) flush();
+			}
+		}
+		flush();
+		return { pass: scanned > 0 && forbidden.length === 0, report: { scanned, forbidden } };
+	}
 	if (mode === "usage") {
 		const input = Bun.file(file);
 		if (input.size > 16384) throw new Error("Expected a single geometry attachment");

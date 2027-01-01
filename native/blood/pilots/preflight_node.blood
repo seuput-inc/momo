@@ -1,0 +1,36 @@
+namespace pilots.preflight_node
+
+// Match basenames only. Version segments on either side of a library
+// extension have no integer size limit.
+fn forbidden(raw: str) -> bool {
+    let name = std.text.ascii_lower_str(raw)
+    if name == "node" || name == "node.exe" || name == "nodejs" ||
+        name == "nodejs.exe" || name == "node.dll" { return true }
+    if name == "libnode" { return true }
+    if !name.starts_with("libnode.") || name.ends_with(".") { return false }
+    let extension = false
+    for part in name[8..name.len()].clone().split(".") {
+        if part.is_empty() { return false }
+        if !extension && (part == "dylib" || part == "so" || part == "dll") {
+            extension = true
+            continue
+        }
+        for i in 0..part.len() {
+            if !std.text.is_ascii_digit(part.byte(i)) { return false }
+        }
+    }
+    true
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, bool>(forbidden)?
+}
+
+test "version numbers may surround a single extension" {
+    assert forbidden("libNode.125.DYLIB.0")
+    assert forbidden("nodeJS.EXE") && forbidden("libnode.0")
+}
+test "scripts and malformed library names are not runtimes" {
+    assert !forbidden("node.js") && !forbidden("libnode..so")
+    assert !forbidden("libnode.so.dll") && !forbidden("libnode.so.")
+}

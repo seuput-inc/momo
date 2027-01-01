@@ -2151,8 +2151,7 @@ shards Windows `@smoke`. The full Playwright run is separate.
 | Retain | [Playwright config](../playwright.config.ts#L38), [shell launcher](../e2e/fixture/shell-launch.ts), [web performance](../e2e/web-perf.e2e.ts#L384), [native smoke](../scripts/tauri-native-smoke.ts) | Consume recorded measurements only | Chromium and WebKit rendering, real OS windows, upgrade tests, fixture lifecycle, retries and traces |
 
 The installed ego-browser 2.3.1 exposes `goto`, `evaluate`, `screenshot` and
-CDP. The mentions in `scripts/sync-pstack.ts` are instructions, not a test
-adapter. For a local pass, start the loopback [Vite fixture](../vite.harness.config.ts),
+CDP. The mentions in `scripts/sync-pstack.ts` only supply agent guidance. For a local pass, start the loopback [Vite fixture](../vite.harness.config.ts),
 reuse a task tab, set the viewport and device scale, open the blocked usage
 fixture and collect the same DOM fields as the spec. Blood can decide whether
 the captured result fails. Browser control still needs the JS driver.
@@ -2176,7 +2175,7 @@ binary. A failing input or a tool error gives a nonzero exit code.
 ```sh
 D="${MOMO_SCRATCH_DIR:?}"
 (cd native/blood/pilots && ../.local/0.0.28/blood build pilots.preflight_frame.main -o "$D/frame")
-bun native/blood/preflight.ts screen "$D/frame" "$D/status-usage-860.png"
+bun native/blood/preflight.ts screen "$D/frame" src/renderer/public/screenshots/wide.png
 ```
 
 Use `screen` for the first-launch inset, `renderer` for renderer color
@@ -2196,6 +2195,7 @@ Both started with decoded BGRA. Keep the in-process TS hot path.
 | --- | --- | ---: | ---: | --- | ---: |
 | preflight_frame | pixelStats and Preview paint | 982 | 44.52 | accept eight colors | 4 |
 | preflight_usage | sidebar-usage-layout geometry assertions | 486 | 36.06 | reject contact with the status bar | 162 |
+| preflight_node | isNodeFile | 1,889 | 39.74 | allow exe instead of so as a library extension | 67 |
 
 Replay the existing `geometry-<height>` attachment as a JSON file. The
 five flags correspond to the spec's screen top, bar edge, visible provider
@@ -2208,3 +2208,23 @@ and one clipped label failed both relevant checks.
 (cd native/blood/pilots && ../.local/0.0.28/blood build pilots.preflight_usage.main -o "$D/usage")
 bun native/blood/preflight.ts usage "$D/usage" "$D/geometry-560.json"
 ```
+
+For a staged package, `node` reads at most 512 basenames per batch,
+does not descend into symlink entries and fails on an empty tree. A clean
+name scan still requires the full `verify-no-node.ts artifact` check.
+
+```sh
+(cd native/blood/pilots && ../.local/0.0.28/blood build pilots.preflight_node.main -o "$D/names")
+bun native/blood/preflight.ts node "$D/names" "$STAGED_APP"
+```
+
+[Verification](../native/blood/preflights.ts) also runs the CLI against
+the checked-in wide and narrow PNGs, accepted and clipped geometry, and a
+synthetic app tree before and after adding a forbidden library. These
+integration checks are separate from the 3,357 fixture comparisons.
+No Rust checks were scheduled during the concurrent release.
+
+| Language | New modules | New cases | Total modules | Total cases |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 3 | 3,357 | 375 | 490,688 |

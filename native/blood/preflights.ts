@@ -1,3 +1,9 @@
+import { deepStrictEqual, strictEqual } from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { screenshotBitmap } from "../../e2e/screenshot-bitmap";
+import { isNodeFile } from "../../scripts/verify-no-node";
 import type { Compare } from "./verify";
 
 // The Playwright specs register tests on import. Mirror only the predicates in
@@ -97,4 +103,75 @@ export function verifyPreflights(compare: Compare) {
 		readable: g.minimumFont >= 12,
 		uncut: g.cut === 0,
 	}));
+	const names = [
+		"node",
+		"Node.EXE",
+		"nodejs",
+		"nodeJS.exe",
+		"node.dll",
+		"nodejs.dll",
+		"node.js",
+		" node",
+		"node\n",
+		"node_modules",
+		"Momo.exe",
+		"libnode",
+		"libnode.",
+		"libnode..so",
+		"libNode.１２.so",
+		"libnode.1.2.3.dll.4.5",
+		"libnode.so.123456789012345678901234567890",
+	];
+	const tokens = ["", "0", "01", "125", "so", "DLL", "dylib", "node", "exe", "-1", "2b", "５"];
+	for (const first of tokens) {
+		for (const second of tokens) {
+			names.push(`libNode.${first}.${second}`);
+			for (const third of tokens) names.push(`LIBNODE.${first}.${second}.${third}`);
+		}
+	}
+	compare("preflight_node", names, isNodeFile);
+}
+
+// Exercise the actual CLI, including binary stdin, PNG decoding and exit codes.
+export async function verifyReplay(output: string, suffix: string) {
+	function replay(mode: string, pilot: string, file: string, pass: boolean) {
+		const result = spawnSync(
+			process.execPath,
+			[join(import.meta.dir, "preflight.ts"), mode, join(output, "preflight_" + pilot + suffix), file],
+			{ encoding: "utf8", timeout: 20000 },
+		);
+		if (result.error) throw result.error;
+		strictEqual(result.status, pass ? 0 : 1, result.stderr);
+		const row = JSON.parse(result.stdout);
+		strictEqual(row.pass, pass);
+		return row.report;
+	}
+	for (const name of ["wide", "narrow"]) {
+		const png = join(import.meta.dir, "../../src/renderer/public/screenshots", name + ".png");
+		const reference = frameReference(await screenshotBitmap(png));
+		deepStrictEqual(replay("screen", "frame", png, reference.screen), reference);
+	}
+	const geometry = join(output, "geometry.json");
+	const sample = {
+		viewportHeight: 560,
+		height: 200,
+		top: 320,
+		bottom: 520,
+		barTop: 536,
+		visibleProviders: 1,
+		minimumFont: 12,
+		cut: 0,
+	};
+	writeFileSync(geometry, JSON.stringify(sample));
+	replay("usage", "usage", geometry, true);
+	writeFileSync(geometry, JSON.stringify({ ...sample, cut: 1 }));
+	strictEqual(replay("usage", "usage", geometry, false).uncut, false);
+	const tree = join(output, "fixture.app");
+	const resources = join(tree, "Contents", "Resources");
+	mkdirSync(resources, { recursive: true });
+	writeFileSync(join(resources, "node.js"), "");
+	deepStrictEqual(replay("node", "node", tree, true), { scanned: 1, forbidden: [] });
+	const forbidden = join(resources, "libnode.127.dylib");
+	writeFileSync(forbidden, "");
+	deepStrictEqual(replay("node", "node", tree, false), { scanned: 2, forbidden: [forbidden] });
 }
