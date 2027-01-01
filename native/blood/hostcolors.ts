@@ -4,6 +4,7 @@ import {
 	deviceColorOf,
 	isDeviceColorChoice,
 } from "../../src/renderer/lib/device-color";
+import { FOLD_LIMIT, parseSidebarFolds } from "../../src/renderer/lib/sidebar-memory";
 import type { Compare } from "./verify";
 
 export function verifyHostColors(compare: Compare) {
@@ -40,4 +41,38 @@ export function verifyHostColors(compare: Compare) {
 		[undefined, ...choices].flatMap(choice => [false, true].map(local => ({ id, choice, local }))),
 	);
 	compare("device_header", headers, ({ id, choice, local }) => deviceColorOf(id, choice, local));
+	const keys = [
+		"",
+		" ",
+		"local",
+		"0",
+		"01",
+		"__proto__",
+		"🚀".repeat(100),
+		"🚀".repeat(101),
+		"한".repeat(200),
+		"a".repeat(201),
+	];
+	const sizes = [0, 1, FOLD_LIMIT - 1, FOLD_LIMIT, FOLD_LIMIT + 1, 2 * FOLD_LIMIT];
+	const records: Record<string, unknown>[] = keys.flatMap(key =>
+		[...labels, null, 0, false, ["blue"], {}].map(value => ({ [key]: value })),
+	);
+	for (const size of sizes) {
+		const rows = Array.from({ length: size }, (_, i) => ["id" + i, choices[i % choices.length]]);
+		records.push(
+			Object.fromEntries(rows),
+			Object.fromEntries([...rows, ["1", "teal"], ["tail", "none"], ["bad", "Blue"]]),
+		);
+	}
+	compare(
+		"device_saved",
+		records.map(record =>
+			Object.entries(record).map(([key, value]) => ({ key, value: typeof value === "string" ? value : "" })),
+		),
+		(_, i) =>
+			Object.entries(parseSidebarFolds({ deviceColors: records[i] }).deviceColors).map(([key, value]) => ({
+				key,
+				value,
+			})),
+	);
 }

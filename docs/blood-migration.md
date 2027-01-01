@@ -1685,3 +1685,4 @@ Both heavy slots were in use with 18 jobs waiting and 16 GiB free.
 | device_choice | isDeviceColorChoice | 47 | 33.21 | change opt-out spelling |
 | device_auto | autoDeviceColor | 11,638 | 39.42 | change multiplier |
 | device_header | deviceColorOf | 4,256 | 46.72 | reverse local default |
+| device_saved | parseSidebarFolds (deviceColors) | 532 | 38.17 | invert choice validation |
