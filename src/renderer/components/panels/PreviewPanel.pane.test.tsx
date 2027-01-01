@@ -199,3 +199,82 @@ describe("the Preview without a browser to run", () => {
 		expect(document.body.textContent).toContain("Enter URL");
 	});
 });
+
+describe("Preview agent consent", () => {
+	async function allow(relay: Promise<unknown>, pageId = "page-a") {
+		const { SessionRuntimeProvider } = await import("../../stores/session-runtime-context");
+		const retry = Promise.withResolvers<unknown>();
+		let starts = 0;
+		const command = vi.fn(async (request: { type: string }) => ({
+			type: "response" as const,
+			command: "browser_relay_start",
+			success: true as const,
+			data: request.type === "browser_relay_start" ? await (++starts === 1 ? relay : retry.promise) : undefined,
+		}));
+		await render(
+			<SessionRuntimeProvider runtime={{ tabId: "chat", stores: new Map(), command }}>
+				<PreviewPanel />
+			</SessionRuntimeProvider>,
+		);
+		if (pageId) await act(async () => pushState?.({ activeTab: pageId, url: "https://example.org" }));
+		expect(command).not.toHaveBeenCalledWith({ type: "browser_relay_start" });
+		const button = document.querySelector<HTMLElement>('[aria-label="Let the agent use this page"]');
+		expect(button).toBeTruthy();
+		await act(async () => button?.click());
+		expect(command).toHaveBeenCalledWith({ type: "browser_relay_start" });
+		return { command, retry };
+	}
+	it("grants only the chosen page on a backend without a stock relay", async () => {
+		await allow(Promise.resolve({ native: true }));
+		expect(sent).toContainEqual({ action: "agentStart", tabId: "chat", pageId: "page-a", native: true });
+	});
+	it("lets the agent open a blank page when Preview has no tabs", async () => {
+		await allow(Promise.resolve({ url: "http://127.0.0.1:9", token: "test" }), "");
+		expect(sent).toContainEqual({
+			action: "agentStart",
+			tabId: "chat",
+			pageId: "",
+			url: "http://127.0.0.1:9",
+			token: "test",
+		});
+	});
+	it("can take over before the relay has answered and ignores its late response", async () => {
+		const { promise, resolve } = Promise.withResolvers<unknown>();
+		const { command } = await allow(promise);
+		const takeOver = document.querySelector<HTMLElement>('[aria-label="Take over"]');
+		expect(takeOver).toBeTruthy();
+		await act(async () => takeOver?.click());
+		expect(sent).toContainEqual({ action: "agentStop" });
+		expect(command).toHaveBeenCalledWith({ type: "browser_relay_stop" });
+		await act(async () => resolve({ native: true }));
+		expect(sent.some(r => r.action === "agentStart")).toBe(false);
+	});
+	it("ignores a paired reconnect arriving after takeover", async () => {
+		const { command, retry } = await allow(Promise.resolve({ native: true }));
+		vi.useFakeTimers();
+		try {
+			await act(async () =>
+				pushState?.({
+					agent: { tabId: "chat", attached: false, lastAction: "", reconnecting: true },
+				}),
+			);
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(1000);
+			});
+			expect(command).toHaveBeenCalledTimes(2);
+			await act(async () => document.querySelector<HTMLElement>('[aria-label="Take over"]')?.click());
+			expect(sent).toContainEqual({ action: "agentStop" });
+			await act(async () => retry.resolve({ native: true }));
+			expect(sent.filter(r => r.action === "agentStart")).toHaveLength(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+	it("does not share a different page if stock finishes starting after a switch", async () => {
+		const { promise, resolve } = Promise.withResolvers<unknown>();
+		await allow(promise);
+		await act(async () => pushState?.({ activeTab: "page-b" }));
+		await act(async () => resolve({ url: "http://127.0.0.1:9", token: "test" }));
+		expect(sent.some(r => r.action === "agentStart")).toBe(false);
+	});
+});

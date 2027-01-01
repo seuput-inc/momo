@@ -58,7 +58,7 @@ export interface PreviewBounds {
 	width: number;
 	height: number;
 }
-/** The agent driving the preview through stock's browser relay (main/preview/agent-relay.ts). */
+/** The chat sharing the page through Preview's agent link. */
 export interface PreviewAgentState {
 	/** Tab whose agent was let in. */
 	tabId: string;
@@ -224,8 +224,11 @@ export type PreviewRequest =
 	/** `dpr`: a web viewer's device pixel ratio (its frames are capped at 2); an Electron window never sends it. */
 	| { action: "layout"; bounds: PreviewBounds; visible: boolean; dpr?: number }
 	| { action: "load"; url: string }
-	/** Let `tabId`'s agent drive the page through the relay its bridge started (`browser_relay_start`). */
-	| { action: "agentStart"; tabId: string; url: string; token: string }
+	/** Share the selected page ("" requests a first blank page). Native agents need no stock socket. */
+	| ({ action: "agentStart"; tabId: string; pageId: string; reconnect?: true } & (
+			| { native: true }
+			| { url: string; token: string }
+	  ))
 	/** Take the page back: the agent's connection closes and its debugger detaches. */
 	| { action: "agentStop" }
 	| { action: "zoom"; zoom: number }
