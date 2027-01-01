@@ -5785,6 +5785,11 @@ export const ko: Record<string, string> = {
 	"panel.preview.vault.title": "미리보기 비밀번호",
 	"panel.preview.vault.description":
 		"신뢰하는 사이트의 비밀번호만 저장하세요. Momo가 매번 승인을 받은 뒤 별도의 비공개 미리보기 창에 비밀번호를 입력해요. 로그인 버튼은 직접 눌러 주세요.",
+	"panel.preview.vault.mode": "로그인 방식",
+	"panel.preview.vault.direct": "직접 로그인",
+	"panel.preview.vault.iframe": "내장 프레임",
+	"panel.preview.vault.sso": "통합 로그인(SSO)",
+	"panel.preview.vault.start": "쿼리와 프래그먼트가 없는 HTTPS 시작 주소",
 	"panel.preview.vault.url": "쿼리와 프래그먼트가 없는 HTTPS 로그인 주소",
 	"panel.preview.vault.account": "계정 별칭",
 	"panel.preview.vault.field": "비밀번호 입력란 이름",

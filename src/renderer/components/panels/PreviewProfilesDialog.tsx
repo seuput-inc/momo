@@ -11,7 +11,7 @@ import {
 } from "../../../shared/preview-profiles";
 import { useT } from "../../lib/i18n";
 import { toastError } from "../../stores/toast";
-import { AsyncSection, Badge, Button, Card, Checkbox, ConfirmDialog, Input, Modal } from "../common";
+import { AsyncSection, Badge, Button, Card, Checkbox, ConfirmDialog, Input, Modal, SegmentedChoice } from "../common";
 import { causeMessage, useDialogData } from "./panel-hooks";
 
 export interface PreviewProfilesDialogProps {
@@ -277,6 +277,8 @@ function PreviewPasswords({ vault, onClose }: { vault: NonNullable<PreviewApi["v
 	const [removing, setRemoving] = useState<PreviewVaultEntry | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [failure, setFailure] = useState("");
+	const [mode, setMode] = useState<"direct" | "iframe" | "sso">("direct");
+	const start = useRef<HTMLInputElement>(null);
 	const url = useRef<HTMLInputElement>(null);
 	const account = useRef<HTMLInputElement>(null);
 	const field = useRef<HTMLInputElement>(null);
@@ -288,6 +290,7 @@ function PreviewPasswords({ vault, onClose }: { vault: NonNullable<PreviewApi["v
 		try {
 			setData(await vault(request));
 			if (request.action === "vaultSave") {
+				setMode("direct");
 				for (const input of [url, account, field]) if (input.current) input.current.value = "";
 			}
 		} catch {
@@ -307,6 +310,7 @@ function PreviewPasswords({ vault, onClose }: { vault: NonNullable<PreviewApi["v
 		password.current.value = "";
 		void update({
 			action: "vaultSave",
+			...(mode === "direct" ? {} : { route: { mode, start: start.current?.value.trim() ?? "" } }),
 			url: url.current.value.trim(),
 			account: account.current.value.trim(),
 			field: field.current.value,
@@ -345,6 +349,17 @@ function PreviewPasswords({ vault, onClose }: { vault: NonNullable<PreviewApi["v
 									<div className="min-w-0 flex-1 break-all">
 										<div className="text-sc-sm font-medium text-(--sc-text)">{entry.account}</div>
 										<div className="text-sc-xs text-(--sc-text-secondary)">
+											{entry.route && (
+												<>
+													{entry.route.start} →{" "}
+													{t(
+														entry.route.mode === "iframe"
+															? "panel.preview.vault.iframe"
+															: "panel.preview.vault.sso",
+													)}{" "}
+													·{" "}
+												</>
+											)}
 											{entry.url} · {entry.field}
 										</div>
 									</div>
@@ -362,6 +377,29 @@ function PreviewPasswords({ vault, onClose }: { vault: NonNullable<PreviewApi["v
 					</p>
 				)}
 				<form autoComplete="off" className="flex flex-col gap-3" data-preview-vault onSubmit={save}>
+					<SegmentedChoice
+						aria-label={t("panel.preview.vault.mode")}
+						value={mode}
+						onChange={setMode}
+						optionAttr="data-vault-mode"
+						disabled={busy}
+						options={[
+							{ value: "direct", label: t("panel.preview.vault.direct") },
+							{ value: "iframe", label: t("panel.preview.vault.iframe") },
+							{ value: "sso", label: t("panel.preview.vault.sso") },
+						]}
+					/>
+					{mode !== "direct" && (
+						<Input
+							data-vault-start="true"
+							disabled={busy}
+							label={t("panel.preview.vault.start")}
+							ref={start}
+							required
+							spellCheck={false}
+							type="url"
+						/>
+					)}
 					<Input
 						disabled={busy}
 						label={t("panel.preview.vault.url")}

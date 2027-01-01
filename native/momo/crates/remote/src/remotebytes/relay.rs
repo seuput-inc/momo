@@ -94,10 +94,15 @@ pub async fn preview_control(tab: &str, views: &[u64], args: Value) -> Result<Va
         });
     };
     let (tx, rx) = oneshot::channel();
+    let timeout = if args["action"] == "vaultFill" {
+        120
+    } else {
+        15
+    };
     sender
         .send(Command::Preview(args, tx))
         .map_err(|_| not_shared())?;
-    tokio::time::timeout(std::time::Duration::from_secs(15), rx)
+    tokio::time::timeout(std::time::Duration::from_secs(timeout), rx)
         .await
         .map_err(|_| unavailable())?
         .map_err(|_| not_shared())?

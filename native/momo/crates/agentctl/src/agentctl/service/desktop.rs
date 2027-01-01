@@ -324,15 +324,35 @@ async fn local_answers_move_into_typed_results_and_still_support_raw_and_close()
 
 #[tokio::test]
 async fn direct_api_host_exposes_and_executes_the_desktop_catalog() {
-    use crate::agent::types::{BackendId, DirectApiProvider};
+    use crate::agent::types::{BackendId, DirectApiProvider, ProviderCliKind};
     let dir = tempfile::tempdir().unwrap();
     let backend = BackendId::DirectApi(DirectApiProvider::OpenAi);
     let session = "direct-api-memory-test";
     let lane = "memory-lane";
-    let state = json!({"enabled":true,"windowOf":{"memory-tab":"win"},"tabs":[{
+    let mut state = json!({"enabled":true,"windowOf":{"memory-tab":"win"},"tabs":[{
         "tabId":"memory-tab","title":"Memory","cwd":dir.path(),"status":"ready",
         "laneTab":lane,"sessionPath":session,"backend":backend
     }]});
+    let backends = [
+        ("omp", BackendId::Omp),
+        (
+            "claude",
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+        ),
+        ("codex", BackendId::ProviderCli(ProviderCliKind::Codex)),
+        (
+            "antigravity",
+            BackendId::ProviderCli(ProviderCliKind::Antigravity),
+        ),
+    ];
+    for (kind, backend) in backends {
+        let tab = format!("vault-{kind}");
+        state["windowOf"][&tab] = "win".into();
+        state["tabs"].as_array_mut().unwrap().push(json!({
+            "tabId":tab,"title":"Sign in","cwd":dir.path(),"status":"ready",
+            "laneTab":tab,"sessionPath":tab,"backend":backend
+        }));
+    }
     let (port, _lines) = super::tests::port_for(state.clone());
     let params = json!({"port":port.id(),"state":state,"hostTools":TOOLS["hostTools"],"guiTools":TOOLS["guiTools"]});
     super::start(
@@ -342,9 +362,20 @@ async fn direct_api_host_exposes_and_executes_the_desktop_catalog() {
             let result = match method {
                 "stored" => json!([]),
                 "guiTool" => {
-                    assert_eq!(args["tabId"], "memory-tab");
                     assert_eq!(args["tool"], "gui_preview");
-                    assert_eq!(args["args"], json!({"action":"inspect"}));
+                    let action = &args["args"];
+                    match action["action"].as_str() {
+                        Some("inspect") => {
+                            assert_eq!(args["tabId"], "memory-tab");
+                            assert_eq!(action, &json!({"action":"inspect"}));
+                        }
+                        Some("vaultList") => assert_eq!(action, &json!({"action":"vaultList"})),
+                        Some("vaultFill") => assert_eq!(
+                            action,
+                            &json!({"action":"vaultFill","id":"0123456789abcdef0123456789abcdef"})
+                        ),
+                        _ => panic!("unexpected preview action"),
+                    }
                     json!({"text":"preview result","isError":false})
                 }
                 _ => Value::Null,
@@ -360,7 +391,15 @@ async fn direct_api_host_exposes_and_executes_the_desktop_catalog() {
     let preview = control.gui_tools().iter().find(|t| t.name == name).unwrap();
     assert_eq!(
         preview.input_schema["properties"]["action"]["enum"],
-        json!(["inspect", "annotate", "clear", "click", "navigate"])
+        json!([
+            "inspect",
+            "annotate",
+            "clear",
+            "click",
+            "navigate",
+            "vaultList",
+            "vaultFill"
+        ])
     );
     assert_eq!(preview.input_schema["additionalProperties"], false);
     for enabled in [false, true] {
@@ -378,6 +417,28 @@ async fn direct_api_host_exposes_and_executes_the_desktop_catalog() {
         .find(|t| t.name == name)
         .unwrap();
     assert_eq!(mcp.input_schema, preview.input_schema);
+    for args in [
+        json!({"action":"vaultList"}),
+        json!({"action":"vaultFill","id":"0123456789abcdef0123456789abcdef"}),
+    ] {
+        let direct = control
+            .gui_tool(&tab, session, name, args.clone(), None)
+            .await;
+        assert!(!direct.is_error && direct.text == "preview result");
+        for (kind, _) in backends {
+            let caller = format!("vault-{kind}");
+            for lease in [Some(session), Some(caller.as_str())] {
+                let answer = super::run_caller_gui_tool(&caller, lease, name, args.clone())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    answer.text == "preview result",
+                    lease == Some(caller.as_str())
+                );
+                assert_eq!(answer.is_error, lease != Some(caller.as_str()));
+            }
+        }
+    }
     let args = json!({"action":"inspect"});
     let direct = control
         .gui_tool(&tab, session, name, args.clone(), None)

@@ -162,13 +162,39 @@ fn on_page(wc: u64) -> Option<Arc<Link>> {
 pub(in crate::preview) struct VaultGrant {
     link: Arc<Link>,
     app: super::driver::App,
-    binding: String,
+    // Common host calls use the instance named by the core's private RPC.
+    // Only a legacy stock call needs a live debugger attachment.
+    binding: Option<String>,
     revision: u64,
 }
 
 impl VaultGrant {
     pub(in crate::preview) fn current(&self) -> bool {
         self.with_access(|| ()).is_some()
+    }
+
+    /// Read only the host's root frame, never a renderer-provided selector or
+    /// a session supplied by the caller. A stale URL mirror cannot authorize a fill.
+    pub(in crate::preview) async fn document(&self, url: &str) -> Option<String> {
+        let reply = self
+            .with_access(|| {
+                self.link.driver.call(
+                    "wc.cdp.send",
+                    json!({"wcId":self.link.start.wc,"method":"Page.getFrameTree","params":{}}),
+                )
+            })?
+            .await
+            .ok()?;
+        let root = &super::result_of(&reply)["frameTree"]["frame"];
+        let loader = root["loaderId"].as_str()?;
+        (self.current()
+            && !loader.is_empty()
+            && root["url"] == url
+            && root.get("unreachableUrl").is_none()
+            && root.get("urlFragment").is_none()
+            && root.get("parentId").is_none()
+            && root["securityOrigin"] == url::Url::parse(url).ok()?.origin().ascii_serialization())
+        .then(|| loader.to_owned())
     }
 
     pub(in crate::preview) fn with_access<T>(&self, operation: impl FnOnce() -> T) -> Option<T> {
@@ -185,8 +211,9 @@ impl VaultGrant {
         (state.socket == Socket::Open
             && !state.disposed
             && !state.revoked
-            && state.attachment.is_some()
-            && state.binding.as_deref() == Some(&self.binding)
+            && self.binding.as_ref().is_none_or(|binding| {
+                state.attachment.is_some() && state.binding.as_ref() == Some(binding)
+            })
             && state.revision == self.revision)
             .then(operation)
     }
@@ -487,19 +514,28 @@ impl Link {
         revision: u64,
     ) -> Value {
         let listing = step["run"] == "vaultList";
-        let refused = if listing {
-            json!({"ids":[]})
-        } else {
-            json!({"success":false})
+        let common = step.get("grant").is_some();
+        let refused = |code: &'static str| {
+            let mut result = if listing {
+                json!({"ids":[]})
+            } else {
+                json!({"success":false})
+            };
+            if common {
+                result["code"] = code.into();
+            }
+            result
         };
-        let Some(binding) = binding else {
-            return refused;
+        let binding = match step.get("grant") {
+            Some(id) if id.as_str() == Some(self.instance.as_str()) => None,
+            None if binding.is_some() => binding,
+            _ => return refused("vault_grant_changed"),
         };
         let Some(app) = u64::try_from(self.start.owner)
             .ok()
             .and_then(|wc| self.driver.app(wc))
         else {
-            return refused;
+            return refused("vault_local_only");
         };
         let grant = VaultGrant {
             link: Arc::clone(self),
@@ -508,24 +544,25 @@ impl Link {
             revision,
         };
         if !grant.current() {
-            return refused;
+            return refused("vault_grant_changed");
         }
         let Some(url) = self.facts()["url"].as_str().map(str::to_owned) else {
-            return refused;
+            return refused("vault_https_required");
         };
         if listing {
-            let ids = super::super::vault::list(url).await;
-            return if grant.current() {
-                json!({"ids":ids})
-            } else {
-                refused
+            return match super::super::vault::list(url, common, &grant).await {
+                Ok(result) if grant.current() => result,
+                Ok(_) => refused("vault_grant_changed"),
+                Err(code) => refused(code),
             };
         }
         let Some(id) = step["reference"].as_str() else {
-            return refused;
+            return refused("vault_invalid_reference");
         };
-        let success = super::super::vault::fill(app.win, url, id.to_owned(), grant).await;
-        json!({"success":success})
+        match super::super::vault::fill(app.win, url, id.to_owned(), grant).await {
+            Ok(()) => json!({"success":true}),
+            Err(code) => refused(code),
+        }
     }
 
     /// Common GUI tools never attach a debugger or evaluate agent-provided code.
@@ -673,6 +710,9 @@ impl Link {
                 let attached = {
                     let mut state = self.state();
                     let attached = state.attachment.take().is_some();
+                    if attached {
+                        state.revision += 1;
+                    }
                     state.relay_detaching |= attached;
                     attached
                 };
@@ -1015,6 +1055,7 @@ pub(super) fn cdp_detached(data: &Value) {
             return;
         }
         state.attachment = None;
+        state.revision += 1;
     }
     link.queue(Item::Detached {
         reason: data["reason"]
@@ -1291,18 +1332,40 @@ mod tests {
                         generation: 1,
                     },
                 },
-                binding: state.binding.clone().unwrap(),
+                binding: Some(state.binding.clone().unwrap()),
                 revision: state.revision,
             }
         };
         let first = grant();
         assert!(first.current());
+        let common = VaultGrant {
+            binding: None,
+            ..grant()
+        };
+        assert!(common.current());
+        let refused = link
+            .vault(
+                &json!({"run":"vaultFill","grant":"wrong"}),
+                None,
+                first.revision,
+            )
+            .await;
+        assert_eq!(
+            refused,
+            json!({"success":false,"code":"vault_grant_changed"})
+        );
         leaving(wc);
         assert!(!first.current());
+        assert!(!common.current());
+        let common = VaultGrant {
+            binding: None,
+            ..grant()
+        };
         let second = grant();
         assert!(second.current());
         cdp_detached(&json!({"wcId":wc,"reason":"test"}));
         assert!(second.with_access(|| panic!("revoked")).is_none());
+        assert!(!common.current());
         settle().await;
         link.run(&json!({"run":"attach"})).await.unwrap();
         let third = grant();

@@ -5,6 +5,7 @@ use shell_preview::{
 };
 
 const ID: &str = "1a3456789abcdef0123456789abcdef0";
+const START: &str = "https://portal.example.test/app";
 const URL: &str = "https://login.example.test/password";
 const SECRET: &str = "vault-synthetic-<only>-123";
 
@@ -15,6 +16,7 @@ fn record() -> Record {
             url: URL.into(),
             account: "Sample".into(),
             field: "pass".into(),
+            route: None,
         },
         secret: SECRET.into(),
     }
@@ -39,15 +41,71 @@ fn exact_site_and_opaque_id_are_the_only_relay_selection() {
         "https://login.example.test:444/password",
         "https://login.example.test.other.test/password",
     ] {
-        assert!(references(vec![record().entry], url).is_empty());
+        assert!(references(vec![record().entry], url, false)["ids"] == json!([]));
     }
-    assert_eq!(references(vec![row.entry], URL), [ID]);
+    assert_eq!(references(vec![row.entry], URL, false), json!({"ids":[ID]}));
     let mut invalid = record();
     invalid.entry.account.push('\n');
     assert!(!invalid.valid(ID));
     let mut invalid = record();
     invalid.entry.field = "*".into();
     assert!(!invalid.valid(ID));
+}
+
+#[test]
+fn routes_bind_the_exact_start_and_show_both_sites_without_disclosing_labels() {
+    let start = START;
+    assert_eq!(
+        source("http://portal.example.test/"),
+        Err("vault_https_required")
+    );
+    let legacy = serde_json::to_value(record()).unwrap();
+    assert!(legacy["entry"].get("route").is_none());
+    assert!(serde_json::from_value::<Record>(legacy).unwrap().valid(ID));
+    for mode in [Mode::Iframe, Mode::Sso] {
+        let mut row = record();
+        let embedded = mode == Mode::Iframe;
+        row.entry.route = Some(Route {
+            start: start.into(),
+            mode,
+        });
+        assert!(row.valid(ID));
+        assert_eq!(row.entry.private_url(), if embedded { start } else { URL });
+        for lang in [labels::Lang::En, labels::Lang::Ko] {
+            let spec = question(lang, &row.entry);
+            assert!(spec.detail.contains(start) && spec.detail.contains(URL));
+            assert!(!spec.detail.contains(SECRET));
+        }
+        let copy = || serde_json::from_value::<Entry>(json!(row.entry)).unwrap();
+        for wrong in [URL, "https://portal.example.test/other"] {
+            assert_eq!(references(vec![copy()], wrong, true)["ids"], json!([]));
+        }
+        assert_eq!(
+            references(vec![copy()], start, true),
+            json!({"ids":[ID],"items":[{"id":ID,"origin":origin(URL)}]})
+        );
+        row.entry.route.as_mut().unwrap().start = "http://portal.example.test/".into();
+        assert!(!row.valid(ID));
+    }
+}
+
+#[tokio::test]
+async fn only_an_explicit_approval_can_continue() {
+    for answer in [None, Some(false), Some(true)] {
+        let (send, receive) = oneshot::channel();
+        match answer {
+            Some(value) => send.send(value).unwrap(),
+            None => drop(send),
+        }
+        assert_eq!(
+            await_approval(receive).await,
+            if answer == Some(true) {
+                Ok(())
+            } else {
+                Err("vault_not_approved")
+            }
+        );
+    }
 }
 
 #[test]
@@ -113,13 +171,17 @@ impl RequestHandler for Fixture {
         request: PausedRequest,
     ) -> Pin<Box<dyn Future<Output = shell_preview::Result<RequestDisposition>> + Send>> {
         Box::pin(async move {
-            let html = r#"<!doctype html><body><form method=post><input type=password name=pass></form>
+            let html = if request.params["request"]["url"] == START {
+                r#"<!doctype html><iframe src="https://login.example.test/password"></iframe>"#
+            } else {
+                r#"<!doctype html><body><form method=post><input type=password name=pass></form>
             <script>document.addEventListener('input',e=>{
                 document.title=e.target.value;
                 document.body.append(e.target.value);
                 console.log(e.target.value);
                 fetch('/fixture',{method:'POST',body:e.target.value});
-            });</script>"#;
+            });</script>"#
+            };
             let body = base64::engine::general_purpose::STANDARD.encode(html);
             request
                 .page
@@ -150,7 +212,7 @@ async fn private_fill_is_not_observable_from_the_shared_browser() {
                 profile_root: root.path().to_owned(),
                 command_timeout: LaunchConfig::COMMAND_TIMEOUT,
             },
-            Arc::new(Site(Url::parse(URL).unwrap().origin())),
+            Arc::new(Site(Url::parse(URL).unwrap().origin(), Some(START.into()))),
             Arc::new(Fixture),
             Arc::new(Fixture),
         )
@@ -162,16 +224,16 @@ async fn private_fill_is_not_observable_from_the_shared_browser() {
     let page = private_page(&private, &row.entry).await.unwrap();
     let mut events = shared.subscribe();
     let target = Target::new(&private, &page.session_id);
-    let object = accessibility::password_object(&target, URL, "pass")
+    let object = accessibility::password_object(&target, URL, "pass", None)
         .await
         .unwrap();
     assert!(
-        accessibility::password_object(&target, URL, "other")
+        accessibility::password_object(&target, URL, "other", None)
             .await
             .is_none()
     );
     assert!(
-        accessibility::password_object(&target, "https://other.test/", "pass")
+        accessibility::password_object(&target, "https://other.test/", "pass", None)
             .await
             .is_none()
     );
@@ -185,6 +247,10 @@ async fn private_fill_is_not_observable_from_the_shared_browser() {
         ("p.disabled=true", "p.disabled=false"),
         ("p.readOnly=true", "p.readOnly=false"),
         ("p.after(p.cloneNode())", "p.nextSibling.remove()"),
+        (
+            "p.form.insertAdjacentHTML('beforeend','<input type=image formaction=/other>')",
+            "p.nextSibling.remove()",
+        ),
         ("p.form.method='get'", "p.form.method='post'"),
         (
             "p.form.action='https://other.test/'",
@@ -211,7 +277,7 @@ async fn private_fill_is_not_observable_from_the_shared_browser() {
     assert!(filled(&reply));
     assert_eq!(
         page.evaluate(
-            "document.title === document.querySelector('input').value && document.title.length > 0",
+            "document.title === '' && document.querySelector('input').value.length > 0",
             false
         )
         .await
@@ -267,6 +333,43 @@ async fn private_fill_is_not_observable_from_the_shared_browser() {
     })
     .await
     .unwrap();
+    for mode in [Mode::Iframe, Mode::Sso] {
+        let mut row = record();
+        row.entry.route = Some(Route {
+            start: START.into(),
+            mode,
+        });
+        let page = private_page(&private, &row.entry).await.unwrap();
+        let (session, frame) = if row.entry.iframe() {
+            let (session, id) = login_frame(&private, &page, START, URL).await.unwrap();
+            assert!(
+                frame_owner(&private, &page, "https://portal.example.test/other", URL)
+                    .await
+                    .is_none()
+            );
+            (session, Some(id))
+        } else {
+            (page.session_id.clone(), None)
+        };
+        let target = Target::new(&private, &session);
+        let object = accessibility::password_object(&target, URL, "pass", frame.as_deref())
+            .await
+            .unwrap();
+        let mut wrong = password_call(&object, &row);
+        wrong["arguments"][3]["value"] = json!("https://untrusted.test/");
+        assert!(!filled(
+            &target
+                .command("Runtime.callFunctionOn", wrong)
+                .await
+                .unwrap()
+        ));
+        assert!(filled(
+            &target
+                .command("Runtime.callFunctionOn", password_call(&object, &row))
+                .await
+                .unwrap()
+        ));
+    }
     private.shutdown().await.unwrap();
     shared.shutdown().await.unwrap();
 }
@@ -284,7 +387,7 @@ async fn private_window_discards_events_and_closes_on_revocation() {
             profile_root: root.path().to_owned(),
             command_timeout: LaunchConfig::COMMAND_TIMEOUT,
         },
-        Arc::new(Site(Url::parse(URL).unwrap().origin())),
+        Arc::new(Site(Url::parse(URL).unwrap().origin(), None)),
     )
     .await
     .unwrap();
@@ -307,7 +410,7 @@ async fn private_window_discards_events_and_closes_on_revocation() {
         .unwrap();
     let (revoke, receiver) = broadcast::channel(1);
     revoke.send(ID.to_owned()).unwrap();
-    keep_private(browser, page, ID.into(), receiver, events).await;
+    keep_private(Arc::new(browser), page, ID.into(), receiver, events).await;
     while let Ok(event) = observer.recv().await {
         assert_eq!(event.method, "Target.detachedFromTarget");
         assert!(!event.params.to_string().contains("synthetic-fixture"));
