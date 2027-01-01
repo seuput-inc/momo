@@ -70,6 +70,7 @@ it("reuses the native release build for integration-test and shell changes, not 
 			"src/shared/ipc-error-codes.ts",
 			"src/shared/ipc-types.ts",
 			"native/momo/crates/shell/src/idle_time.rs",
+			"native/momo/crates/shell/src/preview_id.rs",
 			"native/momo/crates/tauri-shell/src/native_labels.json",
 			"resources/momo-builtin/skills/momo/references/cli.md",
 			".cargo/config.toml",
@@ -180,33 +181,7 @@ it("refuses a link in the built-in skills, which would embed a file from elsewhe
 		const skills = path.join(root, "resources/momo-builtin/skills");
 		fs.mkdirSync(path.join(skills, "momo"), { recursive: true });
 		fs.mkdirSync(path.join(root, "native/momo"), { recursive: true });
-		for (const name of [
-			"scripts/build-native.ts",
-			"scripts/cargo.ts",
-			"scripts/mac-strip.ts",
-			"scripts/mac-signing.json",
-			"native/memory/momo.json",
-			"scripts/worker-budget.ts",
-			"resources/gui-bridge/rename-retry.ts",
-			"resources/gui-bridge/wsl/probe-tools.sh",
-			"resources/gui-bridge/modes/a2ui-catalog.json",
-			"resources/gui-bridge/modes/a2ui-schema.json",
-			"resources/gui-bridge/modes/bot-section.json",
-			"resources/gui-bridge/modes/bot-write-policy.json",
-			"resources/gui-bridge/modes/context-compiler.json",
-			"resources/gui-bridge/modes/default-browser-section.json",
-			"resources/gui-bridge/modes/person-sections.json",
-			"resources/gui-bridge/shell-delete-policy.json",
-			"resources/gui-bridge/turn-scope-policy.json",
-			"resources/gui-bridge/worker-contract.json",
-			"src/shared/native-agent-templates.json",
-			"src/shared/app-compatibility.json",
-			"src/shared/omp-minimum.json",
-			"src/shared/ipc-error-codes.ts",
-			"src/shared/ipc-types.ts",
-			"native/momo/crates/shell/src/idle_time.rs",
-			"native/momo/crates/tauri-shell/src/native_labels.json",
-		]) {
+		for (const name of sourceFiles(root)) {
 			fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
 			fs.writeFileSync(path.join(root, name), "");
 		}
