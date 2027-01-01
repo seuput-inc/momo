@@ -1,4 +1,9 @@
-import { endsWithFinalConsonant, whatsNewAction } from "../../src/renderer/lib/whats-new";
+import {
+	changelogSection,
+	ENGLISH_MARKER,
+	endsWithFinalConsonant,
+	whatsNewAction,
+} from "../../src/renderer/lib/whats-new";
 import type { Compare } from "./verify";
 
 export function verifyNews(compare: Compare) {
@@ -18,5 +23,22 @@ export function verifyNews(compare: Compare) {
 		"news_action",
 		actions.map(({ seen, ...rest }) => ({ ...rest, seen: typeof seen === "string" ? seen : null })),
 		({ current, hasNotes }, i) => whatsNewAction(actions[i].seen, current, hasNotes),
+	);
+
+	const languages = ["ko", "en", "en-US"];
+	const options = languages.flatMap(lang => [true, false].map(fallback => ({ lang, fallback })));
+	const bodies = ["\n", "\r\n"].flatMap(eol =>
+		["", "  ", "변경 사항", "첫째\n둘째", "- 🚀"].flatMap(ko =>
+			[ENGLISH_MARKER, "\ufeff " + ENGLISH_MARKER + "　", "inline " + ENGLISH_MARKER, "<!-- EN -->", ""].flatMap(
+				marker =>
+					["", "\t", "Update", "First\n\nNext", ENGLISH_MARKER + "\nSecond"].map(en => [ko, marker, en].join(eol)),
+			),
+		),
+	);
+	// Exercise the private picker through a single synthetic section.
+	compare(
+		"news_body",
+		bodies.flatMap(body => options.map(o => ({ body, ...o }))),
+		({ body, lang, fallback }) => changelogSection("## [v]\n" + body, "v", lang, fallback) ?? "",
 	);
 }

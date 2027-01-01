@@ -1791,3 +1791,4 @@ Each single-line mutation runs in a disposable copy before the original is teste
 | --- | --- | ---: | ---: | --- | ---: |
 | news_final | endsWithFinalConsonant | 325 | 38.00 | replace terminal 6 with 7 | 10 |
 | news_action | whatsNewAction | 182 | 38.34 | invert notes availability | 84 |
+| news_body | pick via changelogSection | 1,500 | 69.43 | invert empty English fallback | 48 |
