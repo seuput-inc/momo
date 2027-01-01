@@ -1337,10 +1337,11 @@ async fn missing_worker_wakes_home_in_one_batch_per_absence_even_across_restarts
         .change(&owner, |row| row.status = "needs_you".into())
         .unwrap();
     let sleeping = id("#2");
+    let idle = id("#3");
     let finished = id("#6");
     for (id, session) in [
         (&sleeping, "/s/work.jsonl"),
-        (&id("#3"), "/s/sender.jsonl"),
+        (&idle, "/s/sender.jsonl"),
         (&finished, "/s/closed.jsonl"),
     ] {
         control
@@ -1395,6 +1396,10 @@ async fn missing_worker_wakes_home_in_one_batch_per_absence_even_across_restarts
         assert!(!content.contains(excluded), "{content}");
     }
     assert_eq!(control.items().get(&sleeping).unwrap().status, "working");
+    assert_eq!(
+        control.items().get(&finished).unwrap().bot_status(),
+        "review"
+    );
     control.host.port().close();
     quit(control).await;
     let (control, asked) = start();
@@ -1408,29 +1413,52 @@ async fn missing_worker_wakes_home_in_one_batch_per_absence_even_across_restarts
     clock.fetch_add(30 * 60_000, Ordering::SeqCst);
     settled_pass(&control).await;
     assert!(notices(&asked, "Resume interrupted work").is_empty());
-    // Only a real return to work arms the next wake.
+    // A real return to work arms a new wake. Quick flaps of the same
+    // assignment must not start another turn, even over a restart.
     world["tabs"][3]["status"] = json!("ready");
     world["tabs"][3]["busy"] = json!(true);
     show(&control, 2, &world);
     settled_pass(&control).await;
-    world["tabs"].as_array_mut().unwrap().pop();
+    world["tabs"][3]["busy"] = json!(false);
     show(&control, 3, &world);
     settled_pass(&control).await;
+    assert_eq!(notices(&asked, "Resume interrupted work").len(), 1);
+    world["tabs"][3]["busy"] = json!(true);
+    show(&control, 4, &world);
+    settled_pass(&control).await;
+    world["tabs"].as_array_mut().unwrap().pop();
+    show(&control, 5, &world);
+    clock.fetch_add(29_999, Ordering::SeqCst);
+    settled_pass(&control).await;
+    assert_eq!(notices(&asked, "Resume interrupted work").len(), 1);
+    clock.fetch_add(1, Ordering::SeqCst);
+    settled_pass(&control).await;
     let mail = notices(&asked, "Resume interrupted work");
-    assert_eq!(mail.len(), 1);
-    let content = mail[0]["content"].as_str().unwrap();
+    assert_eq!(mail.len(), 2);
+    let content = mail[1]["content"].as_str().unwrap();
     assert!(
         !content.contains("#1") && content.contains("#2"),
         "{content}"
     );
+    // A different generation does not inherit its predecessor's receipt.
+    control
+        .items()
+        .change(&idle, |row| {
+            row.work.as_mut().unwrap().generation += 1;
+        })
+        .unwrap();
+    settled_pass(&control).await;
+    let mail = notices(&asked, "Resume interrupted work");
+    assert_eq!(mail.len(), 3);
+    assert!(mail[2]["content"].as_str().unwrap().contains("#3"));
     world["tabs"][1]["lastRun"] = json!({"id":1,"stopReason":"stop"});
-    show(&control, 4, &world);
+    show(&control, 6, &world);
     settled_pass(&control).await;
     assert_eq!(
         control.items().get(&sleeping).unwrap().bot_status(),
         "waiting"
     );
-    assert_eq!(notices(&asked, "Resume interrupted work").len(), 1);
+    assert_eq!(notices(&asked, "Resume interrupted work").len(), 3);
     assert_eq!(count(&asked, "spawn", None), 0);
 }
 

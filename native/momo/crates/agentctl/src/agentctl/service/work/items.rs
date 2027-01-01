@@ -1301,32 +1301,21 @@ const FINISH_REMINDER: &str =
     "검토·병합이 끝나면 반드시 `momo_item done`으로 아이템을 닫아 보드를 최신화하세요.";
 
 impl ItemRecord {
-    /// Use the board's current assignment, excluding history owned by another item.
-    pub(in crate::agentctl::service) fn missing_worker(
+    /// Only confirmed activity rearms recovery. Unknown or held work keeps
+    /// any receipt, so reconnecting a viewer cannot start a second turn.
+    pub(in crate::agentctl::service) fn recovery_activity(
         &self,
         state: &HostState,
         store: &Items,
         now: f64,
-    ) -> bool {
+    ) -> Option<bool> {
         if !self.can_recover(now) || waits_for(store, self).is_some() {
-            return false;
+            return None;
         }
         let item = board_item(store, self);
-        // The finish reminder owns a done report, including its grace period.
-        if item
-            .events
-            .iter()
-            .rev()
-            .find(|e| {
-                e.kind == "worker"
-                    && item
-                        .work
-                        .as_ref()
-                        .is_none_or(|w| e.link.as_deref().is_some_and(|name| w.names(name)))
-            })
-            .is_some_and(|e| e.state.as_deref() == Some("done"))
-        {
-            return false;
+        let count = active_workers(state, &item, &[], None)?;
+        if count > 0 {
+            return Some(true);
         }
         // Terminal errors belong to ChildWatch, after its retry grace.
         // A cut-off turn waits for a person, and cannot be resumed by Home.
@@ -1337,10 +1326,25 @@ impl ItemRecord {
                 || tab.settling
                 || matches!(session_state(tab), "failed" | "stopped")
         }) {
-            return false;
+            return None;
         }
-        worker_presence(state, &item).is_some()
-            && active_workers(state, &item, &[], None) == Some(0)
+        worker_presence(state, &item).map(|_| false)
+    }
+
+    /// An earlier version could save the report but leave the board working.
+    /// Never reuse a report across a subsequent status change or reassignment.
+    pub(in crate::agentctl::service) fn uncollected_result(&self) -> bool {
+        let Some(work) = self.work.as_ref().filter(|w| w.authorized() && !w.review) else {
+            return false;
+        };
+        self.events
+            .iter()
+            .rev()
+            .take_while(|event| !matches!(event.kind.as_str(), "status" | "edited"))
+            .find(|event| {
+                event.kind == "worker" && event.link.as_deref().is_some_and(|link| work.names(link))
+            })
+            .is_some_and(|event| event.state.as_deref() == Some("done"))
     }
 
     /// Review evidence may contain several checks for one report. Only

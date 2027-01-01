@@ -99,6 +99,8 @@ struct Absence {
     // Old passive reminders are not recovery attempts.
     #[serde(default)]
     wake: Option<u64>,
+    #[serde(default)]
+    resumed: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -827,54 +829,72 @@ impl AgentControl {
             for row in store.bot_open(bot) {
                 let id = format!("finish-{}-{}", row.id, row.evidence_generation());
                 live.insert(id.clone());
-                if announced.contains(&id) {
+                let activity = if starts.contains_key(&row.id) {
+                    None
+                } else {
+                    row.recovery_activity(&state, &store, now)
+                };
+                if !held && activity == Some(false) && row.uncollected_result() {
+                    let mut item = row.clone();
+                    item.reconcile_worker(now, None);
+                    changes.push(item);
                     continue;
                 }
                 if let Some(text) = row.finish_notice(&state, now) {
-                    if held {
+                    if !held && !announced.contains(&id) {
+                        announced.push(id.clone());
+                        notices.push(Mail::new(
+                            &id,
+                            "momo",
+                            "Momo",
+                            "",
+                            MailKind::Note,
+                            &text,
+                            now,
+                        ));
+                    }
+                    continue;
+                }
+                if row.bot_status() != "working" {
+                    continue;
+                }
+                let generation = row.evidence_generation();
+                let prior = previous
+                    .and_then(|rows| rows.get(&row.id))
+                    .filter(|old| old.generation == generation);
+                // First loss and a new generation wake immediately. A worker
+                // flapping on the same assignment can wake at most once per 30s.
+                const COOLDOWN_MS: f64 = 30_000.0;
+                if let Some(old) = prior.filter(|old| old.wake.is_some()) {
+                    let mut receipt = old.clone();
+                    receipt.resumed |= activity == Some(true);
+                    if !receipt.resumed || now - receipt.since < COOLDOWN_MS {
+                        if !held
+                            && activity == Some(false)
+                            && !receipt.resumed
+                            && home_turn > receipt.wake
+                            && row.touched <= receipt.since
+                        {
+                            let mut item = row.clone();
+                            item.reconcile_worker(now, Some("Recovery ended without a running worker. Check the saved work before retrying."));
+                            changes.push(item);
+                        } else {
+                            absences.insert(row.id.clone(), receipt);
+                        }
                         continue;
                     }
-                    announced.push(id.clone());
-                    notices.push(Mail::new(
-                        &id,
-                        "momo",
-                        "Momo",
-                        "",
-                        MailKind::Note,
-                        &text,
-                        now,
-                    ));
-                } else if !starts.contains_key(&row.id) && row.missing_worker(&state, &store, now) {
-                    // Rearm only after observing work or a new assignment.
-                    // Repeated ticks and a restart share the same receipt.
-                    let generation = row.evidence_generation();
-                    let mut absence = previous
-                        .and_then(|rows| rows.get(&row.id))
-                        .filter(|old| old.generation == generation)
-                        .cloned()
-                        .unwrap_or(Absence {
+                }
+                if !held && activity == Some(false) {
+                    absences.insert(
+                        row.id.clone(),
+                        Absence {
                             generation,
                             since: now,
-                            wake: None,
-                        });
-                    if !held {
-                        if let Some(turn) = absence.wake {
-                            // A completed recovery turn left the item untouched. Do
-                            // not spin up another turn or leave it marked running.
-                            if home_turn.is_some_and(|id| id > turn) && row.touched <= absence.since
-                            {
-                                let mut item = row.clone();
-                                item.reconcile_worker(now, Some("Recovery ended without a running worker. Check the saved work before retrying."));
-                                changes.push(item);
-                                continue;
-                            }
-                        } else {
-                            absence.since = now;
-                            absence.wake = Some(home_turn.unwrap_or_default());
-                            missing.push(format!("#{}", row.number));
-                        }
-                    }
-                    absences.insert(row.id.clone(), absence);
+                            wake: Some(home_turn.unwrap_or_default()),
+                            resumed: false,
+                        },
+                    );
+                    missing.push(format!("#{}", row.number));
                 }
             }
             if !missing.is_empty() {
