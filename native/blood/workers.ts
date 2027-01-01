@@ -1,4 +1,4 @@
-import { workerMark } from "../../src/renderer/components/bots/bot-view";
+import { workerMark, workTarget } from "../../src/renderer/components/bots/bot-view";
 import { type BotWorker, WORKER_STARTS } from "../../src/shared/bots";
 import type { Compare } from "./verify";
 
@@ -37,5 +37,24 @@ export function verifyWorkers(compare: Compare) {
 		"worker_mark",
 		workers.map(worker => ({ worker: pack(worker) })),
 		(_, i) => workerMark(workers[i]) ?? null,
+	);
+	const reps = [...new Map(workers.map(w => [JSON.stringify([workerMark(w), w?.state, !!w?.reviewer]), w])).values()];
+	const pairs = reps.flatMap(worker =>
+		reps.map(other => ({ worker, reviewer: other && { ...other, session: "review" }, guests: [] })),
+	);
+	const targets = pairs.flatMap(pair =>
+		([undefined, "running", "starting", "queued", "review", "reviewing", "merge"] as const).map(work => ({
+			pair,
+			work,
+		})),
+	);
+	compare(
+		"worker_target",
+		targets.map(({ pair, work }) => ({ worker: pack(pair.worker), reviewer: pack(pair.reviewer), work })),
+		(_, i) => {
+			const { pair, work } = targets[i];
+			const target = workTarget(work, pair);
+			return !target ? null : target === pair.worker ? "worker" : "reviewer";
+		},
 	);
 }

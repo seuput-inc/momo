@@ -1,0 +1,34 @@
+namespace pilots.worker_target
+
+@derive(std.Json)
+struct Input {
+    worker: Option<pilots.worker_mark.Worker> = .None,
+    reviewer: Option<pilots.worker_mark.Worker> = .None,
+    work: str = "",
+}
+
+fn target(q: Input) -> Option<str> {
+    if q.work == "reviewing" {
+        if q.worker is .Some(w) && w.reviewer { return .Some("worker") }
+        return if q.reviewer is .None { .None } else { .Some("reviewer") }
+    }
+    if q.work == "starting" || q.work == "queued" {
+        if pilots.worker_mark.mark(q.worker) == .Some(q.work.clone()) { return .Some("worker") }
+        if pilots.worker_mark.mark(q.reviewer) == .Some(q.work.clone()) { return .Some("reviewer") }
+        return .None
+    }
+    if q.worker is .None { .None } else { .Some("worker") }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Option<str>>(target)?
+}
+
+test "review assignment" {
+    let w = pilots.worker_mark.Worker { state: "working", reviewer: true, branch: false }
+    assert target(Input { worker: .Some(w), work: "reviewing" }) == .Some("worker")
+}
+test "queued item has no previous target" {
+    let w = pilots.worker_mark.Worker { state: "idle", reviewer: false, branch: true }
+    assert target(Input { worker: .Some(w), work: "queued" }) is .None
+}

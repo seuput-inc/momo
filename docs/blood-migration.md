@@ -1603,3 +1603,4 @@ in [bot-view.ts](../src/renderer/components/bots/bot-view.ts).
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | worker_mark | workerMark | 163 | 50.23 | invert reviewer flag |
+| worker_target | workTarget | 2,023 | 35.73 | invert reviewer test |
