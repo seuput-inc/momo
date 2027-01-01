@@ -262,65 +262,31 @@ describe("the gate's copy of a pushed commit", () => {
 		const exe = (dir: string, name: string, body: string) =>
 			fs.writeFileSync(path.join(dir, name), `#!/bin/sh\nset -eu\n${body}\n`, { mode: 0o755 });
 		exe(bin, "rustup", '[ "$*" = "which --toolchain 1.2.3 cargo" ] && printf "%s/cargo\\n" "$INSTALLED"');
-		exe(installed, "cargo-fmt", '[ "$*" = "fmt --all --check" ] && exec "$RUSTFMT"');
+		exe(
+			installed,
+			"cargo-fmt",
+			`[ "$*" = "fmt --all --check" ]
+[ "$CARGO_NET_OFFLINE" = true ]
+[ "$RUSTUP_AUTO_INSTALL" = 0 ]
+[ "$RUSTUP_TOOLCHAIN" = 1.2.3 ]
+[ "$CARGO" = "$INSTALLED/cargo" ]
+exec "$RUSTFMT"`,
+		);
 		exe(installed, "rustfmt", 'echo fmt >> "$TRACE"\n! grep -qx unformatted crates/demo/src/lib.rs');
 		for (const name of ["cargo", "rustc", "cargo-clippy", "clippy-driver"])
 			exe(bin, name, 'echo "unexpected PATH tool" >&2; exit 42');
-		exe(
-			installed,
-			"rustc",
-			`echo "rustc 1.2.3"; if [ "$1" = -vV ]; then printf 'release: 1.2.3\\ncommit-hash: ${SHA_A}\\n'; fi`,
-		);
-		const clippyVersion = '[ "$1" != --version ] || { echo "clippy 0.1.2 (aaaaaaaaaa 2026-01-01)"; exit 0; }';
-		exe(
-			installed,
-			"cargo",
-			`case "$1" in
-metadata)
-  extra=''
-  if [ -f crates/second/src/lib.rs ]; then extra=$(printf ',{"name":"second","manifest_path":"%s/crates/second/Cargo.toml"}' "$(pwd -P)"); fi
-  printf '{"packages":[{"name":"demo","manifest_path":"%s/crates/demo/Cargo.toml"}%s]}' "$(pwd -P)" "$extra";;
-clean) echo clean >> "$TRACE"; [ ! -f "$INSTALLED/fail-clean" ] || exit 1; args="clean --locked -p demo"
-  if [ -f crates/second/src/lib.rs ]; then args="$args -p second"; fi
-  [ "$*" = "$args" ] && rm -f "$CARGO_BUILD_BUILD_DIR/fingerprint";;
---version) echo "cargo 1.2.3";;
-*) exit 42;;
-esac`,
-		);
-		exe(
-			installed,
-			"cargo-clippy",
-			`${clippyVersion}
-[ "$("\${RUSTC:-rustc}" --version)" = "rustc 1.2.3" ]
-[ "$("\${CARGO:-cargo}" --version)" = "cargo 1.2.3" ]
-[ "$CARGO_NET_OFFLINE" = true ]
-exec "\${CLIPPY_DRIVER_PATH:-clippy-driver}" "$@"`,
-		);
-		exe(
-			installed,
-			"clippy-driver",
-			`${clippyVersion}
-echo "$*" >> "$TRACE"
-src=crates/demo/src/lib.rs
-cache="$CARGO_BUILD_BUILD_DIR/fingerprint"
-mkdir -p "$CARGO_BUILD_BUILD_DIR"
-if [ ! -f "$cache" ] || [ "$src" -nt "$cache" ]; then cp "$src" "$cache"; touch -t 203001010000 "$cache"; fi
-grep -qx clean "$cache" || { echo "lint in $(cat "$cache")" >&2; exit 1; }`,
-		);
+		exe(installed, "cargo", '[ "$1" = --version ] || { echo "$*" >> "$TRACE"; exit 42; }\necho "cargo 1.2.3"');
+		for (const name of ["cargo-clippy", "clippy-driver"]) exe(installed, name, 'echo clippy >> "$TRACE"; exit 42');
 		write("scripts/lint-fix-tests.mjs", 'console.log("fix rule");');
 		const extra = "native/momo/crates/demo/src/extra.rs";
 		write(extra, "extra");
 		write(pin, '[toolchain]\nchannel = "1.2.3"\n');
 		write(src, "base\n");
 		const base = commit("prepare workspace");
-		write(src, "older candidate\n");
-		const older = commit("first candidate");
 		write(src, "unformatted\n");
 		const unformatted = commit("candidate with a formatting difference");
 		write(src, "clean\n");
 		const clean = commit("second candidate");
-		gitSync(repo, "commit", "--allow-empty", "-qm", "same tree");
-		const sameTree = gitSync(repo, "rev-parse", "HEAD");
 		fs.unlinkSync(path.join(repo, extra));
 		const deleted = commit("delete a Rust module");
 		write(src, "checkout\n");
@@ -335,7 +301,7 @@ process.exit(await gatePush(process.cwd(), process.cwd() + "/.git", process.env.
 		const push = (
 			sha: string,
 			gatePath = `${bin}${path.delimiter}${process.env.PATH}`,
-			refs = ref(sha, "probe/clippy"),
+			refs = ref(sha, "probe/fmt"),
 		) =>
 			spawnSync("bun", ["-e", script], {
 				cwd: repo,
@@ -355,151 +321,70 @@ process.exit(await gatePush(process.cwd(), process.cwd() + "/.git", process.env.
 				},
 				encoding: "utf8",
 			});
-		const lint = "clippy --locked -p demo --all-targets -- -D warnings";
 		const calls = () => {
 			const lines = fs.readFileSync(trace, "utf8").trim().split("\n");
 			fs.writeFileSync(trace, "");
 			return lines;
 		};
-		const both = (sha: string) => [ref(sha, "dev"), ref(sha, "main")].join("\n");
-		return {
-			clean,
-			older,
-			unformatted,
-			sameTree,
-			deleted,
-			checkout,
-			push,
-			ref,
-			calls,
-			lint,
-			both,
-			installed,
-			shared,
-			bin,
-			exe,
-		};
+		return { clean, unformatted, deleted, checkout, push, ref, calls, installed, shared, bin };
 	};
 
-	rustTest("shares a complete Rust pass only across identical refs of one push", () => {
-		const { clean, sameTree, push, ref, calls, lint, both } = rustFixture();
-		const good = push(clean, undefined, both(clean));
+	rustTest("checks the pushed Rust formatting without compiling, cleaning or requiring Clippy", () => {
+		const { clean, unformatted, push, calls, installed, shared } = rustFixture();
+		const good = push(clean);
 		expect(good.status, good.stderr).toBe(0);
-		expect(good.stdout).toContain("ok     clippy (demo; Rust 1.2.3)");
-		expect(good.stdout).toContain("reused Rust checks from this push");
-		expect(good.stdout.match(/ok {5}fix commits carry a test/g)).toHaveLength(2);
-		for (const stage of ["lock wait", "sync", "toolchain", "metadata", "clean"])
-			expect(good.stdout).toContain(`Rust ${stage} (`);
-		expect(calls()).toEqual(["fmt", "clean", lint]);
-		// Neither a separate push nor a different commit can inherit a passing verdict.
-		expect(push(clean).status).toBe(0);
-		expect(calls()).toEqual(["fmt", lint]);
-		expect(push(sameTree, undefined, [ref(clean, "dev"), ref(sameTree, "main")].join("\n")).status).toBe(0);
-		expect(calls()).toEqual(["fmt", lint, "fmt", lint]);
+		expect(good.stdout).toContain("ok     rustfmt (Rust 1.2.3)");
+		expect(calls()).toEqual(["fmt"]);
+		expect(fs.existsSync(path.join(repo, ".git/momo-gate/clippy-target"))).toBe(false);
+		expect(fs.readdirSync(shared)).toEqual([]);
+		fs.unlinkSync(path.join(installed, "cargo-clippy"));
+		fs.unlinkSync(path.join(installed, "clippy-driver"));
+		const bad = push(unformatted);
+		expect(bad.status).toBe(1);
+		expect(bad.stdout).toContain("FAILED rustfmt (Rust 1.2.3)");
+		expect(calls()).toEqual(["fmt"]);
+	});
+
+	rustTest("checks deletion-only ranges and refuses the first unformatted ref", () => {
+		const { clean, deleted, unformatted, push, ref, calls } = rustFixture();
+		const refs = [ref(deleted, "dev", clean), ref(unformatted, "main")].join("\n");
+		const result = push(deleted, undefined, refs);
+		expect(result.status).toBe(1);
+		expect(result.stdout).toContain("FAILED rustfmt");
+		expect(result.stdout.match(/ok {5}fix commits carry a test/g)).toHaveLength(2);
+		expect(calls()).toEqual(["fmt", "fmt"]);
 	});
 
 	rustTest("keeps the main probe guard after a successful Rust check", () => {
-		const { clean, push, ref, calls, lint } = rustFixture();
+		const { clean, push, ref, calls } = rustFixture();
 		gitSync(repo, "checkout", "-q", "-b", "probe/red", clean);
 		write("native/momo/crates/demo/src/extra.rs", "probe");
 		const red = commit("test: probe only");
 		const result = push(red, undefined, [ref(red, "probe/red"), ref(red, "main")].join("\n"));
 		expect(result.status).toBe(1);
 		expect(result.stderr).toContain("refused: this push to main");
-		expect(calls()).toEqual(["fmt", "clean", lint]);
-	});
-
-	rustTest("resolves each ref's actual changed packages independently", () => {
-		const { clean, push, ref, calls } = rustFixture();
-		gitSync(repo, "checkout", "-q", clean);
-		write("native/momo/crates/second/src/lib.rs", "second");
-		const tip = commit("add second crate");
-		expect(push(tip, undefined, [ref(tip, "dev", clean), ref(tip, "main")].join("\n")).status).toBe(0);
-		expect(calls()).toEqual([
-			"fmt",
-			"clean",
-			"clippy --locked -p second --all-targets -- -D warnings",
-			"fmt",
-			"clippy --locked -p demo -p second --all-targets -- -D warnings",
-		]);
-	});
-
-	rustTest("invalidates workspace builds on deletion, lost synchronization or tool replacement", () => {
-		const { sameTree, deleted, push, ref, calls, lint, installed } = rustFixture();
-		expect(push(sameTree).status).toBe(0);
-		expect(calls()).toEqual(["fmt", "clean", lint]);
-		// A delete-only diff and a wider diff still require independent checks.
-		expect(push(deleted, undefined, [ref(deleted, "dev", sameTree), ref(deleted, "main")].join("\n")).status).toBe(0);
-		expect(calls()).toEqual(["fmt", "clean", lint, "fmt", lint]);
-		const copy = path.join(repo, ".git/momo-gate/tree");
-		fs.unlinkSync(path.join(copy, ".gate-sha"));
-		syncTree(repo, copy, deleted);
-		expect(push(deleted).status).toBe(0);
-		expect(calls()).toEqual(["fmt", "clean", lint]);
-		fs.appendFileSync(path.join(installed, "clippy-driver"), "\n# replacement with same version\n");
-		expect(push(deleted).status).toBe(0);
-		expect(calls()).toEqual(["fmt", "clean", lint]);
-	});
-
-	rustTest("stops on a failed clean and retries it on the next push", () => {
-		const { clean, installed, both, push, calls, lint } = rustFixture();
-		const flag = path.join(installed, "fail-clean");
-		fs.writeFileSync(flag, "");
-		const failure = push(clean, undefined, both(clean));
-		expect(failure.status).toBe(1);
-		expect(failure.stdout).toContain("FAILED Rust clean");
-		expect(calls()).toEqual(["fmt", "clean"]);
-		fs.unlinkSync(flag);
-		expect(push(clean).status).toBe(0);
-		expect(calls()).toEqual(["fmt", "clean", lint]);
-	});
-
-	rustTest("propagates failures even for sources older than Cargo fingerprints", () => {
-		const { clean, older, unformatted, push, calls, lint, both } = rustFixture();
-		const formatting = push(unformatted);
-		expect(formatting.status).toBe(1);
-		expect(formatting.stdout).toContain("FAILED rustfmt (Rust 1.2.3)");
 		expect(calls()).toEqual(["fmt"]);
-		expect(push(clean).status).toBe(0);
-		expect(calls()).toEqual(["fmt", "clean", lint]);
-		const bad = push(older, undefined, both(older));
-		expect(bad.status, bad.stdout).toBe(1);
-		expect(bad.stderr).toContain("lint in older candidate");
-		expect(calls()).toEqual(["fmt", "clean", lint]);
-		expect(push(older).status).toBe(1);
-		expect(calls()).toEqual(["fmt", "clean", lint]);
 	});
 
-	rustTest("does not reuse incomplete checks when installed Rust tools are missing or mismatched", () => {
-		const { clean, checkout, push, calls, lint, both, installed, shared, bin, exe } = rustFixture();
+	rustTest("reports a missing pinned formatter without falling back to PATH or installing tools", () => {
+		const { clean, checkout, push, installed, bin } = rustFixture();
 		for (const name of ["cargo-fmt", "rustfmt"]) {
 			const binary = path.join(installed, name);
 			fs.renameSync(binary, `${binary}.absent`);
-			const noFmt = push(clean, undefined, both(clean));
+			const noFmt = push(clean);
 			expect(noFmt.status, noFmt.stderr).toBe(0);
 			expect(noFmt.stdout).toContain("SKIPPED rustfmt:");
-			expect(noFmt.stdout).toContain("ok     clippy");
-			expect(calls()).toEqual(["clean", lint, "clean", lint]);
+			expect(noFmt.stdout).toContain("SKIPPED: local verification incomplete");
 			fs.renameSync(`${binary}.absent`, binary);
 		}
-		expect(fs.readdirSync(shared)).toEqual([]);
 		const unavailable = push(checkout);
 		expect(unavailable.status).toBe(0);
-		expect(unavailable.stdout).toMatch(/SKIPPED clippy: .*Rust 4\.5\.6/);
-		fs.unlinkSync(path.join(installed, "clippy-driver"));
-		const missing = push(clean);
-		expect(missing.status).toBe(0);
-		expect(missing.stdout).toMatch(/SKIPPED clippy: .*1\.2\.3.*clippy-driver/);
-		expect(missing.stdout).toContain("SKIPPED: local verification incomplete");
-		exe(installed, "clippy-driver", 'echo "clippy 0.1.1 (bbbbbbbbbb 2025-01-01)"');
-		const mismatched = push(clean);
-		expect(mismatched.status).toBe(0);
-		expect(mismatched.stdout).toMatch(/SKIPPED clippy: .*do not match rustc 1\.2\.3/);
+		expect(unavailable.stdout).toMatch(/SKIPPED rustfmt: .*Rust 4\.5\.6/);
 		fs.unlinkSync(path.join(bin, "rustup"));
 		for (const name of ["git", "tar"]) fs.symlinkSync(`/usr/bin/${name}`, path.join(bin, name));
 		const plain = push(clean, bin);
 		expect(plain.status).toBe(0);
-		expect(plain.stdout).toMatch(/SKIPPED clippy: .*1\.2\.3.*without rustup/);
+		expect(plain.stdout).toMatch(/SKIPPED rustfmt: .*1\.2\.3.*without rustup/);
 	});
 
 	it("copies Rust workspace sources and imported JSON, not unrelated native code or docs", () => {

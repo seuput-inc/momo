@@ -201,10 +201,8 @@ jobs:
           path: notes/notes.md
           if-no-files-found: error
           retention-days: 1
-      # A push to main triggers mac-main.yml alongside release.yml on non-`release: v*` commits or
-      # manual dispatches (e.g. run 48110324855 colliding with 48110341272). Cancel active duplicate mac-main.yml runs
-      # and wait briefly (bounded, fail-open) for them to reach `completed` before Wave 1 dispatches 8 macOS jobs:
-      # exiting right after POST /cancel left 5+ mac-main runners still shutting down for ~13 s in run 48348669944,
+      # Drain legacy main runs only. Dev and candidate pushes own independent macOS checks.
+      # Exiting right after POST /cancel left 5+ mac-main runners still shutting down for ~13 s in run 48348669944,
       # pushing the concurrent macOS burst past MacCloud's limit and stalling `bins-mac` (+304 s) and `clippy (targets)` (+306 s).
       - name: Cancel duplicate mac-main runs
         if: steps.meta.outputs.release == 'true' && (steps.meta.outputs.ci_verified != 'true' || (inputs.dry_run != true && github.ref == 'refs/heads/main'))
@@ -215,7 +213,7 @@ jobs:
           set -euo pipefail
           cancelled_ids=()
           for status in queued in_progress waiting requested pending; do
-            ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/mac-main.yml/runs?status=$status&per_page=20" 2>/dev/null \
+            ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/mac-main.yml/runs?branch=main&status=$status&per_page=20" 2>/dev/null \
               | jq -r --arg sha "$GITHUB_SHA" --arg ref "$GITHUB_REF" --arg dry "$DRY_RUN" \
                 '.workflow_runs[]? | select((.head_sha == $sha) or ($dry != "true" and $ref == "refs/heads/main")) | .id' \
               2>/dev/null || true)

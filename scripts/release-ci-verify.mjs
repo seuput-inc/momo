@@ -9,7 +9,7 @@
  *      failed/cancelled/incomplete jobs and all required core + macOS verification jobs succeeded, OR
  *   2. A `ci.yml` run completed cleanly with all required Linux + Windows jobs (`REQUIRED_CORE_CI_JOBS`)
  *      AND a completed, successful `mac-main.yml` push run on the exact same SHA completed cleanly with
- *      all required macOS jobs (`REQUIRED_MAC_CI_JOBS`) — matching how pushes to `main` split macOS into
+ *      all required macOS jobs (`REQUIRED_MAC_CI_JOBS`) — matching how integration pushes split macOS into
  *      `mac-main.yml`.
  *
  * A release normally runs its checks on main. Reuse only evidence that already exists. Only an eligible
@@ -34,6 +34,8 @@ import { fileURLToPath } from "node:url";
 
 export const REQUIRED_CORE_CI_JOBS = Object.freeze([
 	"static",
+	"build",
+	"build-windows",
 	"check (renderer 1/2)",
 	"check (renderer 2/2)",
 	"tooling / bins-linux",
@@ -49,7 +51,9 @@ export const REQUIRED_CORE_CI_JOBS = Object.freeze([
 	"native (windows integration)",
 ]);
 
+const MAC_SMOKE = "mac / mac-smoke";
 export const REQUIRED_MAC_CI_JOBS = Object.freeze([
+	MAC_SMOKE,
 	"mac / native (macos arm64 clippy (tests))",
 	"mac / native (macos arm64 clippy (targets))",
 	"mac / native (macos arm64 unit (agentctl))",
@@ -78,7 +82,7 @@ export const CI_BUILDS = Object.freeze({
 		name: "the macOS memory build",
 	},
 	macCore: {
-		job: "mac / mac-smoke",
+		job: MAC_SMOKE,
 		artifacts: ["macos-core"],
 		output: "mac_core_run",
 		name: "the macOS core build",
@@ -508,7 +512,7 @@ export async function verifyCiForSha({
 			lastReason = `run ${run.id}: ${verdict.reason}`;
 		}
 
-		// Pushes to `main` run Linux+Windows checks in `ci.yml` and macOS checks in `mac-main.yml`.
+		// Dev and candidate pushes run Linux+Windows checks in `ci.yml` and macOS checks in `mac-main.yml`.
 		// When a clean `ci.yml` run verified all Linux+Windows jobs, accept a matching clean `mac-main.yml` run on the same SHA.
 		if (coreOnlyRunId !== null) {
 			const mac = await verifyMacMainForSha({ repository, sha, headers, fetchImpl, apiBase, maxCandidates });

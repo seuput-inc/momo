@@ -59,7 +59,6 @@ function makeGreenJobs(overrides: Array<{ name: string; status?: string; conclus
 	// Realistic skipped/neutral optional jobs from a standard `batch=true mac=true` ci.yml run.
 	jobs.push(
 		{ name: "gate / gate", status: "completed", conclusion: "success" },
-		{ name: "build", status: "completed", conclusion: "success" },
 		{ name: "e2e", status: "completed", conclusion: "skipped" },
 		{ name: "installer-check", status: "completed", conclusion: "neutral" },
 	);
@@ -190,11 +189,10 @@ describe("release-ci-verify", () => {
 					];
 					return Response.json({ total_count: jobs.length, jobs });
 				}
-				const jobs = makeGreenJobs();
+				const jobs = makeGreenJobs([{ name: MAC_CORE_JOB, conclusion: of.macCore ?? "success" }]);
 				jobs.jobs.push(
 					{ name: WINDOWS_JOB, status: "completed", conclusion: of.windows ?? "success" },
 					{ name: MAC_MEMORY_JOB, status: "completed", conclusion: of.macMemory ?? "success" },
-					{ name: MAC_CORE_JOB, status: "completed", conclusion: of.macCore ?? "success" },
 				);
 				jobs.total_count = jobs.jobs.length;
 				return Response.json(jobs, { status: of.jobsStatus ?? 200 });
@@ -242,7 +240,6 @@ describe("release-ci-verify", () => {
 			expect((await verify([rerun])).result).toMatchObject({ macCoreRunId: 11 });
 			for (const [run, reason] of [
 				[{ ...rerun, macCoreFirst: "failure" }, `"${MAC_CORE_JOB}" did not pass in the first attempt`],
-				[{ id: 11, macCore: "skipped" }, `"${MAC_CORE_JOB}" did not succeed (skipped)`],
 				[{ id: 11, run: { head_branch: "probe/check" } }, "not a dispatch on dev"],
 				[{ id: 11, run: { event: "push" } }, "not a dispatch on dev"],
 				[{ id: 11, macArtifact: { name: MAC_CORE_ARTIFACT, expired: true } }, "no unexpired macos-core"],
@@ -257,7 +254,7 @@ describe("release-ci-verify", () => {
 				expect(result).not.toHaveProperty("macCoreRunId");
 			}
 			const older = await verify([{ id: 22, macCore: "skipped" }, { id: 11 }]);
-			expect(older.result).toMatchObject({ verified: true, runId: 22, macCoreRunId: 11 });
+			expect(older.result).toMatchObject({ verified: true, runId: 11, macCoreRunId: 11 });
 			expect((await verify([{ id: 11, macCore: "failure" }])).result).toMatchObject({ verified: false });
 		});
 
@@ -438,7 +435,7 @@ describe("release-ci-verify", () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "momo-ci-builds-"));
 		try {
 			const jobs = makeGreenJobs();
-			for (const name of [WINDOWS_JOB, MAC_MEMORY_JOB, MAC_CORE_JOB])
+			for (const name of [WINDOWS_JOB, MAC_MEMORY_JOB])
 				jobs.jobs.push({ name, status: "completed", conclusion: "success" });
 			jobs.total_count = jobs.jobs.length;
 			const run = makeRun({ head_branch: "dev", run_attempt: 1 });
@@ -1234,6 +1231,11 @@ describe("release-ci-verify", () => {
 		}
 	});
 
+	it("requires the three platform builds before reusing CI for release", () => {
+		expect(REQUIRED_CORE_CI_JOBS).toEqual(expect.arrayContaining(["build", "tooling / bins-linux", "build-windows"]));
+		expect(REQUIRED_MAC_CI_JOBS).toContain(MAC_CORE_JOB);
+	});
+
 	it("expands the CI and reusable workflow job names to every required job", () => {
 		const ci = parse(fs.readFileSync(path.join(ROOT, ".github/workflows/ci.yml"), "utf8")) as {
 			jobs: Record<
@@ -1255,8 +1257,10 @@ describe("release-ci-verify", () => {
 		const derived: string[] = [];
 
 		// Static checks and both renderer shards.
-		expect(ci.jobs.static).toBeDefined();
-		derived.push(expandJobDisplayName(ci.jobs.static?.name, "static"));
+		for (const id of ["static", "build", "build-windows"]) {
+			expect(ci.jobs[id]).toBeDefined();
+			derived.push(expandJobDisplayName(ci.jobs[id].name, id));
+		}
 
 		const checkMatrix = ci.jobs.check?.strategy?.matrix?.include;
 		expect(Array.isArray(checkMatrix)).toBe(true);
@@ -1294,6 +1298,8 @@ describe("release-ci-verify", () => {
 		// mac-checks.yml runs two Clippy jobs and three jobs with unit tests.
 		expect(ci.jobs.mac?.uses).toBe("./.github/workflows/mac-checks.yml");
 		const macCallerName = expandJobDisplayName(ci.jobs.mac?.name, "mac");
+		expect(macChecks.jobs["mac-smoke"]).toBeDefined();
+		derived.push(`${macCallerName} / ${expandJobDisplayName(macChecks.jobs["mac-smoke"].name, "mac-smoke")}`);
 		const macNativeMatrix = macChecks.jobs.native?.strategy?.matrix?.include ?? [];
 		expect(macNativeMatrix).toHaveLength(5);
 		for (const item of macNativeMatrix) {
@@ -1301,7 +1307,7 @@ describe("release-ci-verify", () => {
 				`${macCallerName} / ${expandJobDisplayName(macChecks.jobs.native?.name, "native", { name: item.name })}`,
 			);
 		}
-		expect(REQUIRED_CI_JOBS).toHaveLength(24);
+		expect(REQUIRED_CI_JOBS).toHaveLength(27);
 		expect([...REQUIRED_CI_JOBS].sort()).toEqual([...derived].sort());
 	});
 
@@ -1322,7 +1328,9 @@ describe("release-ci-verify", () => {
 			match => JSON.parse(match[0]) as Leg,
 		);
 		const macLegs = macNative.strategy.matrix.include.map(leg => ({ ...leg, os: macNative["runs-on"] }));
-		expect(macLegs.map(leg => `mac / native (${leg.name})`).sort()).toEqual([...REQUIRED_MAC_CI_JOBS].sort());
+		expect(macLegs.map(leg => `mac / native (${leg.name})`).sort()).toEqual(
+			REQUIRED_MAC_CI_JOBS.filter(name => name !== MAC_CORE_JOB).sort(),
+		);
 
 		// An unsplit unit job also covers each crate once, but exceeded the Mac runner's 25-minute limit.
 		const release = yaml("workflows/release.yml").jobs;
@@ -1490,7 +1498,7 @@ describe("release-ci-verify", () => {
 			]) {
 				const payload = makeGreenJobs();
 				payload.jobs.push({
-					name: "mac / mac-smoke",
+					name: "mac / memory",
 					status: "completed",
 					conclusion: badConclusion as unknown as string,
 				});
@@ -1552,7 +1560,7 @@ describe("release-ci-verify", () => {
 	});
 
 	describe("verifyCiForSha", () => {
-		it("verifies a main push via paired green ci.yml (core) + mac-main.yml (macOS) runs on the exact SHA", async () => {
+		it("verifies a dev push via paired green ci.yml (core) + mac-main.yml (macOS) runs on the exact SHA", async () => {
 			const calls: string[] = [];
 			const coreJobs = REQUIRED_CORE_CI_JOBS.map(name => ({ name, status: "completed", conclusion: "success" }));
 			const macJobs = REQUIRED_MAC_CI_JOBS.map(name => ({ name, status: "completed", conclusion: "success" }));
@@ -1562,7 +1570,7 @@ describe("release-ci-verify", () => {
 					return new Response(
 						JSON.stringify({
 							total_count: 1,
-							workflow_runs: [makeRun({ id: 902, event: "push" })],
+							workflow_runs: [makeRun({ id: 902, event: "push", head_branch: "dev" })],
 						}),
 						{ status: 200 },
 					);
@@ -1574,7 +1582,9 @@ describe("release-ci-verify", () => {
 					return new Response(
 						JSON.stringify({
 							total_count: 1,
-							workflow_runs: [makeRun({ id: 903, path: MAC_MAIN_WORKFLOW_PATH, event: "push" })],
+							workflow_runs: [
+								makeRun({ id: 903, path: MAC_MAIN_WORKFLOW_PATH, event: "push", head_branch: "dev" }),
+							],
 						}),
 						{ status: 200 },
 					);
@@ -1595,7 +1605,10 @@ describe("release-ci-verify", () => {
 			const errFetch = (async (url: string) => {
 				if (url.includes("/actions/workflows/ci.yml/runs")) {
 					return new Response(
-						JSON.stringify({ total_count: 1, workflow_runs: [makeRun({ id: 902, event: "push" })] }),
+						JSON.stringify({
+							total_count: 1,
+							workflow_runs: [makeRun({ id: 902, event: "push", head_branch: "dev" })],
+						}),
 						{
 							status: 200,
 						},
@@ -1616,7 +1629,10 @@ describe("release-ci-verify", () => {
 			const missingMacFetch = (async (url: string) => {
 				if (url.includes("/actions/workflows/ci.yml/runs")) {
 					return new Response(
-						JSON.stringify({ total_count: 1, workflow_runs: [makeRun({ id: 902, event: "push" })] }),
+						JSON.stringify({
+							total_count: 1,
+							workflow_runs: [makeRun({ id: 902, event: "push", head_branch: "dev" })],
+						}),
 						{
 							status: 200,
 						},

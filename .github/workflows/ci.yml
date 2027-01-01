@@ -1,11 +1,9 @@
-# Checks for ordinary pushes to main, pull requests and on-demand diagnostics.
-# On release commits release.yml owns all three platforms. Use the local
-# `bun run check:contracts` before promotion. No dev dispatch is required.
+# Dev and integration candidates run Linux and Windows here and macOS in mac-main.yml.
+# On main, check all three here unless release.yml owns the push (package.json changed).
 #
 # The queue is managed by the workflow, not by whoever dispatches (.momo/rules/e2e-ci-windows.md › CI › The check
 # queue): each push branch has one run going and the newest waiting, a dispatch replaces its own older run, `gate`
 # (queue-gate.yml) cancels a commit's second identical run.
-# A push's macOS checks run separately in mac-main.yml so a runner wait does not delay the Linux and Windows verdict.
 #
 # Pull requests (including from forks) run only the Linux jobs with a read-only
 # token and no secrets; no job here uses `pull_request_target`.
@@ -32,7 +30,7 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('ci [{0}]', for
 
 on:
   push:
-    branches: [main]
+    branches: [dev, "omp/agent/dev-candidate-*", main]
     # Nothing a check reads: Markdown, the design docs and screenshots, the
     # license and third-party notice texts, the issue forms, the scheduled
     # checks' own workflows.
@@ -82,15 +80,10 @@ on:
         type: boolean
         default: false
 
-# Main: one run going and the newest push waiting. A push that finds a run going waits (cancel-in-progress false), and a
-# newer push replaces the one waiting, so main never holds more than two runs, no run is cancelled once it started and
-# a verdict arrives every run-length however fast pushes come (with one group for the branch and cancel-in-progress
-# true, each push killed the run before it and no commit ever got a verdict). A release commit (its jobs are all
-# skipped, release.yml checks it) cancels what runs and waits, so the runners it needs are free.
-# Other dispatches keep the newest run with their inputs.
+# One running and one pending push per branch. Dispatches replace runs with the same inputs.
 concurrency:
   group: ${{ github.event_name == 'push' && format('ci-{0}', github.ref_name) || format('ci-{0}-{1}', github.ref, format('{0}{1}{2}{3}{4}{5}{6}', inputs.batch && 'batch ' || '', inputs.mac && 'mac ' || '', inputs.e2e && 'e2e ' || '', inputs.install_check && 'install-check ' || '', inputs.win_e2e && format('win-e2e={0} ', inputs.win_e2e_grep) || '', inputs.installer_check && format('installer={0} ', inputs.legacy_tag) || '', inputs.win_update_from && format('running-update={0} ', inputs.win_update_from) || '')) }}
-  cancel-in-progress: "${{ (github.event_name != 'push' || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v'))) }}"
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions:
   contents: read
@@ -108,18 +101,37 @@ jobs:
       workflow: ci.yml
       force: ${{ inputs.force }}
 
-  # Pre-flight: the same blocking checks release.yml runs (types, biome, surface
-  # policy, vitest, macOS @smoke and `native`), in parallel on every push to main, so a release finds
-  # nothing red that a push did not already
-  # show. A `release: vX.Y.Z` push also starts release.yml, which runs them
-  # again before packaging, so the push run would only repeat them. A failed
-  # job writes its first error lines to its job summary (scripts/ci-failure.sh).
-  #
+  # Match release.yml's two-dot path filter over the whole push, including merges.
+  # paths-ignore would still run CI when package.json and any other file changed together.
+  main-paths:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ordinary: ${{ steps.route.outputs.ordinary }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: package.json
+          sparse-checkout-cone-mode: false
+      - id: route
+        env:
+          BASE: ${{ github.event.before }}
+        run: |
+          if git diff --quiet "$BASE" "$GITHUB_SHA" -- package.json; then
+            echo "ordinary=true" >> "$GITHUB_OUTPUT"
+          else
+            test "$?" = 1
+            echo "ordinary=false" >> "$GITHUB_OUTPUT"
+          fi
+
   # Types, biome, the surface policy, and a test in every fix commit of the push
   # or pull request (scripts/lint-fix-tests.mjs; the full history without blobs).
   static:
-    needs: gate
-    if: "!cancelled() && !inputs.win_update_from && (github.event_name != 'push' || (github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release: v')))"
+    needs: [gate, main-paths]
+    if: "!cancelled() && !inputs.win_update_from && (needs.main-paths.result == 'skipped' || needs.main-paths.outputs.ordinary == 'true')"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -162,8 +174,8 @@ jobs:
 
   # Run the same tooling suite as release.yml, alongside the renderer shards.
   tooling:
-    needs: gate
-    if: "!cancelled() && !inputs.win_update_from && (github.event_name != 'push' || (github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'release: v')))"
+    needs: [gate, main-paths]
+    if: "!cancelled() && !inputs.win_update_from && (needs.main-paths.result == 'skipped' || needs.main-paths.outputs.ordinary == 'true')"
     permissions:
       contents: read
       actions: read
@@ -172,8 +184,8 @@ jobs:
   # Keep the renderer matrix aligned with release.yml and release-ci-verify.mjs.
   check:
     name: check (${{ matrix.name }})
-    needs: gate
-    if: "!cancelled() && !inputs.win_update_from && (github.event_name != 'push' || (github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'release: v')))"
+    needs: [gate, main-paths]
+    if: "!cancelled() && !inputs.win_update_from && (needs.main-paths.result == 'skipped' || needs.main-paths.outputs.ordinary == 'true')"
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -210,8 +222,8 @@ jobs:
   build:
     outputs:
       e2e-ready: ${{ steps.e2e-out.outcome }}
-    needs: gate
-    if: "!cancelled() && !inputs.win_update_from && (github.event_name != 'push' || (github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release: v')))"
+    needs: [gate, main-paths]
+    if: "!cancelled() && !inputs.win_update_from && (needs.main-paths.result == 'skipped' || needs.main-paths.outputs.ordinary == 'true')"
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.e2e && 15 || 10 }}
     permissions:
@@ -243,15 +255,40 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+  # Ubuntu stages its workspace in tooling / bins-linux. mac / mac-smoke builds
+  # both the workspace and the bundle. Keep the Windows build independent of E2E.
+  build-windows:
+    needs: [gate, main-paths]
+    if: "!cancelled() && !inputs.win_update_from && (github.event_name == 'push' || inputs.batch) && (needs.main-paths.result == 'skipped' || needs.main-paths.outputs.ordinary == 'true')"
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - uses: ./.github/actions/install
+        with:
+          native: "true"
+      - run: bun run build
+      - if: failure()
+        shell: bash
+        run: bash scripts/ci-failure.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   # Momo's own Rust (native/momo): fmt (Linux), clippy and `cargo test` on
   # every OS it ships or tests on, as release.yml's `native`. A pull request runs
-  # the Linux leg alone, a push to main and a batch run add Windows (the job `if`
+  # the Linux leg alone, a push and a batch run add Windows (the job `if`
   # cannot read the matrix, so the list itself depends on the event); the macOS
   # leg is in mac-checks.yml with the other macOS jobs.
   native:
     name: native (${{ matrix.name }})
-    needs: gate
-    if: "!cancelled() && !inputs.win_update_from && (github.event_name != 'push' || (github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'release: v')))"
+    needs: [gate, main-paths]
+    if: "!cancelled() && !inputs.win_update_from && (needs.main-paths.result == 'skipped' || needs.main-paths.outputs.ordinary == 'true')"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     permissions:
@@ -273,10 +310,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # mac-main.yml calls the same checks on a push to main.
+  # Dev and candidate pushes use mac-main.yml's independent queue.
   mac:
-    needs: gate
-    if: "!cancelled() && github.event_name == 'workflow_dispatch' && inputs.mac"
+    needs: [gate, main-paths]
+    if: "!cancelled() && (needs.main-paths.outputs.ordinary == 'true' || (github.event_name == 'workflow_dispatch' && inputs.mac))"
     permissions:
       contents: read
       actions: read # the failure reports read this run's jobs
