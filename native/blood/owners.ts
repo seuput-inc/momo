@@ -1,4 +1,4 @@
-import { inBotRoot, replacementChat } from "../../src/shared/bot-row-owners";
+import { inBotRoot, registeredBotPath, replacementChat } from "../../src/shared/bot-row-owners";
 import { isNativeSessionId } from "../../src/shared/native-session";
 import type { Compare } from "./verify";
 
@@ -72,4 +72,5 @@ export function verifyOwners(compare: Compare) {
 		sessionAliases: Object.fromEntries(q.aliases.map(({ old, current }) => [old, current])),
 	});
 	compare("owner_alias", registries, q => replacementChat(registry(q), q.path, q) ?? null);
+	compare("owner_registered", registries, q => registeredBotPath(registry(q), q.path, q) ?? null);
 }
