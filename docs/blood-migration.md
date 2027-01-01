@@ -1060,3 +1060,12 @@ validation remain pending for the first integration candidate.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 4,403 | 177 | 138,392 |
+
+## Milestone 37
+
+[Bot ownership fixtures](../native/blood/owners.ts) compare synthetic paths
+with [bot-row-owners.ts](../src/shared/bot-row-owners.ts) in both host modes.
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| owner_root | inBotRoot | 1,386 | 70.27 | invert exact root match |

@@ -59,6 +59,7 @@ import { verifyLabels } from "./labels";
 import { verifyLayouts } from "./layouts";
 import { verifyMentions } from "./mentions";
 import { verifyMeter } from "./meter";
+import { verifyOwners } from "./owners";
 import { verifyPanes } from "./panes";
 import { verifyPictures } from "./pictures";
 import { verifyPreferences } from "./preferences";
@@ -818,6 +819,7 @@ compare("browser_notice", browserNotices, ({ specs, imports, missing }) =>
 verifyLayouts(compare);
 verifyMentions(compare);
 verifyMeter(compare);
+verifyOwners(compare);
 verifyPanes(compare);
 verifyGraph(compare);
 verifyGauges(compare);

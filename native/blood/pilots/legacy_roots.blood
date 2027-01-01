@@ -10,7 +10,7 @@ pub fn canonical(path: str) -> str {
     key
 }
 
-fn expand(path: str, bot: bool) -> Vec<str> {
+pub fn expand(path: str, bot: bool) -> Vec<str> {
     let key = canonical(path)
     let suffix = if bot { "/.momo/bots" } else { "/momo/chats" }
     let leaf = if bot { "bots" } else { "work" }
