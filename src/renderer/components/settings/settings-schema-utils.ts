@@ -55,6 +55,7 @@ const PROJECT_SOURCE_GATES: Readonly<Record<string, true>> = {
 	restrictedFoldersNotProject: true,
 	perCallModelAllowNotProject: true,
 	unpausedProvidersNotProject: true,
+	textToolCallsNotProject: true,
 	lspProjectConfigNotProject: true,
 	lspLocalBinariesNotProject: true,
 	lspWorkspaceDiagnosticsNotProject: true,

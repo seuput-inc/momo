@@ -59,16 +59,17 @@ export async function botWriteRefusal(
 		}
 	} else if (tool === "bash" || tool === "run_command") {
 		const command = (input as { command?: unknown } | undefined)?.command;
-		// Each mounted command reaches this guard again as its own call. A momo_ptc plan is JSON input to the
-		// registered host tool. Only the core validates its steps. No shell program may run alongside it.
-		if (tool === "bash" && (await toolCommandLine(input, session))?.every(name => momoControlTool(name, session)))
-			return undefined;
 		const refusal =
 			typeof command === "string" && command.includes("momo_")
 				? `${POLICY.refusal} ${TOOL_COMMAND_HINT}`
 				: POLICY.refusal;
+		if (typeof command !== "string") return refusal;
+		// Stock 19.9.1 accepts quoted literals. Bot tool commands still require --json @file
+		// for these characters, including $from in a plan. Only the core validates plan steps.
+		if (tool === "bash" && (await toolCommandLine(input, session))?.every(name => momoControlTool(name, session)))
+			return /[<>`$]/.test(command) ? refusal : undefined;
 		// cmd.exe does not group single-quoted arguments. Require cross-shell quoting on Windows.
-		if (typeof command !== "string" || (process.platform === "win32" && command.includes("'"))) return refusal;
+		if (process.platform === "win32" && command.includes("'")) return refusal;
 		if (POLICY.restartSelf.includes(command)) {
 			return input &&
 				typeof input === "object" &&

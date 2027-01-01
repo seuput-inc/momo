@@ -125,6 +125,13 @@ describe("a bot chat's Momo tool commands", () => {
 		}
 	});
 
+	it("requires file input for restricted characters even when stock accepts them as literals", async () => {
+		for (const value of ["$from", "`date`", "<", ">"]) {
+			const command = `momo_sessions && momo_item --action add --title '${value}'`;
+			expect(await bash(command, toolCommandSession([command], HOST))).toContain(POLICY.refusal);
+		}
+	});
+
 	it("refuses a line of tool commands that reaches any other tool, or a momo_* tool the core did not register", async () => {
 		for (const command of OTHER_TOOLS) expect(await bash(command), command).toContain(POLICY.refusal);
 		expect(await bash(PLAN, toolCommandSession([PLAN], ["momo_sessions"]))).toContain(POLICY.refusal);
