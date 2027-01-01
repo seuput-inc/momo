@@ -1136,7 +1136,7 @@
     {
       "name": "momo_bot",
       "label": "Momo bot",
-      "description": "Manage bots. home_chat and new_chat share one Home.\noffer needs owner approval on its card. create makes a folder without messaging and asks first if agent session management is off. rename moves only default folders to free paths. pause holds messages and blocks sends until resume. set changes model, routine approvals, stale_days and reach. Only the owner deletes bots or sets chat approvals.\nhand sets Home as a session's opener. Emergency restart_self interrupts and reloads only this bot chat. If MCP fails use MOMO_CLI_COMMAND bot restart-self. In bot chats use connectors for access, reply with the supplied handle and offer_connector for the owner's Connect card. See skill://momo/references/bots.md.",
+      "description": "Manage bots. home_chat and new_chat share one Home.\noffer needs owner approval on its card. create makes a folder without messaging and asks first if agent session management is off. rename moves only default folders to free paths. pause holds messages and blocks sends until resume. set changes model, routine approvals, stale_days and reach. Only the owner deletes bots or sets chat approvals.\nhand sets Home as a session's opener. Emergency restart_self interrupts and reloads only this bot chat. If MCP fails use MOMO_CLI_COMMAND bot restart-self. In bot chats use connectors (access), reply and offer_connector. See skill://momo/references/bots.md.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1201,7 +1201,7 @@
           },
           "session": {
             "type": "string",
-            "description": "hand target. Saved id (momo_sessions or message \"session\", stable across devices/restarts), local tab id (old ids still work here) or title. Unique prefixes work. Ambiguous matches fail."
+            "description": "hand target. Saved id (momo_sessions or message \"session\", stable across devices/restarts), local tab id (old ids still work here) or title. Prefixes must be unique."
           },
           "text": {
             "type": "string",

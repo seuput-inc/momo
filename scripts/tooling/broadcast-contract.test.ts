@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import web from "../../native/momo/crates/remote/src/web/desktop-policy.json";
+import { AGENT_CONTROL_APP } from "../../src/shared/agent-control";
 import { IPC_EVENTS } from "../../src/shared/ipc-types";
 
 const crates = join(__dirname, "../../native/momo/crates");
@@ -52,7 +53,9 @@ function producers() {
 				for (const [, arg] of code.matchAll(/(?:\(self\.tell\)|\btell)\(\s*(SSH_\w+),/g))
 					broadcast.add(channel(arg));
 			}
-			for (const [, arg] of code.matchAll(/pages::send\(\s*&(?:\[[^\]]+\]|\w+),\s*("[^"]+"|[A-Z_0-9]+)\s*,/g)) {
+			// A targeted push can select its windows inline, as in &app_windows(ctx, tab, event)?.
+			const send = /pages::send\(\s*&(?:\[[^\]]+\]|[\w:]+(?:\([^();]*\)\??)?)\s*,\s*("[^"]+"|[A-Z_0-9]+)\s*,/g;
+			for (const [, arg] of code.matchAll(send)) {
 				targeted.add(channel(arg));
 			}
 			// Item and room feeds select either the calling window or one paired socket.
@@ -66,6 +69,7 @@ function producers() {
 
 it("admits exactly the broadcasts produced by the core and declares every page push", () => {
 	const { broadcast, targeted, desktop, tabKeys } = producers();
+	expect(targeted).toContain(AGENT_CONTROL_APP);
 	expect(allowed.sort()).toEqual([...broadcast].sort());
 	// Disk care and updates deliver their web copies separately. Pairing
 	// administration, this computer's profiles and VM recipes stay local.
