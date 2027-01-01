@@ -1,5 +1,5 @@
 import { accountListProvider, accountProviderKey } from "../../src/shared/account-provider";
-import { endpointOf, modelTabOf, type RegisteredAccount } from "../../src/shared/accounts";
+import { accountModelKey, endpointOf, modelTabOf, type RegisteredAccount } from "../../src/shared/accounts";
 import { type BackendId, DIRECT_API_PROVIDERS, PROVIDER_CLI_KINDS } from "../../src/shared/agent-backends";
 import aliases from "../momo/crates/agent/src/accounts/provider-aliases.json";
 import type { Compare } from "./verify";
@@ -57,6 +57,11 @@ export function verifyRoutes(compare: Compare) {
 		const account = registered(destination);
 		return { endpoint: endpointOf(account) ?? null, tab: modelTabOf(account, provider) };
 	});
+	const models = ["default", "auto", "nova", '별/"x"\\y\n'].flatMap(id =>
+		[null, "", "openai-codex"].map(subProvider => ({ id, provider: "google", subProvider })),
+	);
+	const keys = destinations.flatMap(destination => models.map(model => ({ destination, model, aliases })));
+	compare("route_model", keys, ({ destination, model }) => accountModelKey(registered(destination), model));
 }
 
 function registered({
