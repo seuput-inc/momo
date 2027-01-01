@@ -1847,6 +1847,7 @@ mod tests {
     #[test]
     fn the_chat_says_its_owners_turns_and_who_started_its_last_turn_with_quotes_and_pastes_cut() {
         let said = |role: &str, content: &str| HistoryMessage {
+            attribution: None,
             role: role.into(),
             content: content.into(),
         };

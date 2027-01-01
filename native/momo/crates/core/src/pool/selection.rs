@@ -580,7 +580,14 @@ fn history_message(row: &Value) -> Option<HistoryMessage> {
             .to_owned(),
         _ => return None,
     };
-    (!content.is_empty()).then_some(HistoryMessage { role, content })
+    (!content.is_empty()).then_some(HistoryMessage {
+        attribution: (role == "user"
+            && (row["attribution"] == "agent"
+                || (row["role"] == "custom" && row.get("attribution").is_none())))
+        .then(|| "agent".into()),
+        role,
+        content,
+    })
 }
 
 /// Same compact transcript as the switch handoff. Tool results, thoughts, images and
@@ -615,6 +622,7 @@ fn quota_prompt(row: &Value) -> Option<HistoryMessage> {
     if row["role"] == "compactionSummary" {
         let summary = row["summary"].as_str()?.trim();
         return (!summary.is_empty()).then(|| HistoryMessage {
+            attribution: None,
             role: "assistant".into(),
             content: format!("Conversation summary: {summary}"),
         });
@@ -629,6 +637,7 @@ fn quota_prompt(row: &Value) -> Option<HistoryMessage> {
                 })
         });
         image.then(|| HistoryMessage {
+            attribution: None,
             role: "user".into(),
             content: "[Image]".into(),
         })
@@ -915,6 +924,7 @@ impl<'a> Change<'a> {
             .collect::<std::collections::BTreeSet<_>>();
         if !tools.is_empty() {
             snapshot.push(HistoryMessage {
+                attribution: None,
                 role: "assistant".into(),
                 content: format!(
                     "Completed tool calls: {}",
@@ -3575,6 +3585,23 @@ pub(super) mod tests {
         assert_eq!(kept[0].content, "4");
         assert_eq!(kept[38].role, "user");
         assert_eq!(kept[38].content, "question");
+        assert_eq!(kept[38].attribution.as_deref(), Some("agent"));
+        for (row, expected) in [
+            (
+                json!({"role":"user","content":"question","attribution":"agent"}),
+                Some("agent"),
+            ),
+            (json!({"role":"user","content":"question"}), None),
+            (
+                json!({"role":"custom","customType":"momo.mail","content":"question","attribution":"user"}),
+                None,
+            ),
+        ] {
+            assert_eq!(
+                history_message(&row).unwrap().attribution.as_deref(),
+                expected
+            );
+        }
         assert_eq!(kept[39].content, "one\ntwo");
     }
 
@@ -4321,10 +4348,10 @@ pub(super) mod tests {
                         item["initialHistory"],
                         json!([
                             {"role":"user","content":"unsaved handoff"},
-                            {"role":"user","content":"early report"},
+                            {"role":"user","content":"early report","attribution":"agent"},
                             {"role":"user","content":"question"},
                             {"role":"assistant","content":"answer"},
-                            {"role":"user","content":"late report"}
+                            {"role":"user","content":"late report","attribution":"agent"}
                         ])
                     );
                     super::super::ctx_of(id)

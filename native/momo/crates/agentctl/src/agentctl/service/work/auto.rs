@@ -126,7 +126,31 @@ pub(super) struct SavedEnding {
     pub ending: TranscriptEnding,
 }
 
+/// A missing transcript cannot clear a worker, even when the tab has no live typing mark.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WorkerInput {
+    Protected,
+    Unknown,
+    Automated,
+}
+
+impl WorkerInput {
+    pub(super) fn protected(self) -> bool {
+        self != Self::Automated
+    }
+}
+
 impl SavedEnding {
+    pub(super) fn input(&self) -> WorkerInput {
+        if self.empty {
+            WorkerInput::Unknown
+        } else if self.ending.person_prompted {
+            WorkerInput::Protected
+        } else {
+            WorkerInput::Automated
+        }
+    }
+
     pub(super) fn closed_by(&self, otherwise: &'static str) -> &'static str {
         if self.ending.stop_reason.as_deref() == Some("stop")
             && !matches!(
@@ -1131,11 +1155,7 @@ impl AgentControl {
         }
         if tab.restored && tab.last_run.is_none() && !self.mailbox.knows(&tab.tab_id) {
             let saved = self.saved_ending(tab).await;
-            if saved.empty
-                || saved.ending.person_prompted
-                || saved.ending.waiting
-                || !saved.ending.replied
-            {
+            if saved.input().protected() || saved.ending.waiting || !saved.ending.replied {
                 return Ok(false);
             }
             self.mailbox.seed(&tab.tab_id, saved.dispatch);
@@ -1510,7 +1530,7 @@ impl AgentControl {
                 && saved.ending.last.as_deref() == Some(answer)
                 && saved.ending.replied
                 && !saved.ending.waiting
-                && !saved.ending.person_prompted
+                && !saved.input().protected()
                 && saved.ending.stop_reason.as_deref() == Some("stop");
         }
         delivered
@@ -1572,9 +1592,9 @@ impl AgentControl {
         // Asleep tabs already supplied their entire history. A failed read is
         // not evidence that nobody typed into a restored session.
         let restored_touched = tab.restored
-            && (((asleep || tab.last_run.is_none())
-                && transcript.as_ref().is_none_or(|read| read.empty))
-                || ending.as_ref().is_some_and(|e| e.person_prompted));
+            && transcript.as_ref().is_none_or(|read| {
+                read.input().protected() && (!read.empty || asleep || tab.last_run.is_none())
+            });
         let saved_done = tab.restored
             && !self.mailbox.knows(&tab.tab_id)
             && match (
@@ -1842,7 +1862,7 @@ impl AgentControl {
         // report on a catalog read. Asleep tabs supplied it in auto_close_facts.
         if tab.restored && tab.status != TabStatus::Asleep {
             let saved = self.saved_ending(tab).await;
-            if saved.empty || saved.ending.person_prompted || saved.ending.waiting {
+            if saved.input().protected() || saved.ending.waiting {
                 return Ok(());
             }
         }

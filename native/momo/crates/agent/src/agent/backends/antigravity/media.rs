@@ -475,6 +475,7 @@ fn as_text(
     };
     text.truncate(text.trim_end().len());
     (!text.is_empty()).then(|| HistoryMessage {
+        attribution: None,
         role: role.to_owned(),
         content: text,
     })
@@ -901,10 +902,12 @@ mod tests {
     fn agy_account_handoff_budgets_the_same_layout_as_other_cli_backends() {
         let history = vec![
             HistoryMessage {
+                attribution: None,
                 role: "user".into(),
                 content: "한".repeat(60_000),
             },
             HistoryMessage {
+                attribution: None,
                 role: "assistant".into(),
                 content: "마지막 답변📎".into(),
             },

@@ -255,6 +255,7 @@ pub(super) async fn suggest_posts(
         .messages
         .iter()
         .map(|post| crate::agent::types::HistoryMessage {
+            attribution: None,
             role: if post.author == "owner" {
                 "user"
             } else {

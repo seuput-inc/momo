@@ -10416,6 +10416,7 @@ done"#;
             first
                 .initial_history
                 .push(crate::agent::types::HistoryMessage {
+                    attribution: None,
                     role: "user".into(),
                     content: "Blocked report from worker".into(),
                 });

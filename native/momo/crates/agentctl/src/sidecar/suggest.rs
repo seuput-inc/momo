@@ -743,6 +743,7 @@ mod tests {
         pairs
             .iter()
             .map(|(role, content)| HistoryMessage {
+                attribution: None,
                 role: (*role).to_owned(),
                 content: (*content).to_owned(),
             })

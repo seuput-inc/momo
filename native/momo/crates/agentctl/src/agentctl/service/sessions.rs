@@ -526,12 +526,9 @@ impl AgentControl {
             && tab.device.is_none()
             && let Some(path) = tab.session_path.as_deref()
         {
-            let messages = self.transcript(tab, true);
-            parts.extend(
-                self.work_facts(path, tab.user_touched, messages)
-                    .await
-                    .map(Session),
-            );
+            parts.push(Session(
+                self.work_facts(Some(tab), &self.tab_row(tab, path)).await,
+            ));
         }
         // The saved id is the session's on every computer and across relaunches; the tab id is this app's, this launch.
         let saved = saved_id_of_path(tab.session_path.as_deref());
@@ -706,9 +703,7 @@ impl AgentControl {
                             .as_ref()
                             .map_or_else(String::new, |pace| format!("; {}", pace_short(pace)));
                         let facts = if folder.is_some() && row.device.is_none() {
-                            let messages =
-                                async { self.host.stored_messages(row).await.unwrap_or_default() };
-                            self.work_facts(&row.path, false, messages).await
+                            Some(self.work_facts(live.as_ref(), row).await)
                         } else {
                             None
                         };

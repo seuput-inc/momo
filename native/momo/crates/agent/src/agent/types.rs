@@ -642,6 +642,9 @@ impl ResumeHandle {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryMessage {
+    /// Local provenance accompanies the text across account changes. Never included in a provider prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<String>,
     pub role: String,
     pub content: String,
 }
@@ -827,6 +830,10 @@ pub struct TurnAttachment {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnInput {
+    /// Local receipt for a worker instruction accepted inside an existing turn.
+    /// A steer does not own the running turn's ID.
+    #[serde(skip)]
+    pub steer_dispatch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -922,6 +929,7 @@ impl TurnInput {
             live_memory_patch: None,
             room_roster: None,
             bot_work: None,
+            steer_dispatch: None,
             capabilities_start: None,
             turn_context_start: None,
             speed: None,

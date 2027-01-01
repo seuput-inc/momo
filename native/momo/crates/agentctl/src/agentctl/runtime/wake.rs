@@ -32,7 +32,7 @@ use super::activity::{Activity, ActivityKind, Outcome};
 use super::{Runtime, runtime_of};
 use crate::agent::{HarnessCapability, TurnPermissionScope};
 use crate::agentctl::journal::mail_outbox::{OutboxMail, WAKE_SCOPE_FIELD, WAKE_UNSCOPED};
-use crate::agentctl::rules::mail::{Mail, MailDelivery, MailKind, mail_details, mail_text};
+use crate::agentctl::rules::mail::{Mail, MailDelivery, mail_details, mail_text};
 use crate::agentctl::service::fail::{Fail, R};
 use crate::agentctl::service::host::{Deadline, HostState, for_session};
 use crate::agentctl::service::turn_scope::{ScopeAsk, ScopeRelease, ScopedTurn, TurnEnd};
@@ -392,18 +392,14 @@ impl Runtime {
         {
             wake.tab_id = Some(tab.clone());
         }
-        let id = format!("wake-{run_id}");
-        let mut mail = Mail::new(
-            &id,
-            "momo",
+        let mail = Mail::wake(
+            run_id,
             from_title,
             existing.as_deref().unwrap_or(""),
-            MailKind::Note,
             text,
             self.control.now(),
         );
-        mail.instruction =
-            Some("One of your routines started this turn: act on it now.".to_owned());
+        let id = mail.id.clone();
         let (content, mut details) = (mail_text(&mail), mail_details(&mail));
         if let Some(bot) = &upkeep {
             // The scope and the wake-up reach the tab together, or neither does.
