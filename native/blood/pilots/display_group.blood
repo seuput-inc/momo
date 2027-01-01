@@ -1,0 +1,24 @@
+namespace pilots.display_group
+
+@derive(std.Json)
+struct Input { window: pilots.usage_window.Window, separator: str = " " }
+
+fn label(q: Input) -> str {
+    let period = pilots.display_period.period(q.window)
+    let group = q.window.group ?? ""
+    if group.is_empty() { return period }
+    "${group}${q.separator}${period}"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, str>(label)?
+}
+
+test "default separator" {
+    let w = pilots.usage_window.Window { id: "x", group: .Some("A") }
+    assert label(Input { window: w }) == "A x"
+}
+test "empty group omits separator" {
+    let w = pilots.usage_window.Window { id: "x", group: .Some("") }
+    assert label(Input { window: w, separator: " / " }) == "x"
+}

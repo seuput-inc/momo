@@ -1392,3 +1392,4 @@ fixtures compare usage translation requests with
 | display_status | refreshFailedKey | 495 | 24.28 | miss OMP updates |
 | display_reason | failureText | 1,485 | 36.09 | alter versioned update key |
 | display_period | windowLengthLabel | 240 | 27.76 | swap model fallback |
+| display_group | windowLabel | 6,720 | 30.29 | invert group presence |

@@ -11,6 +11,7 @@ export async function verifyOverview(compare: Compare) {
 		refreshFailedKey,
 		resetCompact,
 		windowLengthLabel,
+		windowLabel,
 		windowPools,
 	} = await import("../../src/renderer/components/usage/usage-display");
 	const shares = new Set([0, -1, 1, 1.25, 10]);
@@ -118,4 +119,10 @@ export async function verifyOverview(compare: Compare) {
 	);
 	const translate = (key: string) => "@" + key;
 	compare("display_period", periods, window => windowLengthLabel(window, translate));
+	const labels = periods.flatMap(period =>
+		groups.flatMap(group =>
+			[undefined, "", " · ", "\n"].map(separator => ({ window: { ...period, group }, separator })),
+		),
+	);
+	compare("display_group", labels, ({ window, separator }) => windowLabel(window, translate, separator));
 }
