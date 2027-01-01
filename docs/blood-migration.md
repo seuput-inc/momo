@@ -1542,3 +1542,12 @@ One of two heavy slots was in use at startup with no queue and 8.6 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 3,730 | 267 | 280,293 |
+
+## Milestone 55
+
+[Family fixtures](../native/blood/families.ts) compare sidebar state and
+counts with [sidebar-family.ts](../src/renderer/components/layout/sidebar/sidebar-family.ts).
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| family_status | openedChildStatus | 32 | 28.29 | invert waiting flag |
