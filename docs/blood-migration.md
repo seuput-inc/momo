@@ -1470,3 +1470,4 @@ inputs for [terminal import](../src/renderer/lib/terminal-import.ts) and
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | config_hex | normalizeHex | 4,161 | 27.12 | invert hash detection |
+| config_ghostty | parseGhosttyConfig | 440 | 33.84 | disable single quotes |

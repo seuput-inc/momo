@@ -1,4 +1,4 @@
-import { normalizeHex } from "../../src/renderer/lib/terminal-import";
+import { normalizeHex, parseGhosttyConfig } from "../../src/renderer/lib/terminal-import";
 import type { Compare } from "./verify";
 export function verifyTermfiles(compare: Compare) {
 	const digits = "0123456789aBcDeF";
@@ -23,4 +23,12 @@ export function verifyTermfiles(compare: Compare) {
 		[...colors, ...samples.flatMap(v => [v, "#" + v, "##" + v, "　#" + v + "\r", " # " + v])],
 		normalizeHex,
 	);
+	const keys = ["", " #ignore", "color0", "font_size", "a-b", "9", "-", "한글", "a.b", "a b", "_"];
+	const values = ["", "#AbC", "a=b", "''", '"a=b"', "'a\"", "한 글", '"a\rb"', "'a\u2028b'", "　x　"];
+	const configs = keys.flatMap(key =>
+		values.flatMap(value =>
+			["=", " = ", " ", "\t"].map(sep => "# demo\r\n　" + key + sep + value + "\r\n  \\more\ncolor0=1\ncolor0=2"),
+		),
+	);
+	compare("config_ghostty", configs, text => parseGhosttyConfig(text).map(([key, value]) => ({ key, value })));
 }
