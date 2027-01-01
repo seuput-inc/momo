@@ -1701,3 +1701,13 @@ One of two heavy slots was in use with 17 jobs waiting and 16 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 17,091 | 297 | 382,140 |
+
+## Milestone 61
+
+[Order fixtures](../native/blood/orders.ts) exercise
+[project order](../src/renderer/lib/project-order.ts) and
+[device order](../src/renderer/lib/device-order.ts).
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| order_drag | reorderProjects | 942 | 46.57 | clear unchanged lists |

@@ -1,0 +1,23 @@
+import { reorderProjects } from "../../src/renderer/lib/project-order";
+import type { Compare } from "./verify";
+export function verifyOrders(compare: Compare) {
+	const ids = ["", "a", "한", "🚀"];
+	const lists: string[][] = [[]];
+	for (const a of ids) {
+		lists.push([a]);
+		for (const b of ids) {
+			lists.push([a, b]);
+			for (const c of ids) lists.push([a, b, c]);
+		}
+	}
+	lists.push(
+		["local", "host\n/a", "/a", "host\n/a"],
+		["\n", "x\r", "a\nb\nc", "x\r\ny"],
+		["0", "01", "__proto__", "a", "A"],
+	);
+	const candidates = lists.map(keys => ({ keys, targets: [...new Set([...keys, "missing"])] }));
+	const drags = candidates.flatMap(({ keys, targets }) =>
+		targets.flatMap(active => targets.map(over => ({ keys, active, over }))),
+	);
+	compare("order_drag", drags, ({ keys, active, over }) => reorderProjects(keys, active, over));
+}

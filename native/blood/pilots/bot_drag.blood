@@ -1,7 +1,7 @@
 namespace pilots.bot_drag
 
 @derive(std.Json)
-struct Drag { keys: Vec<str>, active: str, over: str }
+pub struct Drag { keys: Vec<str>, active: str, over: str }
 
 pub fn position(keys: Vec<str>, key: str) -> u64 {
     for i in 0..keys.len() {
@@ -10,7 +10,7 @@ pub fn position(keys: Vec<str>, key: str) -> u64 {
     keys.len()
 }
 
-fn reorder(q: Drag) -> Option<Vec<str>> {
+pub fn reorder(q: Drag) -> Option<Vec<str>> {
     let start = position(q.keys, q.active)
     let end = position(q.keys, q.over)
     if start == end || start == q.keys.len() || end == q.keys.len() { return .None }

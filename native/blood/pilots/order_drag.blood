@@ -1,0 +1,16 @@
+namespace pilots.order_drag
+
+pub fn projects(q: pilots.bot_drag.Drag) -> Vec<str> {
+    pilots.bot_drag.reorder(q) ?? q.keys.clone()
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.bot_drag.Drag, Vec<str>>(projects)?
+}
+
+test "missing target keeps order" {
+    assert projects(pilots.bot_drag.Drag { keys: ["a"], active: "a", over: "b" }) == ["a"]
+}
+test "first duplicate moves" {
+    assert projects(pilots.bot_drag.Drag { keys: ["a", "b", "a"], active: "a", over: "b" }) == ["b", "a", "a"]
+}
