@@ -1620,3 +1620,12 @@ One of two heavy slots was in use with 19 jobs waiting and 16 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 8,744 | 282 | 299,027 |
+
+## Milestone 58
+
+[Color fixtures](../native/blood/colors.ts) compare the helpers in
+[theme-color.ts](../src/renderer/lib/theme-color.ts).
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| color_alpha | withAlpha | 5,439 | 42.01 | repeat red for green |

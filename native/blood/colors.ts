@@ -1,4 +1,4 @@
-import { flatten, hexToRgb, hue, mix, rgbToHex } from "../../src/renderer/lib/theme-color";
+import { flatten, hexToRgb, hue, mix, rgbToHex, withAlpha } from "../../src/renderer/lib/theme-color";
 import type { Compare } from "./verify";
 
 function outcome<T>(compute: () => T) {
@@ -77,4 +77,8 @@ export function verifyColors(compare: Compare) {
 		for (const base of ["#111", " #FfAA00 ", "bad"]) layers.push({ color, base });
 	}
 	compare("color_flatten", layers, ({ color, base }) => outcome(() => flatten(color, base)));
+	const opacity = [...palette, ...wrapped, ...invalid].flatMap(hex =>
+		[-0.1, 0, 1e-7, 0.125, 0.5, 1, 1.2].map(alpha => ({ hex, alpha: String(alpha) })),
+	);
+	compare("color_alpha", opacity, ({ hex, alpha }) => outcome(() => withAlpha(hex, Number(alpha))));
 }
