@@ -1473,3 +1473,19 @@ inputs for [terminal import](../src/renderer/lib/terminal-import.ts) and
 | config_ghostty | parseGhosttyConfig | 440 | 33.84 | disable single quotes |
 | config_kitty | parseKittyConfig | 490 | 27.38 | exclude underscore from keys |
 | config_source | sourceOf | 470 | 34.95 | ignore single-character keys |
+| config_palette | withPalette | 820 | 30.76 | fall back to background for cursor |
+
+The color cases include all 4,096 three-digit RGB combinations as strings.
+Parser comparisons preserve entry order and duplicates. Source selection
+uses synthetic filenames and contents, without reading settings or parsing
+Warp YAML. Palette comparisons project 16 ordered ANSI slots, background,
+foreground, cursor, cursor accent and selection background. No live terminal
+or device storage is involved.
+
+One job was waiting for the write volume at startup with 10.0 GB free.
+The queue grew to two before implementation.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 6,381 | 257 | 269,805 |

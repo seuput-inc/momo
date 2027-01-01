@@ -1,3 +1,4 @@
+import { TERMINAL_ANSI_KEYS, withPalette } from "../../src/renderer/lib/terminal-appearance";
 import { normalizeHex, parseGhosttyConfig, parseKittyConfig, sourceOf } from "../../src/renderer/lib/terminal-import";
 import type { Compare } from "./verify";
 export function verifyTermfiles(compare: Compare) {
@@ -62,5 +63,48 @@ export function verifyTermfiles(compare: Compare) {
 		"config_source",
 		names.flatMap(name => probes.map(content => ({ name, content }))),
 		({ name, content }) => sourceOf(content, name),
+	);
+	const masks = [0, 65535, 0xaaaa, 0x5555, ...TERMINAL_ANSI_KEYS.map((_, i) => 1 << i)];
+	const base = {
+		background: "#000000",
+		foreground: "#ffffff",
+		cursor: "#111111",
+		cursorAccent: "#222222",
+		selectionBackground: "#334455",
+	};
+	const themes = masks.map(mask => ({
+		...base,
+		ansi: TERMINAL_ANSI_KEYS.map((_, i) => (mask & (1 << i) ? "#11223" + i.toString(16) : null)),
+	}));
+	const palettes = [
+		null,
+		...masks.flatMap(mask =>
+			[undefined, "#123456"].map(cursor => ({
+				background: "#101010",
+				foreground: "#fafafa",
+				cursor,
+				ansi: TERMINAL_ANSI_KEYS.map((_, i) => (mask & (1 << i) ? "#77889" + i.toString(16) : null)),
+			})),
+		),
+	];
+	const ansi = (slots: (string | null)[]) =>
+		Object.fromEntries(slots.flatMap((color, i) => (color ? [[TERMINAL_ANSI_KEYS[i], color]] : [])));
+	compare(
+		"config_palette",
+		themes.flatMap(theme => palettes.map(palette => ({ theme, palette }))),
+		({ theme, palette }) => {
+			const result = withPalette(
+				{ ...base, ...ansi(theme.ansi) },
+				palette && { ...palette, name: "demo", ansi: ansi(palette.ansi) },
+			);
+			return {
+				background: result.background,
+				foreground: result.foreground,
+				cursor: result.cursor,
+				cursorAccent: result.cursorAccent,
+				selectionBackground: result.selectionBackground,
+				ansi: TERMINAL_ANSI_KEYS.map(key => result[key] ?? null),
+			};
+		},
 	);
 }
