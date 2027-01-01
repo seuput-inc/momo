@@ -1,0 +1,33 @@
+namespace pilots.key_newline
+
+@derive(std.Json)
+struct Input { sequence: Vec<pilots.key_hardware.Event>, touch: bool, enterSends: bool }
+
+@derive(Copy, std.Json)
+struct State { seen: bool, newline: bool }
+
+fn history(q: Input) -> Vec<State> {
+    let state = State { seen: false, newline: q.touch && !q.enterSends }
+    let out: Vec<State> = [state]
+    for e in q.sequence {
+        if pilots.key_hardware.hardware(e) {
+            state = State { seen: true, newline: false }
+        }
+        out.push(state)
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Vec<State>>(history)?
+}
+
+test "a later plain key does not clear hardware evidence" {
+    let states = history(Input { touch: true, enterSends: false, sequence: [
+        pilots.key_hardware.Event { key: "Tab" }, pilots.key_hardware.Event { key: "a" },
+    ] })
+    assert states[0].newline && states[2].seen && !states[2].newline
+}
+test "mobile send setting" {
+    assert !history(Input { touch: true, enterSends: true, sequence: [] })[0].newline
+}

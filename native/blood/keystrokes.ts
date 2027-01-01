@@ -1,4 +1,10 @@
-import { isHardwareKey } from "../../src/renderer/lib/hardware-keyboard";
+import {
+	composerEnterNewline,
+	hasHardwareKeyboard,
+	isHardwareKey,
+	noteHardwareKey,
+	resetHardwareKeyboardForTests,
+} from "../../src/renderer/lib/hardware-keyboard";
 import type { Compare } from "./verify";
 
 export function verifyKeystrokes(compare: Compare) {
@@ -50,4 +56,35 @@ export function verifyKeystrokes(compare: Compare) {
 	}));
 	const events = names.flatMap(key => flags.map(mods => ({ key, ...mods })));
 	compare("key_hardware", events, isHardwareKey);
+	const switches = [false, true];
+	const probes = events.filter(e => ["a", "Enter", "Dead", "Tab", "Backspace", "Process"].includes(e.key));
+	const plain = { key: "Enter", ...flags[0] };
+	const sequences = [
+		[],
+		...probes.flatMap(event => [
+			[event, plain],
+			[plain, event, plain],
+		]),
+	];
+	compare(
+		"key_newline",
+		sequences.flatMap(sequence =>
+			switches.flatMap(touch => switches.map(enterSends => ({ sequence, touch, enterSends }))),
+		),
+		({ sequence, touch, enterSends }) => {
+			resetHardwareKeyboardForTests();
+			try {
+				const state = () => ({ seen: hasHardwareKeyboard(), newline: composerEnterNewline(touch, enterSends) });
+				return [
+					state(),
+					...sequence.map(event => {
+						noteHardwareKey(event);
+						return state();
+					}),
+				];
+			} finally {
+				resetHardwareKeyboardForTests();
+			}
+		},
+	);
 }

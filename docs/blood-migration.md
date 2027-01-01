@@ -1284,3 +1284,4 @@ Seven heavy jobs were waiting at startup with about 13 GiB free.
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | key_hardware | isHardwareKey | 2,208 | 29.80 | reject two-digit function keys |
+| key_newline | noteHardwareKey and composerEnterNewline | 772 | 29.94 | invert touch send preference |
