@@ -1933,3 +1933,4 @@ a disposable copy before the original passes.
 | route_provider | accountProviderKey and accountListProvider | 310 | 50.14 | group the raw Antigravity id | 34 |
 | route_tab | endpointOf and modelTabOf | 700 | 46.87 | retain the last slash of a slash-only address | 70 |
 | route_model | accountModelKey and modelListKey | 1,200 | 43.13 | scope nova instead of auto | 300 |
+| route_role | roleModelKey | 264 | 52.04 | use the saved id after catalog resolution | 42 |

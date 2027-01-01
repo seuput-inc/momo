@@ -1,5 +1,12 @@
 import { accountListProvider, accountProviderKey } from "../../src/shared/account-provider";
-import { accountModelKey, endpointOf, modelTabOf, type RegisteredAccount } from "../../src/shared/accounts";
+import {
+	type AccountModelDescriptor,
+	accountModelKey,
+	endpointOf,
+	modelTabOf,
+	type RegisteredAccount,
+	roleModelKey,
+} from "../../src/shared/accounts";
 import { type BackendId, DIRECT_API_PROVIDERS, PROVIDER_CLI_KINDS } from "../../src/shared/agent-backends";
 import aliases from "../momo/crates/agent/src/accounts/provider-aliases.json";
 import type { Compare } from "./verify";
@@ -62,6 +69,48 @@ export function verifyRoutes(compare: Compare) {
 	);
 	const keys = destinations.flatMap(destination => models.map(model => ({ destination, model, aliases })));
 	compare("route_model", keys, ({ destination, model }) => accountModelKey(registered(destination), model));
+	const nova: AccountModelDescriptor = {
+		id: "nova",
+		name: "Nova",
+		provider: "google",
+		aliases: ["star", "default"],
+		reasoningEfforts: ["low", "high"],
+	};
+	const stock: BackendId = { kind: "omp" };
+	const cli: BackendId = { kind: "provider_cli", provider: "codex" };
+	const accounts = [
+		{
+			id: "stock",
+			destination: { backend: stock },
+			cachedModels: [
+				{ id: "moon", name: "Moon", provider: "omp", subProvider: "open_ai" },
+				{ ...nova, subProvider: "google" },
+			],
+		},
+		{ id: "cli", destination: { backend: cli }, cachedModels: [nova] },
+		{
+			id: "mirror",
+			destination: { backend: stock, customBaseUrl: " https://demo.invalid/v1/ " },
+			cachedModels: [{ ...nova, subProvider: "google" }],
+		},
+		{ id: "same", destination: { backend: stock, customBaseUrl: "https://demo.invalid/v1" }, cachedModels: [nova] },
+		{ id: "empty", destination: { backend: cli }, cachedModels: [] },
+	];
+	const registry = accounts.map(({ id, destination, cachedModels }) => ({
+		...registered(destination),
+		id,
+		cachedModels,
+	}));
+	const refs = [...accounts.map(a => a.id), "missing"].flatMap(accountId =>
+		["nova", "nova-high", "nova-unknown", "moon", "star", "default", "@default", "auto", "별", "unknown", ""].flatMap(
+			modelId => [null, "", "google", "open_ai"].map(subProvider => ({ accountId, modelId, subProvider })),
+		),
+	);
+	compare(
+		"route_role",
+		refs.map(ref => ({ ref, accounts, aliases })),
+		({ ref }) => roleModelKey(registry, ref),
+	);
 }
 
 function registered({
