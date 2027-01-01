@@ -1338,3 +1338,4 @@ decisions with [usage-overview.ts](../src/shared/usage-overview.ts).
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | usage_sort | isUsageSort and nextUsageSort | 100 | 28.04 | change name branch to usage |
+| usage_failure | refreshFailureCode | 304 | 30.36 | retain separator in detail |
