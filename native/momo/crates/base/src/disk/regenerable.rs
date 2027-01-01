@@ -1644,6 +1644,31 @@ mod tests {
     }
 
     #[test]
+    fn cache_only_proves_a_nested_node_cache_from_its_own_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("web/node_modules/.cache")).unwrap();
+        let mut evidence = Evidence {
+            tracked: HashSet::from(["web/package.json".into(), "bun.lock".into()]),
+            ignored_by: HashMap::new(),
+            source: Disk {
+                root: root.to_str().unwrap().into(),
+            },
+            strict: true,
+        };
+        let entries = [
+            "web/node_modules/.cache/".into(),
+            "web/node_modules/next/".into(),
+            "other/node_modules/.cache/".into(),
+        ];
+        let verdicts = evidence.classify(&entries).unwrap();
+        assert_eq!(verdicts[0].as_ref().unwrap().reason, "node-cache");
+        assert_eq!(&verdicts[1..], &[None, None]);
+        evidence.tracked.remove("bun.lock");
+        assert_eq!(evidence.classify(&entries).unwrap()[0], None);
+    }
+
+    #[test]
     fn classifies_as_the_typescript_did() {
         let rows: Vec<Row> =
             serde_json::from_str(include_str!("regenerable-captured.json")).unwrap();

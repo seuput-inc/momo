@@ -876,14 +876,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn old_owner_input_does_not_hold_a_clean_worker_or_delete_its_history() {
+    async fn owner_input_or_unreadable_history_protects_the_checkout() {
         let dir = tempfile::tempdir().unwrap();
         let session = dir.path().join("worker.jsonl");
         let input = r#"{"role":"user","content":"owner's old request"}"#;
         fs::write(&session, input).unwrap();
         let id = session.clone();
         let old = move |tree: &Path| json!([{"path":id,"cwd":tree,"modified":"2020-01-01T00:00:00Z","prompted":true}]);
-        assert!(swept(old, async |_, _| {}).await);
+        assert!(!swept(old, async |_, _| {}).await);
+        let unknown =
+            |tree: &Path| json!([{"path":"missing","cwd":tree,"modified":"2020-01-01T00:00:00Z"}]);
+        assert!(!swept(unknown, async |_, _| {}).await);
         assert_eq!(fs::read_to_string(session).unwrap(), input);
     }
 

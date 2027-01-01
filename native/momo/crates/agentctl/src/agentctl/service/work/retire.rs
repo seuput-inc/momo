@@ -208,6 +208,10 @@ pub struct BuildUsers {
 }
 
 impl BuildUsers {
+    pub fn excepts_merged_worker(&self) -> bool {
+        false
+    }
+
     /// The pool may know a conversation by id, the saved catalog by journal ref.
     pub fn uses_session(&self, path: &str) -> bool {
         self.sessions.contains(path)
@@ -403,6 +407,10 @@ impl AgentControl {
         }
         users.locate(self.bots().all());
         Some(users)
+    }
+
+    pub fn merged_build_users(&self, _path: &str, _branch: &str) -> Option<BuildUsers> {
+        self.build_users()
     }
 
     /// What keeps a whole checkout and its branch: everything any item that is neither done nor canceled is linked to,
@@ -916,6 +924,14 @@ impl AgentControl {
         };
         items.push(typed.into());
         items.join("; ")
+    }
+
+    pub async fn stored_worker_input(&self, _path: &str) -> WorkerInput {
+        WorkerInput::Unknown
+    }
+
+    pub fn stored_worker_stamp(&self, path: &str) -> Option<FileStamp> {
+        self.saved_now(path)
     }
 
     /// What the saved session's transcript is now: any change of it is a turn somebody had there since, the person's

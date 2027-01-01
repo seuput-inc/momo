@@ -689,6 +689,18 @@ mod ipc_tests {
     }
 
     #[test]
+    fn crossing_fifteen_gib_breaks_the_empty_run_pause_even_for_a_single_byte() {
+        let threshold = 15 << 30;
+        let state = json!({"lastRun":{
+            "trigger":"pressure", "endedAt":0, "actions":[], "freedBytes":0
+        }});
+        let due = |before, free| pressure_due(&state, PRESSURE_CHECK_MS, space_dropped(before, free));
+        assert!(!due(threshold + 1, threshold));
+        assert!(due(threshold, threshold - 1));
+        assert!(!due(threshold - 1, threshold - 2));
+    }
+
+    #[test]
     fn pressure_checks_resume_after_reclaim() {
         let now = 24 * 3_600_000;
         assert!(!can_check_pressure(&json!({"running":true}), now));

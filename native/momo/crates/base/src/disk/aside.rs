@@ -1370,3 +1370,64 @@ mod windows;
 #[cfg(test)]
 #[path = "aside/windows_tests.rs"]
 mod windows_tests;
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn cache_only_keeps_unknown_files_and_links_even_inside_the_checkout() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let check = |entry, proof| {
+            let place = Place {
+                worktree: &root,
+                entry,
+                cutoff: u64::MAX,
+                proof,
+                merged: true,
+                moved: &[],
+            };
+            at::keeps((&root, entry), Some(&place), None, None, &Scope::detached()).unwrap()
+        };
+        let node = "web/node_modules/.cache";
+        let cache = root.join(node);
+        fs::create_dir_all(cache.join("tsc")).unwrap();
+        fs::write(
+            cache.join("tsc/check.tsbuildinfo"),
+            r#"{"version":"6.0","fileNames":["a.ts"],"fileInfos":["a"]}"#,
+        )
+        .unwrap();
+        assert_eq!(check(node, Proof::Basic), None);
+        fs::write(cache.join("notes.txt"), "mine").unwrap();
+        assert!(check(node, Proof::Basic).is_some());
+        fs::remove_file(cache.join("notes.txt")).unwrap();
+        symlink("tsc", cache.join("link")).unwrap();
+        assert!(check(node, Proof::Basic).is_some());
+    }
+
+    #[test]
+    fn cache_only_keeps_a_cargo_build_with_an_internal_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("target/debug")).unwrap();
+        fs::write(root.join("Cargo.toml"), "[workspace]").unwrap();
+        fs::write(root.join("target/CACHEDIR.TAG"), CARGO_TAG).unwrap();
+        let place = Place {
+            worktree: &root,
+            entry: "target",
+            cutoff: u64::MAX,
+            proof: Proof::Cargo,
+            merged: true,
+            moved: &[],
+        };
+        let keeps = || {
+            at::keeps((&root, "target"), Some(&place), None, None, &Scope::detached()).unwrap()
+        };
+        assert_eq!(keeps(), None);
+        symlink("debug", root.join("target/alias")).unwrap();
+        assert!(keeps().is_some());
+    }
+}

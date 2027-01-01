@@ -127,15 +127,15 @@ pub(super) struct SavedEnding {
 }
 
 /// A missing transcript cannot clear a worker, even when the tab has no live typing mark.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum WorkerInput {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkerInput {
     Protected,
     Unknown,
     Automated,
 }
 
 impl WorkerInput {
-    pub(super) fn protected(self) -> bool {
+    pub fn protected(self) -> bool {
         self != Self::Automated
     }
 }

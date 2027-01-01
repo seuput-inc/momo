@@ -1037,6 +1037,13 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
+    fn pressure_samples_the_data_volume_even_when_all_momo_paths_are_external() {
+        let paths = pressure_folders(Path::new("/Volumes/External/profile"));
+        assert!(paths.contains(&PathBuf::from("/System/Volumes/Data")));
+    }
+
+    #[test]
     fn a_926_gib_volume_with_14_gib_free_is_under_pressure() {
         let gib = 1 << 30;
         assert!(under_pressure(14 * gib, 926 * gib));

@@ -1276,13 +1276,20 @@ pub(crate) fn sweep_artifacts(
     use super::super::{DESKTOP, no_desktop, on_pool};
     Box::pin(async move {
         on_pool(Some(DESKTOP), move |ctx| {
-            Box::pin(async move { sweep_in(ctx.ok_or_else(no_desktop)?, scope, cutoff).await })
+            Box::pin(
+                async move { sweep_in(ctx.ok_or_else(no_desktop)?, scope, cutoff, None).await },
+            )
         })
         .await?
     })
 }
 
-async fn sweep_in(ctx: super::Ctx, scope: Scope, cutoff: u64) -> R<Sweep> {
+async fn sweep_in(
+    ctx: super::Ctx,
+    scope: Scope,
+    cutoff: u64,
+    _target_device: Option<u64>,
+) -> R<Sweep> {
     let events = ctx
         .with(|p| p.desktop.as_ref().map(|d| d.events.clone()))
         .ok_or_else(super::super::no_desktop)?;
@@ -1956,7 +1963,7 @@ mod tests {
         let report = desktop_control::LISTED
             .scope(
                 Box::new(|| json!([])),
-                sweep_in(ctx.clone(), Scope::detached(), u64::MAX),
+                sweep_in(ctx.clone(), Scope::detached(), u64::MAX, None),
             )
             .await
             .unwrap();
@@ -1971,6 +1978,73 @@ mod tests {
 
     /// The hourly sweep uses the real repository discovery, even with an empty session catalog. Neither a tab
     /// the owner typed in nor a missing transcript should decide which build products can go.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn early_pressure_takes_only_an_idle_registered_projects_cargo_target() {
+        use crate::git::{repo_at, sh};
+        use std::{fs, os::unix::fs::MetadataExt};
+        if !isolated("early_pressure_takes_only_an_idle_registered_projects_cargo_target") {
+            return;
+        }
+        let home = momo_base::paths::momo_home().canonicalize().unwrap();
+        let repo = home.join("other");
+        let tree = home.join("linked");
+        repo_at(&repo);
+        sh(
+            &repo,
+            &["worktree", "add", "-qb", "feature", tree.to_str().unwrap()],
+        );
+        fs::write(tree.join(".gitignore"), "target/\ndist/\n").unwrap();
+        fs::write(tree.join("Cargo.toml"), "[workspace]").unwrap();
+        fs::write(
+            tree.join("package.json"),
+            r#"{"devDependencies":{"vite":"7"},"scripts":{"build":"vite build"}}"#,
+        )
+        .unwrap();
+        sh(&tree, &["add", "-A"]);
+        sh(&tree, &["commit", "-qm", "unmerged"]);
+        let tip = sh(&tree, &["rev-parse", "HEAD"]);
+        fs::write(tree.join("notes"), "mine").unwrap();
+        fs::create_dir(tree.join("dist")).unwrap();
+        fs::write(tree.join("dist/index.html"), "generated").unwrap();
+        let target = tree.join("target");
+        fs::create_dir_all(target.join("debug")).unwrap();
+        fs::write(target.join("debug/.cargo-lock"), "").unwrap();
+        fs::write(target.join("CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n").unwrap();
+        let dev = tree.metadata().unwrap().dev();
+        let (profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
+        let _control = build_control(&ctx);
+        let prefs = profile.path().join("prefs.json");
+        crate::prefs::set(
+            &prefs.to_string_lossy(),
+            "sidebarProjects",
+            json!({"projects":[{"path":repo}]}),
+        )
+        .unwrap();
+        let _files = open_files::show(&tree, &[open_files::Files::Unused]);
+        let check = |device, cutoff, rows: Value| {
+            desktop_control::LISTED.scope(
+                Box::new(move || rows.clone()),
+                sweep_in(ctx.clone(), Scope::detached(), cutoff, Some(device)),
+            )
+        };
+        let old = json!([{"cwd":tree,"path":"owner","modified":"2020-01-01T00:00:00Z"}]);
+        assert_eq!(
+            check(dev + 1, u64::MAX, old.clone()).await.unwrap().count,
+            0
+        );
+        assert_eq!(check(dev, 0, json!([])).await.unwrap().count, 0);
+        let mut running = old.clone();
+        running[0]["status"] = json!("running");
+        assert_eq!(check(dev, u64::MAX, running).await.unwrap().count, 0);
+        assert!(target.is_dir());
+        assert_eq!(check(dev, u64::MAX, old).await.unwrap().count, 1);
+        assert!(!target.exists());
+        assert!(tree.join("dist/index.html").is_file());
+        assert_eq!(fs::read_to_string(tree.join("notes")).unwrap(), "mine");
+        assert_eq!(sh(&tree, &["rev-parse", "HEAD"]), tip);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn idle_builds_go_even_with_owner_input_or_no_session_and_the_checkout_stays() {
@@ -2015,7 +2089,7 @@ mod tests {
         let sweep = |cutoff| {
             desktop_control::LISTED.scope(
                 Box::new(|| json!([])),
-                sweep_in(ctx.clone(), Scope::detached(), cutoff),
+                sweep_in(ctx.clone(), Scope::detached(), cutoff, None),
             )
         };
         #[cfg(target_os = "macos")]
@@ -2122,7 +2196,7 @@ mod tests {
         let saved = tree.join("native/momo");
         let closed = desktop_control::LISTED.scope(
             Box::new(move || json!([{"path":"worker-session","cwd":saved}])),
-            sweep_in(ctx.clone(), Scope::detached(), u64::MAX),
+            sweep_in(ctx.clone(), Scope::detached(), u64::MAX, None),
         );
         assert_eq!(closed.await.unwrap().totals(), (0, 0));
         assert!(target.exists());
