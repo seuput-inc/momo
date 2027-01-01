@@ -1527,3 +1527,18 @@ Two heavy jobs were waiting at startup with 9.7 GiB free.
 | chain_move | moveEntry | 1,108 | 48.86 | disallow moving to first position |
 | chain_remove | removeEntry | 554 | 44.33 | keep only selected index |
 | chain_put | withChain | 1,218 | 34.51 | exclude ten-digit indices |
+| chain_unset | withoutChain and serializeChains | 406 | 39.37 | retain only deleted key |
+
+The editor cases cover adjacent moves, duplicate entries, nested model
+identifiers and partial wildcards. Record edits take ordered entries with
+opaque JSON values. Cases include numeric keys at the array-index boundary
+and unknown values on untouched keys. An absent setting projects to null,
+distinct from a remaining key with an empty list. No settings are read or
+written and no model requests or runtime retry decisions are exercised.
+
+One of two heavy slots was in use at startup with no queue and 8.6 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 3,730 | 267 | 280,293 |

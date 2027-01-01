@@ -1,0 +1,23 @@
+namespace pilots.chain_unset
+
+@derive(std.Json)
+struct Edit { rows: Vec<pilots.side_alias.Entry>, key: str }
+
+fn unset(q: Edit) -> Option<Vec<pilots.side_alias.Entry>> {
+    let kept = [row.clone() for row in q.rows if row.key != q.key]
+    if kept.is_empty() { return .None }
+    .Some(move kept)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Edit, Option<Vec<pilots.side_alias.Entry>>>(unset)?
+}
+
+test "last key unsets setting" {
+    let entry = pilots.side_alias.Entry { key: "default", value: "[]" }
+    assert unset(Edit { rows: [entry], key: "default" }) is .None
+}
+test "other empty chain still counts" {
+    let entry = pilots.side_alias.Entry { key: "role", value: "[]" }
+    assert unset(Edit { rows: [entry], key: "default" }) is .Some(_)
+}

@@ -2,7 +2,9 @@ import {
 	moveEntry,
 	removeEntry,
 	selectorKind,
+	serializeChains,
 	withChain,
+	withoutChain,
 } from "../../src/renderer/components/settings/fallback-chains";
 import type { Compare } from "./verify";
 
@@ -79,6 +81,15 @@ export function verifyChains(compare: Compare) {
 		(_, i) => {
 			const { record, key, chain } = puts[i];
 			return pack(withChain(record, key, chain));
+		},
+	);
+	compare(
+		"chain_unset",
+		targets.map(({ record, key }) => ({ rows: pack(record), key })),
+		(_, i) => {
+			const { record, key } = targets[i];
+			const next = serializeChains(withoutChain(record, key));
+			return next ? pack(next) : null;
 		},
 	);
 }
