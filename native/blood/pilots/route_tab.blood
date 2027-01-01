@@ -28,9 +28,10 @@ pub fn resolve(dest: Destination, provider: Option<str>, omitted: bool, aliases:
     }
     // Template interpolation spells an absent argument differently from null.
     let route = if backend.kind == "omp" {
-        if omitted { "undefined" } else { (provider ?? "null").clone() }
-    } else { backend.provider.clone() }
-    Tab { endpoint: .Some(url.clone()), tab: "${backend.kind}:$route@$url" }
+        let name = if omitted { "undefined" } else { (provider ?? "null").clone() }
+        "omp:$name"
+    } else { pilots.registry_backend.key(backend) }
+    Tab { endpoint: .Some(url.clone()), tab: "$route@$url" }
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {

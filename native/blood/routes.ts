@@ -13,12 +13,13 @@ import type { AccountModelRef } from "../../src/shared/orchestration";
 import aliases from "../momo/crates/agent/src/accounts/provider-aliases.json";
 import type { Compare } from "./verify";
 
+export const backends: BackendId[] = [
+	{ kind: "omp" },
+	...PROVIDER_CLI_KINDS.map(provider => ({ kind: "provider_cli" as const, provider })),
+	...DIRECT_API_PROVIDERS.map(provider => ({ kind: "direct_api" as const, provider })),
+];
+
 export function verifyRoutes(compare: Compare) {
-	const backends: BackendId[] = [
-		{ kind: "omp" },
-		...PROVIDER_CLI_KINDS.map(provider => ({ kind: "provider_cli" as const, provider })),
-		...DIRECT_API_PROVIDERS.map(provider => ({ kind: "direct_api" as const, provider })),
-	];
 	const providers = [
 		null,
 		"",
@@ -138,7 +139,7 @@ export function verifyRoutes(compare: Compare) {
 	);
 }
 
-function registered({
+export function registered({
 	backend,
 	customBaseUrl,
 }: Pick<RegisteredAccount, "backend" | "customBaseUrl">): RegisteredAccount {

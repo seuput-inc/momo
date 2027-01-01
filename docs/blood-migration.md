@@ -1978,3 +1978,14 @@ One of two heavy slots was occupied with 12 jobs waiting and 12 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 1,899 | 347 | 464,806 |
+
+## Milestone 71
+
+[Registry fixtures](../native/blood/registry.ts) compare synthetic accounts
+against the [account helpers](../src/shared/accounts.ts) and
+[backend keys](../src/shared/account-channels.ts). Each mutation changes
+one line in a disposable copy before the original passes.
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
+| --- | --- | ---: | ---: | --- | ---: |
+| registry_backend | ipcBackendKey and ipcBackendsEqual | 121 | 41.24 | invert backend key equality | 100 |
