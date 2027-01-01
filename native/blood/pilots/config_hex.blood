@@ -1,0 +1,15 @@
+namespace pilots.config_hex
+
+fn normalize(text: str) -> Option<str> {
+    let raw = pilots.js_text.trim(text)
+    let hex = if raw.starts_with("#") { raw.clone() } else { "#$raw" }
+    let .Some(rgb) = pilots.color_parse.parse(hex) else { return .None }
+    .Some(pilots.color_hex.encode(rgb))
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Option<str>>(normalize)?
+}
+
+test "bare short color" { assert normalize(" ABc ") == .Some("#aabbcc") }
+test "only one optional hash" { assert normalize("##abc") is .None }

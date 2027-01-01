@@ -1460,3 +1460,13 @@ Two jobs were waiting for heavy admission at startup with 11.2 GB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 4,068 | 252 | 263,424 |
+
+## Milestone 52
+
+[Terminal configuration fixtures](../native/blood/termfiles.ts) use synthetic
+inputs for [terminal import](../src/renderer/lib/terminal-import.ts) and
+[appearance](../src/renderer/lib/terminal-appearance.ts).
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| config_hex | normalizeHex | 4,161 | 27.12 | invert hash detection |
