@@ -1807,3 +1807,13 @@ Both heavy slots were in use with 17 jobs waiting and 14 GiB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 6,858 | 317 | 437,012 |
+
+## Milestone 65
+
+[Session picker fixtures](../native/blood/finder.ts) compare synthetic queries and rows with
+[session search](../src/renderer/lib/session-search.ts). Each one-line edit is checked
+and compared in a disposable copy before restoring the original for the passing run.
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
+| --- | --- | ---: | ---: | --- | ---: |
+| finder_query | splitSessionQuery | 1,944 | 50.20 | change the path operator | 890 |
