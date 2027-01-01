@@ -1,3 +1,4 @@
+import { hangulInitials } from "../../src/renderer/lib/command-search";
 import { fuzzyScore } from "../../src/renderer/lib/fuzzy-score";
 import type { Compare } from "./verify";
 export function verifySearch(compare: Compare) {
@@ -54,4 +55,13 @@ export function verifySearch(compare: Compare) {
 	];
 	const pairs = queries.flatMap(query => targets.map(target => ({ query, target })));
 	compare("search_fuzzy", pairs, ({ query, target }) => fuzzyScore(query, target));
+	const syllables = [
+		...Array.from({ length: 11172 }, (_, i) => String.fromCharCode(0xac00 + i)),
+		...Array.from({ length: 51 }, (_, i) => String.fromCharCode(0x3131 + i)),
+		...targets,
+		"\uabff",
+		"\ud7a4",
+		"한글 ABC 🍑",
+	];
+	compare("search_initials", syllables, hangulInitials);
 }

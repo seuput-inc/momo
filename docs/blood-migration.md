@@ -1202,3 +1202,4 @@ and 13 GiB free. Rust checks remain pending.
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | search_fuzzy | fuzzyScore | 1,620 | 46.96 | increase consecutive bonus |
+| search_initials | hangulInitials | 11,286 | 38.19 | enlarge initial block |
