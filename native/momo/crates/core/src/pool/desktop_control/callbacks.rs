@@ -1523,6 +1523,14 @@ pub(super) async fn gui(tab: &str, tool: &str, args: Value) -> R<ToolOutcome> {
             ))
         })
         .ok_or_else(gone)?;
+    if tool == "gui_preview" {
+        crate::browsing::relay::preview_args(&args, false).map_err(Fault::invalid_params)?;
+        let result = crate::remotebytes::preview_control(tab, &views, args).await?;
+        return Ok(ToolOutcome {
+            text: result.to_string(),
+            is_error: false,
+        });
+    }
     if tool == "gui_terminal_read" {
         let empty = "The user has no terminal open in this tab's Terminal panel.";
         let open = crate::terminal::local().owners();

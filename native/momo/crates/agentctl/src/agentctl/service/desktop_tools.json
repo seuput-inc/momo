@@ -1967,6 +1967,7 @@
           "selector": {
             "type": "string",
             "minLength": 1,
+            "maxLength": 1024,
             "description": "CSS selector required for annotate and click, optional for inspect."
           },
           "text": {
@@ -1977,6 +1978,7 @@
           },
           "url": {
             "type": "string",
+            "maxLength": 8192,
             "description": "HTTP(S) address. Required for navigate only."
           }
         },

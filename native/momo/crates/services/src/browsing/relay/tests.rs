@@ -1086,3 +1086,57 @@ fn vault_calls_are_host_steps_only_for_the_bound_local_tab() {
         false
     );
 }
+
+#[test]
+fn preview_control_is_bounded_and_uses_the_same_navigation_policy() {
+    let mut driver = Driver::default();
+    for frame in [
+        json!({"t":"rpc","op":"preview","id":-1,"params":{"action":"inspect"}}),
+        json!({"t":"rpc","op":"preview","id":1,"method":"grant","params":{"action":"inspect"}}),
+        json!({"t":"rpc","op":"preview","id":-1,"method":"grant","tabId":TAB,"params":{"action":"inspect"}}),
+    ] {
+        assert!(!ok(&driver.rpc(frame).unwrap()));
+    }
+    let step = |args: Value, remote| {
+        Rpc {
+            frame: json!({"t":"rpc","op":"preview","id":-1,"method":"grant","params":args})
+                .to_string(),
+            binding: None,
+            sessions: vec![],
+            tab: TAB,
+            disposed: false,
+            persistent_profile: true,
+            block_loopback: remote,
+        }
+        .run()
+    };
+    for args in [
+        json!({"action":"annotate","selector":"#save","text":"Save here"}),
+        json!({"action":"inspect"}),
+        json!({"action":"clear"}),
+        json!({"action":"click","selector":"#go"}),
+        json!({"action":"navigate","url":"https://example.org"}),
+    ] {
+        let run = step(args.clone(), true);
+        assert_eq!(run["run"], "preview", "{run}");
+        assert_eq!(run["params"], args);
+        assert_eq!(run["grant"], "grant");
+    }
+    for args in [
+        json!({"action":"inspect","tabId":"elsewhere"}),
+        json!({"action":"annotate","selector":"a","text":"  "}),
+        json!({"action":"annotate","selector":"a","text":"가".repeat(501)}),
+        json!({"action":"click","selector":""}),
+        json!({"action":"click","selector":"a".repeat(1025)}),
+        json!({"action":"navigate","url":"file:///secret"}),
+        json!({"action":"navigate","url":"about:blank"}),
+        json!({"action":"navigate","url":"http://127.0.0.1"}),
+        json!({"action":"send","method":"Runtime.evaluate"}),
+    ] {
+        assert_eq!(step(args.clone(), true)["post"]["ok"], false, "{args}");
+    }
+    assert_eq!(
+        step(json!({"action":"navigate","url":"http://localhost"}), false)["run"],
+        "preview"
+    );
+}
