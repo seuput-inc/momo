@@ -1632,3 +1632,18 @@ One of two heavy slots was in use with 19 jobs waiting and 16 GiB free.
 | color_luminance | luminance | 4,873 | 66.60 | decrease red weight |
 | color_contrast | contrastRatio | 24,365 | 38.59 | use darker numerator |
 | color_lab | toLab | 4,873 | 31.87 | increase a-axis scale |
+| color_delta | deltaE | 24,365 | 41.06 | cross the chromatic terms |
+
+Cases cover all 4,096 three-digit hex colors and all 256 grayscale bytes
+for luminance, contrast, D65 Lab and CIE76, plus whitespace and invalid
+inputs. Alpha uses the JavaScript spelling supplied by TypeScript. Text
+and parse errors match exactly. Numeric outputs are compared as integers
+after scaling by 10,000,000 and rounding. Contrast and distance use the
+unrounded intermediate values.
+
+Both heavy slots were in use with 18 jobs waiting and 16 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 63,915 | 287 | 362,942 |

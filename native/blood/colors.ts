@@ -1,5 +1,6 @@
 import {
 	contrastRatio,
+	deltaE,
 	flatten,
 	hexToRgb,
 	hue,
@@ -100,4 +101,5 @@ export function verifyColors(compare: Compare) {
 	);
 	compare("color_contrast", pairs, ({ a, b }) => outcome(() => scaled(contrastRatio(a, b))));
 	compare("color_lab", swatches, hex => outcome(() => toLab(hex).map(scaled)));
+	compare("color_delta", pairs, ({ a, b }) => outcome(() => scaled(deltaE(a, b))));
 }

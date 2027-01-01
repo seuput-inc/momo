@@ -1,0 +1,25 @@
+namespace pilots.color_delta
+
+fn distance(q: pilots.color_contrast.Pair) -> pilots.color_luminance.Reading {
+    let .Some(a) = pilots.color_parse.parse(q.a) else { return pilots.color_luminance.invalid(q.a) }
+    let .Some(b) = pilots.color_parse.parse(q.b) else { return pilots.color_luminance.invalid(q.b) }
+    let first = pilots.color_lab.lab(a)
+    let second = pilots.color_lab.lab(b)
+    let dl = first.l - second.l
+    let da = first.a - second.a
+    let db = first.b - second.b
+    let delta = (dl * dl + da * da + db * db).sqrt()
+    pilots.color_luminance.Reading { value: .Some(pilots.color_luminance.scaled(delta)) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.color_contrast.Pair, pilots.color_luminance.Reading>(distance)?
+}
+
+test "identical colors" {
+    assert distance(pilots.color_contrast.Pair { a: "#0fc", b: "#00FFCC" }).value == .Some(0)
+}
+test "red and green" {
+    let .Some(d) = distance(pilots.color_contrast.Pair { a: "#f00", b: "#0f0" }).value else { assert false; return }
+    assert d > 1700000000 && d < 1710000000
+}
