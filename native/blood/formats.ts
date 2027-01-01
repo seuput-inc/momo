@@ -13,8 +13,17 @@ export async function verifyFormats(compare: Compare) {
 	mock.module("../../src/renderer/lib/prompt-images", () => ({ BLOB_REF_PREFIX: "", imageBytes: unused }));
 	mock.module("../../src/renderer/lib/messages", () => ({ messageText: unused }));
 	try {
-		const { formatSpanCompact, headLines, basename, dirname, formatPlayTime, oneLine, escapeHtml, escapeRegExp } =
-			await import("../../src/renderer/lib/format");
+		const {
+			formatSpanCompact,
+			headLines,
+			basename,
+			dirname,
+			formatPlayTime,
+			oneLine,
+			escapeHtml,
+			escapeRegExp,
+			shortenPath,
+		} = await import("../../src/renderer/lib/format");
 		const characters = [
 			...Array.from({ length: 128 }, (_, i) => String.fromCharCode(i)),
 			..."\u0085\u00a0\u1680\u180e\u2000\u2003\u200a\u200b\u2028\u2029\u202f\u205f\u3000\ufeff",
@@ -47,6 +56,27 @@ export async function verifyFormats(compare: Compare) {
 		}
 		compare("path_parts", [...paths], path => ({ base: basename(path), dir: dirname(path) }));
 
+		// Both truncation helpers can split a surrogate pair.
+		const units = (value: string) => Array.from({ length: value.length }, (_, i) => value.charCodeAt(i));
+		const displayPaths = [
+			"",
+			"/Users/ada",
+			"/home/사람",
+			"/home//",
+			"/Users/",
+			"/users/a",
+			"C:\\Users\\A",
+			"/home/🍑/p",
+		].flatMap(prefix =>
+			["", "/", "/a", "/🍑", "/한글/"].flatMap(part =>
+				[0, 1, 25, 26, 27, 28, 52, 53, 54, 55, 56, 57, 80].flatMap(n => [
+					prefix + part + "x".repeat(n),
+					prefix + part + "🍑".repeat(n),
+				]),
+			),
+		);
+		compare("short_path", displayPaths, path => units(shortenPath(path)));
+
 		const previews = ["", "\n", "\r\n", "a\n\nb\n", "한글\n🧭\r\n", "\0a", "x\u2028y", "🧭"].flatMap(prefix =>
 			["", "\n\n", "\n끝", "xyz\r"].flatMap(suffix =>
 				[-4, -1.5, -0.5, 0, 1, 1.9, 2, 3, 100].map(max => ({ text: prefix + suffix, max })),
@@ -56,8 +86,8 @@ export async function verifyFormats(compare: Compare) {
 			previews.push({ text: "a".repeat(19999) + tail, max: 2 });
 		compare("head_lines", previews, ({ text, max }) => {
 			const { head, omitted } = headLines(text, max);
-			// The cap can leave an unpaired surrogate which UTF-8 cannot encode.
-			return { head: Array.from({ length: head.length }, (_, i) => head.charCodeAt(i)), omitted };
+
+			return { head: units(head), omitted };
 		});
 
 		const { formatTodoMarkdown } = await import("../../src/renderer/lib/transcript-format");

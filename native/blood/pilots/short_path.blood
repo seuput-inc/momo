@@ -1,0 +1,35 @@
+namespace pilots.short_path
+
+fn home(path: str) -> str {
+    for prefix in ["/Users/", "/home/"] {
+        if !path.starts_with(prefix) { continue }
+        let end = prefix.len()
+        while end < path.len() && path.byte(end) != 47 { end += 1 }
+        if end > prefix.len() { return "~${path[end..path.len()]}" }
+    }
+    path.clone()
+}
+
+fn shorten(path: str) -> Vec<u16> {
+    let units = std.utf16.utf8_to_utf16(home(path))
+    if units.len() <= 56 { return units }
+    let result = [units[i] for i in 0..27]
+    result.push(8230)
+    for i in units.len() - 27..units.len() { result.push(units[i]) }
+    result
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Vec<u16>>(shorten)?
+}
+
+test "home abbreviation requires a user component" {
+    assert home("/home//a") == "/home//a" && home("/Users/사람/a") == "~/a"
+}
+
+test "truncate in UTF-16 units" {
+    let path = ""
+    for _ in 0..29 { path.push("🍑") }
+    let result = shorten(path)
+    assert result.len() == 55 && result[27] == 8230
+}
