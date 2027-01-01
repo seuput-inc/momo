@@ -412,6 +412,13 @@ it("keeps related work together unless parallel workers or separate deployments 
 	}
 });
 
+it("keeps delegated group items on the assigned bot's board across bot chats", () => {
+	const common = botSection({ ...cases.planned.context.bot, firstRun: false }, null).split("\n\nYou are the bot ")[0];
+	const rule = common.split("\n").find(line => line.includes("momo_item list scope=group"));
+	expect(rule).toContain("only on the assigned bot's board");
+	expect(rule).toContain("Leaders never mirror");
+});
+
 it("requires advance registration, immediate reconciliation and recovery from the board across bot guides", () => {
 	for (const source of [cases.withSoul, guide("bots"), guide("orchestration"), guide("coordinator")]) {
 		const text = source.replaceAll("`", "");
