@@ -1876,3 +1876,18 @@ Each one-line mutation runs in a disposable copy before the original passes.
 | palette_lines | buildTheme separators and selected surface | 520 | 43.68 | reuse normal opacity for strong lines | 456 |
 | palette_washes | buildTheme diff, error and selection backgrounds | 640 | 39.81 | tint deletions with success | 160 |
 | palette_shadows | buildTheme highlights and shadows | 512 | 46.03 | dim light highlights | 256 |
+| palette_build | buildTheme | 90 | 50.00 | fall back to warning for queued status | 50 |
+
+The complete comparison covers all 87 token names and values, label, description,
+origin, scheme, ANSI and chart colors, focus ring and floating opacity. It includes
+eight override combinations per preset, with zero opacity and missing roles.
+TypeScript supplies the decimal spelling of optional line opacities and maps
+missing origin to null. The pilots assume valid palette inputs. They do not
+apply CSS or access stored preferences.
+
+The only heavy slot was occupied with 12 jobs waiting and 13 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 4,362 | 332 | 455,578 |

@@ -64,4 +64,35 @@ export function verifyPalettes(compare: Compare) {
 			large: t["--sc-shadow-lg"],
 		};
 	});
+
+	// Cross independently optional status, surface, and emphasis colors.
+	const variants: ThemePalette[] = palettes.flatMap(p => [
+		p,
+		...Array.from({ length: 8 }, (_, mask) => ({
+			...p,
+			attention: mask & 1 ? p.accent : undefined,
+			unread: mask & 2 ? p.success : undefined,
+			working: mask & 4 ? p.info : undefined,
+			queued: mask & 1 ? p.error : undefined,
+			blocked: mask & 2 ? p.muted : undefined,
+			modal: mask & 4 ? p.canvas : undefined,
+			selected: mask & 2 ? p.rail : undefined,
+			lineOpacity: mask & 1 ? ([0.08, 0.19] as const) : undefined,
+			diffAddedBg: mask & 2 ? p.sidebar : undefined,
+			diffRemovedBg: mask & 4 ? p.elevated : undefined,
+			selection: mask & 1 ? p.text : undefined,
+			link: mask & 2 ? p.accentBright : undefined,
+			focusRing: mask & 4 ? p.warning : undefined,
+			floating: mask & 1 ? 0 : undefined,
+			ansiBright: mask & 2 ? p.ansi : undefined,
+		})),
+	]);
+	compare(
+		"palette_build",
+		variants.map(p => ({ ...p, lineOpacity: p.lineOpacity?.map(String) })),
+		(_, i) => {
+			const theme = buildTheme(variants[i]);
+			return { ...theme, origin: theme.origin ?? null };
+		},
+	);
 }
