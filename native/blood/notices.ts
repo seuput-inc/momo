@@ -1,3 +1,8 @@
+import {
+	completionFailureCount,
+	isCompletionMessage,
+	launchCompletionDaemons,
+} from "../../src/renderer/components/chat/completion-events";
 import { asyncJobResults, completionNoticeText } from "../../src/shared/async-results";
 import { restartEvidence } from "../../src/shared/restart-cuts";
 import type { AgentMessage } from "../../src/shared/rpc-types";
@@ -5,13 +10,16 @@ import type { Compare } from "./verify";
 
 type Job = { jobId: string | null; agentId: string | null; kind: string; status: string };
 type Notice = { content: string; jobs: Job[] };
+function jobDetails(jobs: Job[]) {
+	return jobs.map(({ kind, ...row }) => ({ ...row, type: kind }));
+}
 function message({ content, jobs }: Notice): AgentMessage {
 	return {
 		role: "custom",
 		customType: "async-result",
 		content,
 		timestamp: 1,
-		details: { jobs: jobs.map(({ kind, ...row }) => ({ ...row, type: kind })) },
+		details: { jobs: jobDetails(jobs) },
 	};
 }
 
@@ -108,4 +116,36 @@ export function verifyNotices(compare: Compare) {
 				emptyFailure,
 			})),
 	);
+	const processes = [null, "", " \n", " 🍑 ", "\uFEFF작업\u3000"].flatMap(name =>
+		[null, "failed", "Failed", "running", "exited"].flatMap(state =>
+			[null, 0, -1, 2].map(exitCode => ({ name, state, exitCode })),
+		),
+	);
+	const failures = ["async-result", "launch-completion", "other"].flatMap(customType =>
+		processes.flatMap((daemon, i) =>
+			[
+				[],
+				[task],
+				[task, { ...second, kind: "bash" }],
+				[
+					{ ...second, kind: "unknown" },
+					{ ...task, kind: "bash", status: "completed" },
+				],
+			].map(jobs => ({ customType, daemons: [daemon, processes[(i + 17) % processes.length]], jobs })),
+		),
+	);
+	compare("notice_failures", failures, ({ customType, daemons, jobs }) => {
+		const m: AgentMessage = {
+			role: "custom",
+			customType,
+			content: "",
+			timestamp: 1,
+			details: { daemons, jobs: jobDetails(jobs) },
+		};
+		return {
+			completion: isCompletionMessage(m),
+			names: launchCompletionDaemons(m).map(d => d.name),
+			failures: completionFailureCount(m),
+		};
+	});
 }

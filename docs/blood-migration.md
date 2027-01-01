@@ -2114,3 +2114,4 @@ the changed and original binaries are compared with TypeScript.
 | notice_text | completionNoticeText | 567 | 38.85 | keep the closing angle bracket | 442 |
 | notice_results | asyncJobResults | 1,125 | 63.04 | require two IDs for unsectioned text | 39 |
 | notice_evidence | restartEvidence | 2,475 | 207.93 | look up output by agent ID | 801 |
+| notice_failures | isCompletionMessage, launchCompletionDaemons and completionFailureCount | 1,200 | 237.37 | count only task failures in deliveries | 200 |
