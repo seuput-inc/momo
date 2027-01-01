@@ -1,4 +1,4 @@
-//! The GUI tools main runs for a tab's agent (`gui_terminal_read`, `gui_visualize`; `src/main/gui-tools.ts`). omp's
+//! The GUI tools the core runs for a tab's agent (the `guiTools` catalog in `desktop_tools.json`). omp's
 //! lane registers them with stock `set_host_tools`; a non-OMP tab gets them here: its MCP `tools/list` lists them
 //! (`available_host_tools`), a direct API's tool loop offers them (`gui_host`), and each call runs through main
 //! (`guiTool`, the code omp's `host_tool_call` runs) for the calling tab alone. Like omp's registration they do not

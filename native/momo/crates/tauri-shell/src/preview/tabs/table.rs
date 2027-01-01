@@ -364,6 +364,7 @@ pub(super) struct Tabs {
     win_sizes: HashMap<u64, [f64; 2]>,
     next_token: u64,
     next_link: u64,
+    permits: HashMap<i64, (u64, String, String, bool)>,
     auth_prompts: u64,
     pub(super) host_scale: f64,
     pub(super) saver: Saver,
@@ -501,6 +502,7 @@ impl Tabs {
             win_sizes: HashMap::new(),
             next_token: 0,
             next_link: 0,
+            permits: HashMap::new(),
             auth_prompts: 0,
             host_scale: 1.0,
             saver: Saver::default(),
@@ -786,8 +788,15 @@ impl Tabs {
 
     // --- the agent ---
 
+    fn release_agent_page(&self, wc: u64) {
+        owned::hold(wc, false);
+        super::spawn_tool(self, wc, "cursor", vec![Value::Null]);
+        super::spawn_tool(self, wc, "clearAnnotations", vec![]);
+    }
+
     /// Take the page back from the agent: its relay ends, the pointer goes, and a page held for a lost link is let go.
     pub(super) fn stop_agent(&mut self, owner: i64) {
+        self.permits.remove(&owner);
         let Some(host) = self.hosts.get_mut(&owner) else {
             return;
         };
@@ -804,11 +813,61 @@ impl Tabs {
         let wc = host.page(&link.page).and_then(|page| page.wc);
         super::agent::stop(&self.driver, link.link);
         if let Some(wc) = wc {
-            owned::hold(wc, false);
-            super::spawn_tool(self, wc, "cursor", vec![Value::Null]);
+            self.release_agent_page(wc);
         }
         self.set_state(owner, &link.page, |state| state.agent = None);
         self.send(owner);
+    }
+
+    /// A start and a later takeover can reach the shell out of order. The
+    /// panel waits for this one-use permit before committing a still-live click.
+    pub(super) fn prepare_agent(
+        &mut self,
+        owner: i64,
+        request: &Value,
+    ) -> Result<Value, WireError> {
+        let tab = request["tabId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| invalid("Missing Preview chat"))?;
+        let page = self
+            .hosts
+            .get(&owner)
+            .map_or("", |host| host.active.as_str());
+        if request["pageId"].as_str() != Some(page) {
+            return Err(invalid("Preview page changed before sharing"));
+        }
+        self.next_link += 1;
+        self.permits.insert(
+            owner,
+            (
+                self.next_link,
+                tab.to_owned(),
+                page.to_owned(),
+                request["reconnect"] == true,
+            ),
+        );
+        let mut reply = self.window_state(owner);
+        reply["agentPermit"] = json!(self.next_link);
+        Ok(reply)
+    }
+
+    pub(super) fn claim_agent(&mut self, owner: i64, request: &Value) -> Result<(), WireError> {
+        if self
+            .permits
+            .get(&owner)
+            .is_some_and(|(permit, tab, page, reconnect)| {
+                request["permit"].as_u64() == Some(*permit)
+                    && request["tabId"].as_str() == Some(tab.as_str())
+                    && request["pageId"].as_str() == Some(page.as_str())
+                    && (request["reconnect"] == true) == *reconnect
+            })
+        {
+            self.permits.remove(&owner);
+            Ok(())
+        } else {
+            Err(invalid("Preview sharing was cancelled"))
+        }
     }
 
     /// The agent's start: the page it will drive, and what its relay needs to be dialled (`agent::Start`).
@@ -823,6 +882,9 @@ impl Tabs {
             .get(&owner)
             .ok_or_else(|| invalid("Preview was closed"))?;
         let page = host.active();
+        if tab.is_empty() || request["pageId"].as_str() != Some(page.id.as_str()) {
+            return Err(invalid("Preview page changed before sharing"));
+        }
         if page.kind == Kind::Visual {
             return Err(invalid("Agent browsing is for web pages, not visuals"));
         }
@@ -837,6 +899,8 @@ impl Tabs {
             && agent_tab.as_deref() == Some(tab.as_str())
         {
             self.hosts.get_mut(&owner).expect("host").redial = None;
+        } else if request["reconnect"] == true {
+            return Err(invalid("Preview is no longer shared"));
         }
         self.stop_agent(owner);
         self.next_link += 1;
@@ -850,7 +914,8 @@ impl Tabs {
         let mirror = self.mirror(Some(wc));
         let params = json!({
             "link": link, "owner": owner, "wc": wc, "tabId": tab,
-            "url": request["url"], "token": request["token"], "pageUrl": mirror.url, "title": mirror.title,
+            "native":request["native"] == true,
+            "url": request["url"].as_str().unwrap_or_default(), "token": request["token"].as_str().unwrap_or_default(), "pageUrl": mirror.url, "title": mirror.title,
             "persistentProfile": page.profile.is_some(),
         });
         owned::hold(wc, true);
@@ -875,7 +940,7 @@ impl Tabs {
             host.agent = None;
             host.redial = Some(page.clone());
             if let Some(wc) = host.page(&page).and_then(|page| page.wc) {
-                owned::hold(wc, false);
+                self.release_agent_page(wc);
             }
             self.set_state(owner, &page, |state| {
                 if let Some(agent) = state.agent.as_mut() {
@@ -890,8 +955,7 @@ impl Tabs {
             let host = self.hosts.get_mut(&owner).expect("host");
             host.agent = None;
             if let Some(wc) = host.page(&page).and_then(|page| page.wc) {
-                owned::hold(wc, false);
-                super::spawn_tool(self, wc, "cursor", vec![Value::Null]);
+                self.release_agent_page(wc);
             }
             self.set_state(owner, &page, |state| state.agent = None);
             self.send(owner);

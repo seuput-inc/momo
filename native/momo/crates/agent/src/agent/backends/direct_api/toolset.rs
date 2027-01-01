@@ -51,7 +51,7 @@ impl Profile {
             "write_file" | "edit_file" => role == Worker || (role == Chat && (full || working)),
             "apply_patch" => matches!(role, Worker | Chat) && (full || working),
             "gui_terminal_read" => matches!(role, Worker | Review) && (full || working),
-            "gui_visualize" => role == Chat && full,
+            "gui_visualize" | "gui_preview" => role == Chat && full,
             "momo_report" => matches!(role, Worker | Review | FastHelper),
             "momo_find" => true,
             "momo_recall" => role == FastHelper || self.stage == Stage::Recovery,
@@ -483,6 +483,36 @@ mod tests {
             );
             assert!(tools.load(&request, &mcp).is_error);
         }
+    }
+
+    #[test]
+    fn preview_follows_the_visualize_budget_and_stays_out_of_restricted_turns() {
+        let catalog = ["gui_visualize", "gui_preview"].map(|name| ToolSchema {
+            name: name.into(),
+            description: name.into(),
+            input_schema: json!({"type":"object"}),
+        });
+        let mut spec = SessionSpec::new("chat", ".");
+        let mut input = TurnInput::text("inspect the preview");
+        let mut tools = Toolset::default();
+        tools.refresh(&catalog, &spec, &input, Stage::Start);
+        assert!(has(&tools.schemas, "gui_preview"));
+        spec.effort = Some("low".into());
+        tools.refresh(&catalog, &spec, &input, Stage::Start);
+        let request = json!({"names":["gui_preview"]});
+        assert!(tools.deferred.contains("gui_preview"));
+        assert!(!tools.load(&request, &DirectMcp::default()).is_error);
+        tools.refresh(&catalog, &spec, &input, Stage::Work);
+        assert!(has(&tools.schemas, "gui_preview"));
+        spec.approval_mode = ApprovalMode::ReadOnly;
+        tools.refresh(&catalog, &spec, &input, Stage::Recovery);
+        assert!(!has(&tools.schemas, "gui_preview"));
+        assert!(tools.load(&request, &DirectMcp::default()).is_error);
+        spec.approval_mode = ApprovalMode::FullAccess;
+        input.permission_scope = Some(TurnPermissionScope::MemoryUpkeep);
+        tools.refresh(&catalog, &spec, &input, Stage::Recovery);
+        assert!(!has(&tools.schemas, "gui_preview"));
+        assert!(tools.load(&request, &DirectMcp::default()).is_error);
     }
 
     struct MediaTools;

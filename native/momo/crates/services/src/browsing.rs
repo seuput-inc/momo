@@ -84,6 +84,13 @@ pub fn register(registry: &mut Registry) {
         let Ok(Started { scope, key, reply }) = serde_json::from_str(push.params.get()) else {
             return;
         };
+        if reply["native"] == true {
+            momo_remote::remotebytes::remember_relay(
+                (scope, key),
+                Some(momo_remote::remotebytes::NATIVE_PREVIEW.into()),
+            );
+            return;
+        }
         let target = reply
             .get("extensionUrl")
             .or_else(|| reply.get("url"))

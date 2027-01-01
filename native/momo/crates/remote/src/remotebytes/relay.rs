@@ -1,7 +1,8 @@
 //! The one socket to stock's browser relay (`browser_relay_start`, on this computer's loopback), for every Preview
 //! page an agent drives: a tab on this computer (was the WebSocket of `src/main/preview/relay-socket.ts`) and a paired
 //! device's page whose tab runs here (native-rust ledger R-H, fourth unit; was `src/main/remote/preview-relay-tunnels.ts`).
-//! The page's debugger stays with the machine showing it.
+//! The page's debugger stays with the machine showing it. Native agents use the same grant and
+//! tunnel lifetime without a browser relay server. Only the local GUI tool issues private RPCs.
 //!
 //! A tab on this computer: the shell dials only what the core vetted (`preview.agentRelay`:
 //! `ws://127.0.0.1:<port>/ext?token=…`, from the tab's own bridge); this holds the socket, hands the shell each frame the
@@ -23,25 +24,83 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use yawc::{Frame, OpCode, Options, WebSocket};
 
 use crate::remote::codec::MAX_FRAME_BYTES;
 use crate::remote::devices::notices::PREVIEW_RELAY_EVENT;
 use crate::server::{Answer, Call, Events, Fault, PushCall, Reply, Scope, at_once};
 
+/// Native lanes have no stock server. Their link only carries gui_preview requests.
+pub const NATIVE_PREVIEW: &str = "momo:preview";
+
+type ControlReply = oneshot::Sender<Result<Value, Fault>>;
 enum Command {
     Send(String),
+    Preview(Value, ControlReply),
     Close,
 }
 
-static SOCKETS: LazyLock<Mutex<HashMap<u64, mpsc::UnboundedSender<Command>>>> =
-    LazyLock::new(Mutex::default);
+struct Local {
+    tab: String,
+    commands: mpsc::UnboundedSender<Command>,
+}
 
-fn sockets() -> MutexGuard<'static, HashMap<u64, mpsc::UnboundedSender<Command>>> {
+static SOCKETS: LazyLock<Mutex<HashMap<u64, Local>>> = LazyLock::new(Mutex::default);
+
+fn sockets() -> MutexGuard<'static, HashMap<u64, Local>> {
     SOCKETS.relock()
+}
+
+fn not_shared() -> Fault {
+    Fault::new(
+        "not_shared",
+        "In Preview, choose ‘Let the agent use this page’ for this chat first.",
+    )
+}
+
+/// Only the live desktop tab and its authenticated device views can supply a grant.
+/// Never guess which page the person meant if several viewers shared one chat.
+pub async fn preview_control(tab: &str, views: &[u64], args: Value) -> Result<Value, Fault> {
+    if tab.is_empty() {
+        return Err(not_shared());
+    }
+    let mut grants: Vec<_> = sockets()
+        .values()
+        .filter(|local| local.tab == tab)
+        .map(|local| local.commands.clone())
+        .collect();
+    {
+        let tunnels = tunnels();
+        for view in views {
+            if let Some(bound) = tunnels
+                .get(&(*view, "preview".into()))
+                .and_then(|t| t.bound.as_ref())
+            {
+                grants.push(bound.commands.clone());
+            }
+        }
+    }
+    let [sender] = grants.as_slice() else {
+        return Err(if grants.is_empty() {
+            not_shared()
+        } else {
+            Fault::new(
+                "ambiguous",
+                "Several Preview pages are shared with this chat. Keep only one shared.",
+            )
+        });
+    };
+    let (tx, rx) = oneshot::channel();
+    sender
+        .send(Command::Preview(args, tx))
+        .map_err(|_| not_shared())?;
+    tokio::time::timeout(std::time::Duration::from_secs(15), rx)
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| not_shared())?
 }
 
 /// A hosted tab's tunnel: its host's number in main and the tab's key there.
@@ -99,6 +158,8 @@ enum Sink {
 #[derive(Deserialize)]
 struct OpenParams {
     socket: u64,
+    #[serde(default, rename = "tabId")]
+    tab: String,
     target: String,
 }
 
@@ -113,13 +174,19 @@ async fn dial(target: &str) -> Option<WebSocket<TcpStream>> {
 }
 
 /// Dials `target` unless the call is cancelled first.
-async fn dial_unless_cancelled(target: &str, scope: &Scope) -> Result<WebSocket<TcpStream>, Fault> {
+async fn dial_unless_cancelled(
+    target: &str,
+    scope: &Scope,
+) -> Result<Option<WebSocket<TcpStream>>, Fault> {
+    if target == NATIVE_PREVIEW {
+        return (!scope.cancelled()).then_some(None).ok_or_else(unavailable);
+    }
     let dialed = tokio::select! {
         biased;
         () = scope.on_cancel() => None,
         socket = dial(target) => socket,
     };
-    dialed.ok_or_else(unavailable)
+    dialed.map(Some).ok_or_else(unavailable)
 }
 
 /// `remotebytes.relayOpen {socket, target}`: dials the relay; answers once its socket is open, `relay_unavailable`
@@ -131,43 +198,137 @@ pub async fn open(call: Call) -> Result<Reply, Fault> {
         &params.target,
         &call.scope,
         call.events.clone(),
+        params.tab,
     )
     .await?;
     Reply::json(&serde_json::Value::Null)
 }
 
-async fn open_socket(id: u64, target: &str, scope: &Scope, events: Events) -> Result<(), Fault> {
+async fn open_socket(
+    id: u64,
+    target: &str,
+    scope: &Scope,
+    events: Events,
+    tab: String,
+) -> Result<(), Fault> {
     let socket = dial_unless_cancelled(target, scope).await?;
     let (commands, received) = mpsc::unbounded_channel();
-    sockets().insert(id, commands);
+    sockets().insert(id, Local { tab, commands });
     tokio::spawn(pump(socket, received, Sink::Shell { id, events }));
     Ok(())
 }
 
+/// A grant belongs to one pump. Dropping it on close also wakes its waiting tool.
+#[derive(Default)]
+struct Grant {
+    instance: Option<String>,
+    pending: Option<(i64, ControlReply)>,
+}
+
+impl Grant {
+    fn request(&mut self, sink: &Sink, args: Value, reply: ControlReply) {
+        if reply.is_closed() {
+            return;
+        }
+        let Some(instance) = &self.instance else {
+            let _ = reply.send(Err(not_shared()));
+            return;
+        };
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(_, wait)| !wait.is_closed())
+        {
+            let _ = reply.send(Err(Fault::new(
+                "busy",
+                "Wait for the current Preview action to finish.",
+            )));
+            return;
+        }
+        // Stock assigns positive ids. Private requests and replies stay off its socket.
+        let id = -(SERIAL.fetch_add(1, Ordering::Relaxed) as i64);
+        let request = json!({"t":"rpc","id":id,"op":"preview","method":instance,"params":args});
+        if deliver(sink, &request.to_string()) {
+            self.pending = Some((id, reply));
+        }
+    }
+
+    /// Observe the shell's hello and consume private replies, including late ones.
+    fn consume(&mut self, text: &str) -> bool {
+        if self.instance.is_none()
+            && let Ok(hello) = serde_json::from_str::<Value>(text)
+            && hello["t"] == "hello"
+        {
+            self.instance = hello["instanceId"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned);
+        }
+        if !text.contains(r#""rpcResult""#) {
+            return false;
+        }
+        let Ok(frame) = serde_json::from_str::<Value>(text) else {
+            return false;
+        };
+        let Some(id) = frame["id"]
+            .as_i64()
+            .filter(|id| *id < 0 && frame["t"] == "rpcResult")
+        else {
+            return false;
+        };
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(waiting, _)| *waiting == id)
+            && let Some((_, reply)) = self.pending.take()
+        {
+            let result = if frame["ok"] == true {
+                Ok(frame["result"].clone())
+            } else {
+                Err(Fault::new(
+                    "preview_failed",
+                    frame["error"].as_str().unwrap_or("Preview action failed"),
+                ))
+            };
+            let _ = reply.send(result);
+        }
+        true
+    }
+}
+
 /// Frames both ways until the shell closes the socket (nobody hears more) or the relay ends it (its sink hears `close`).
 async fn pump(
-    mut socket: WebSocket<TcpStream>,
+    mut socket: Option<WebSocket<TcpStream>>,
     mut commands: mpsc::UnboundedReceiver<Command>,
     sink: Sink,
 ) {
+    let mut grant = Grant::default();
     loop {
         tokio::select! {
             command = commands.recv() => match command {
+                Some(Command::Preview(args, reply)) => grant.request(&sink, args, reply),
                 Some(Command::Send(text)) => {
-                    if socket.send(Frame::text(text)).await.is_err() {
+                    if grant.consume(&text) { continue; }
+                    if let Some(socket) = socket.as_mut()
+                        && socket.send(Frame::text(text)).await.is_err() {
                         break;
                     }
                 }
                 Some(Command::Close) | None => {
-                    let _ = socket.send(Frame::close(yawc::close::CloseCode::Normal, b"")).await;
+                    drop(grant);
+                    if let Some(socket) = socket.as_mut() {
+                        let _ = socket.send(Frame::close(yawc::close::CloseCode::Normal, b"")).await;
+                    }
                     return;
                 }
             },
-            frame = socket.next() => match frame {
+            frame = async { socket.as_mut().expect("guarded socket").next().await }, if socket.is_some() => match frame {
                 Some(frame) if matches!(frame.opcode(), OpCode::Text | OpCode::Binary) => {
                     let data = String::from_utf8_lossy(frame.payload()).into_owned();
                     if !deliver(&sink, &data) {
-                        let _ = socket.send(Frame::close(yawc::close::CloseCode::Normal, b"")).await;
+                        if let Some(socket) = socket.as_mut() {
+                            let _ = socket.send(Frame::close(yawc::close::CloseCode::Normal, b"")).await;
+                        }
                         return;
                     }
                 }
@@ -284,7 +445,7 @@ pub fn send(push: PushCall) {
 /// Queues a local Preview relay frame on its open socket, in the same FIFO as the shell's replies.
 pub fn send_frame(id: u64, data: String) {
     if let Some(socket) = sockets().get(&id) {
-        let _ = socket.send(Command::Send(data));
+        let _ = socket.commands.send(Command::Send(data));
     }
 }
 
@@ -299,7 +460,7 @@ pub fn close(push: PushCall) {
         return;
     };
     if let Some(socket) = sockets().remove(&params.socket) {
-        let _ = socket.send(Command::Close);
+        let _ = socket.commands.send(Command::Close);
     }
 }
 
@@ -522,6 +683,93 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    #[tokio::test]
+    async fn native_preview_scopes_the_grant_to_the_open_socket_and_stops_pending_calls() {
+        let (events, _keep, mut received) = Events::capture();
+        open_socket(
+            952,
+            NATIVE_PREVIEW,
+            &Scope::detached(),
+            events,
+            "preview-test".into(),
+        )
+        .await
+        .unwrap();
+        let call = |tab: &'static str| preview_control(tab, &[], json!({"action":"inspect"}));
+        assert!(call("preview-test").await.is_err());
+        send_frame(
+            952,
+            json!({"t":"hello","instanceId":"local-grant"}).to_string(),
+        );
+        assert!(call("other").await.is_err());
+        let take = tokio::spawn(call("preview-test"));
+        let frame = received.recv().await.unwrap();
+        let frame: Value = serde_json::from_slice(frame.parts().0).unwrap();
+        let rpc: Value = serde_json::from_str(frame["data"]["data"].as_str().unwrap()).unwrap();
+        assert_eq!(rpc["op"], "preview");
+        assert_eq!(rpc["method"], "local-grant");
+        assert_eq!(call("preview-test").await.unwrap_err().code, "busy");
+        send_frame(
+            952,
+            json!({"t":"rpcResult","id":rpc["id"],"ok":true,"result":"inspected"}).to_string(),
+        );
+        assert_eq!(take.await.unwrap().unwrap(), "inspected");
+        let pending = tokio::spawn(call("preview-test"));
+        received.recv().await.unwrap();
+        sockets()
+            .remove(&952)
+            .unwrap()
+            .commands
+            .send(Command::Close)
+            .unwrap();
+        assert!(pending.await.unwrap().is_err());
+        assert!(call("preview-test").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn paired_preview_requires_the_live_view_and_refuses_ambiguous_grants() {
+        let link = 9_100_004;
+        let mut frames = crate::remote::test_link_frames(link);
+        let (events, _keep, _received) = Events::capture();
+        let key = (953, "preview".to_string());
+        remember(key.clone(), Some(NATIVE_PREVIEW.into()));
+        let params = json!({"scope":953,"key":"preview","link":link,"rtab":"t1"});
+        tunnel_open(call(params.clone(), &events)).await.unwrap();
+        let hello = json!({"t":"hello","instanceId":"paired-grant"});
+        let mut send = params;
+        send["data"] = hello.to_string().into();
+        tunnel_send(call(send, &events)).await.unwrap();
+        let inspect = |views: &'static [u64]| {
+            preview_control("paired-test", views, json!({"action":"inspect"}))
+        };
+        assert!(inspect(&[954]).await.is_err());
+        open_socket(
+            953,
+            NATIVE_PREVIEW,
+            &Scope::detached(),
+            events,
+            "paired-test".into(),
+        )
+        .await
+        .unwrap();
+        send_frame(953, hello.to_string());
+        assert_eq!(inspect(&[953]).await.unwrap_err().code, "ambiguous");
+        sockets()
+            .remove(&953)
+            .unwrap()
+            .commands
+            .send(Command::Close)
+            .unwrap();
+        let pending = tokio::spawn(inspect(&[953]));
+        let frame = next_frame(&mut frames).await;
+        let rpc: Value = serde_json::from_str(frame["data"]["data"].as_str().unwrap()).unwrap();
+        assert_eq!(rpc["method"], "paired-grant");
+        crate::remote::test_link_end(link);
+        assert!(pending.await.unwrap().is_err());
+        assert!(inspect(&[953]).await.is_err());
+        forget(&key);
+    }
+
     /// A relay that takes the connection and never answers the upgrade: a cancelled open ends at once and leaves
     /// no socket behind.
     #[tokio::test]
@@ -534,7 +782,9 @@ mod tests {
         let target = format!("ws://127.0.0.1:{port}/ext?token=abcdefghijklmnop");
         let opening = {
             let scope = scope.clone();
-            tokio::spawn(async move { open_socket(901, &target, &scope, events).await })
+            tokio::spawn(
+                async move { open_socket(901, &target, &scope, events, String::new()).await },
+            )
         };
         let _stream = held.await.unwrap().unwrap();
         scope.cancel();
@@ -552,11 +802,17 @@ mod tests {
         let scope = Scope::detached();
         scope.cancel();
         let (events, _frames, _received) = Events::capture();
+        assert!(
+            open_socket(902, NATIVE_PREVIEW, &scope, events.clone(), "tab".into())
+                .await
+                .is_err()
+        );
         let opened = open_socket(
             902,
             "ws://127.0.0.1:9/ext?token=abcdefghijklmnop",
             &scope,
             events,
+            String::new(),
         )
         .await;
         assert_eq!(opened.unwrap_err().code, "relay_unavailable");

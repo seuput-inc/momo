@@ -119,16 +119,35 @@ const releaseAgentRelay = (tabId: string) =>
 		?.command({ type: "browser_relay_stop" })
 		.catch(() => {});
 
-async function startAgentRelay(runtime: SessionRuntime, tabId: string): Promise<void> {
+async function startAgentRelay(
+	runtime: SessionRuntime,
+	tabId: string,
+	pageId: string,
+	current: () => boolean,
+	reconnect = false,
+): Promise<void> {
 	const relay = await unwrapRpc<Record<string, unknown>>(
 		runtime.command({ type: "browser_relay_start" }),
 		"browser_relay_start failed",
 	);
+	// The person may have switched pages or taken over while the backend started.
+	// The old attempt must neither start the page nor stop a later grant.
+	if (!current()) return;
+	const target = { tabId, pageId, ...(reconnect ? { reconnect: true as const } : {}) };
+	// If stop reaches the shell before start, it revokes this permit there too.
+	const { agentPermit: permit } = await window.omp.preview.command({ action: "agentPrepare", ...target });
+	if (!current()) return;
+	if (typeof permit !== "number" || !Number.isSafeInteger(permit)) throw new Error("Missing Preview permit");
+	const grant = { action: "agentStart", ...target, permit } as const;
+	if (relay?.native === true) {
+		await window.omp.preview.command({ ...grant, native: true });
+		return;
+	}
 	if (!relay || typeof relay.url !== "string" || typeof relay.token !== "string")
 		throw new Error("omp returned no browser relay endpoint");
 	const url = "extensionUrl" in relay ? relay.extensionUrl : relay.url;
 	if (typeof url !== "string") throw new Error("omp returned no preview extension endpoint");
-	await window.omp.preview.command({ action: "agentStart", tabId, url, token: relay.token });
+	await window.omp.preview.command({ ...grant, url, token: relay.token });
 }
 
 function PreviewFind({ onClose }: { onClose: () => void }) {
@@ -377,22 +396,47 @@ export function PreviewPanel() {
 
 	const suggestions = useAddressSuggestions(input, typing, openUrl);
 	const agentTab = useLatest(state.agent?.tabId ?? null);
+	const consent = useRef(0);
+	const pending = useRef<SessionRuntime | null>(null);
+	const cancelStart = useCallback(() => {
+		consent.current++;
+		if (pending.current) {
+			void pending.current.command({ type: "browser_relay_stop" }).catch(() => {});
+			pending.current = null;
+			setAgentStarting(false);
+		}
+	}, []);
+	useEffect(() => {
+		if (!runtime || !tabId) return;
+		const page = state.activeTab;
+		return () => {
+			// Starting from an empty Preview can publish its first page and grant together.
+			if (page || !agentTab.current) cancelStart();
+		};
+	}, [tabId, state.activeTab, runtime, cancelStart, agentTab]);
 	const takeOver = useCallback(() => {
 		const owner = agentTab.current;
 		void window.omp.preview.command({ action: "agentStop" }).catch(() => {});
-		if (owner) releaseAgentRelay(owner);
-	}, [agentTab]);
+		if (owner && !pending.current) releaseAgentRelay(owner);
+		cancelStart();
+	}, [agentTab, cancelStart]);
 
 	const letAgentIn = async () => {
 		if (!tabId || !runtime) return;
+		const attempt = ++consent.current;
+		pending.current = runtime;
 		setAgentStarting(true);
 		try {
-			await startAgentRelay(runtime, tabId);
+			await startAgentRelay(runtime, tabId, state.activeTab, () => consent.current === attempt);
 		} catch (error) {
+			if (consent.current !== attempt) return;
 			releaseAgentRelay(tabId);
 			toastError({ title: tp("agent.failed"), error });
 		} finally {
-			setAgentStarting(false);
+			if (consent.current === attempt) {
+				pending.current = null;
+				setAgentStarting(false);
+			}
 		}
 	};
 
@@ -400,12 +444,15 @@ export function PreviewPanel() {
 	useEffect(() => {
 		if (!reconnecting || !tabId || !runtime) return;
 		let stopped = false;
+		const grant = consent.current;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const giveUpAt = Date.now() + RECONNECT_MS.giveUp;
+		const current = () => !stopped && consent.current === grant;
 		const attempt = (wait: number) => {
 			timer = setTimeout(() => {
-				startAgentRelay(runtime, tabId).catch(() => {
-					if (!stopped) Date.now() >= giveUpAt ? takeOver() : attempt(Math.min(wait * 2, RECONNECT_MS.max));
+				if (!current()) return;
+				startAgentRelay(runtime, tabId, state.activeTab, current, true).catch(() => {
+					if (current()) Date.now() >= giveUpAt ? takeOver() : attempt(Math.min(wait * 2, RECONNECT_MS.max));
 				});
 			}, wait);
 		};
@@ -414,7 +461,7 @@ export function PreviewPanel() {
 			stopped = true;
 			clearTimeout(timer);
 		};
-	}, [reconnecting, tabId, runtime, takeOver]);
+	}, [reconnecting, tabId, runtime, takeOver, state.activeTab]);
 
 	useEffect(() => window.omp.preview.onState(dispatch), []);
 	const previousTab = useRef(tabId);
@@ -482,11 +529,11 @@ export function PreviewPanel() {
 		[agentTab],
 	);
 
-	const agentHere = state.agent !== null && state.agent.tabId === tabId;
+	const agentHere = agentStarting || (state.agent !== null && state.agent.tabId === tabId);
 	const agentWebOnly = state.session === "visual" && !agentHere;
 	const agentProps = {
 		label: tp(agentHere ? "agent.takeOver" : "agent.allow"),
-		disabled: !runtime || agentStarting || agentWebOnly,
+		disabled: !agentHere && (!runtime || !tabId || agentWebOnly),
 		disabledReason: agentWebOnly ? tp("agent.webOnly") : undefined,
 	};
 	const runAgent = () => (agentHere ? takeOver() : void letAgentIn());

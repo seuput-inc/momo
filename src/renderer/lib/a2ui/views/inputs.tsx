@@ -37,7 +37,7 @@ const RADIO_MAX = 15;
 
 export function ButtonView({ node, props, inline }: ViewProps & { inline?: boolean }) {
 	const t = useT();
-	const { inert, primaryId, pressedId, submission, surface } = useContext(A2uiViewContext);
+	const { inert, sending, primaryId, pressedId, submission, surface } = useContext(A2uiViewContext);
 	const closeDialog = useContext(ModalCloseContext);
 	const seen = useRef(submission);
 	useEffect(() => {
@@ -55,7 +55,7 @@ export function ButtonView({ node, props, inline }: ViewProps & { inline?: boole
 			: props.variant === "borderless"
 				? "ghost"
 				: "secondary";
-	const reason = inert ? t("a2ui.notWaiting") : errors[0];
+	const reason = inert ? (sending ?? t("a2ui.notWaiting")) : errors[0];
 	const pressed = node.componentId === pressedId;
 	return (
 		<Button
@@ -74,23 +74,31 @@ export function ButtonView({ node, props, inline }: ViewProps & { inline?: boole
 	);
 }
 
-/** A fresh field shows no error. Writing through its binding reveals the first failed check, if any. */
+/** An edit or leaving a text field empty reveals the first failed check. */
 function useShownError<T>(props: Record<string, unknown>) {
 	const [touched, setTouched] = useState(false);
+	const touch = () => setTouched(true);
 	const write = writer<T>(props.value);
 	function set(next: T) {
 		write?.(next);
-		setTouched(true);
+		touch();
 	}
-	return { error: touched ? checkErrors(props)[0] : undefined, set: write ? set : undefined };
+	return { error: touched ? checkErrors(props)[0] : undefined, set: write ? set : undefined, touch };
 }
 
 export function TextFieldView({ props }: ViewProps) {
 	const { inert } = useContext(A2uiViewContext);
-	const { error, set } = useShownError<string>(props);
+	const { error, set, touch } = useShownError<string>(props);
+	const [focused, setFocused] = useState(false);
 	const common = {
 		disabled: inert || !set,
 		error,
+		hint: focused && !error ? checkErrors(props)[0] : undefined,
+		onFocus: () => setFocused(true),
+		onBlur: () => {
+			setFocused(false);
+			touch();
+		},
 		label: readText(props.label),
 		placeholder: readText(props.placeholder) || undefined,
 		value: readText(props.value),

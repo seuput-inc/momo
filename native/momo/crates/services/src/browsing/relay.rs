@@ -339,6 +339,31 @@ fn refused_command(
     }
 }
 
+/// GUI input is untrusted on both sides of a paired link. Only the page's own
+/// host knows whether the destination must also exclude its loopback addresses.
+pub fn preview_args(args: &Value, block_loopback: bool) -> Result<(), String> {
+    let count = args.as_object().map_or(0, Map::len);
+    let short = |key: &str, limit: usize| {
+        args[key]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= limit)
+    };
+    let selector = || short("selector", 1024);
+    match args["action"].as_str() {
+        Some("inspect") if count == 1 || (count == 2 && selector()) => Ok(()),
+        Some("click") if count == 2 && selector() => Ok(()),
+        Some("annotate") if count == 3 && selector() && short("text", 500) => Ok(()),
+        Some("clear") if count == 1 => Ok(()),
+        Some("navigate") if count == 2 && short("url", 8192) && args["url"] != "about:blank" => {
+            match navigation_refusal(&args["url"], block_loopback) {
+                None => Ok(()),
+                Some(reason) => Err(reason.into()),
+            }
+        }
+        _ => Err("Invalid gui_preview action or arguments".into()),
+    }
+}
+
 /// One relay → extension frame, with what main knows of the page.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -453,6 +478,20 @@ impl Rpc {
             Ok(Decision::Run(run))
         };
         match call.op.as_str() {
+            "preview"
+                if call.id.as_i64().is_some_and(|id| id < 0)
+                    && call.method.as_deref().is_some_and(|id| !id.is_empty())
+                    && call.session_id.is_none()
+                    && call.tab_id.is_none() =>
+            {
+                let args = call.params.as_ref().ok_or("Missing Preview action")?;
+                preview_args(args, self.block_loopback)?;
+                let mut step = Map::new();
+                step.insert("run".into(), json!("preview"));
+                step.insert("grant".into(), json!(call.method));
+                step.insert("params".into(), args.clone());
+                Ok(Decision::Run(step))
+            }
             "attach" => run("attach"),
             "detach" => run("detach"),
             "send" => {

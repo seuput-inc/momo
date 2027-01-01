@@ -35,6 +35,8 @@ export interface A2uiViewState {
 	surface: SurfaceModel | undefined;
 	/** Nothing answers here: inputs are disabled and buttons inert (a card whose call no longer waits, a folded copy). */
 	inert: boolean;
+	/** Temporary reason while the live card hands an answer to the session. */
+	sending?: string;
 	/** The one Button drawn primary: the surface's first `primary` (others are drawn secondary). */
 	primaryId: string | undefined;
 	/** The Button whose action the person sent: it keeps a check mark. */

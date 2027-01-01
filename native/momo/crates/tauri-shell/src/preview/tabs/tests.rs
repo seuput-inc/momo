@@ -225,7 +225,21 @@ fn a_load_shows_the_address_and_a_pdf_names_the_loaded_page() {
     assert!(tabs.page_target(APP, "stream").is_err());
 }
 
-/// The panel's `agentStart` names a tab and its relay, nothing else (`PreviewCommand` in src/shared/preview.ts).
+#[test]
+fn takeover_invalidates_an_in_flight_start_even_before_the_first_page() {
+    let (_, mut tabs) = table();
+    let mut request =
+        json!({"tabId":"chat","pageId":tabs.hosts.get(&APP).map_or("",|h|h.active.as_str())});
+    request["permit"] = tabs.prepare_agent(APP, &request).unwrap()["agentPermit"].clone();
+    tabs.stop_agent(APP);
+    assert!(tabs.claim_agent(APP, &request).is_err());
+    request["permit"] = tabs.prepare_agent(APP, &request).unwrap()["agentPermit"].clone();
+    assert!(tabs.claim_agent(VIEWER, &request).is_err());
+    tabs.claim_agent(APP, &request).unwrap();
+    assert!(tabs.claim_agent(APP, &request).is_err());
+}
+
+/// The panel's `agentStart` names a chat, page and relay (`PreviewCommand` in src/shared/preview.ts).
 #[test]
 fn an_agent_is_let_in_with_what_the_panel_sends_and_keeps_the_pages_frame() {
     let (fake, mut tabs) = table();
@@ -239,10 +253,16 @@ fn an_agent_is_let_in_with_what_the_panel_sends_and_keeps_the_pages_frame() {
             None,
         )
         .unwrap();
+        let page = tabs.hosts[&owner].active.clone();
+        let reconnect = json!({"tabId":"t1","pageId":page,"native":true,"reconnect":true});
+        assert!(
+            tabs.agent_begin(owner, &json!({"tabId":"t1","pageId":"stale","native":true}))
+                .is_err()
+        );
         let (_, start) = tabs
             .agent_begin(
                 owner,
-                &json!({"action":"agentStart","tabId":"t1","url":"ws://127.0.0.1:9/extension","token":"k"}),
+                &json!({"action":"agentStart","tabId":"t1","pageId":page,"url":"ws://127.0.0.1:9/extension","token":"k"}),
             )
             .unwrap();
         assert_eq!(start["tabId"], "t1");
@@ -256,6 +276,16 @@ fn an_agent_is_let_in_with_what_the_panel_sends_and_keeps_the_pages_frame() {
         assert_eq!(state["viewport"], "phone");
         tabs.stop_agent(owner);
         assert!(fake.last_push(owner)["agent"].is_null());
+        assert!(tabs.agent_begin(owner, &reconnect).is_err());
+        let (_, native) = tabs
+            .agent_begin(owner, &json!({"tabId":"t1","pageId":page,"native":true}))
+            .unwrap();
+        assert!(
+            serde_json::from_value::<super::agent::Start>(native)
+                .unwrap()
+                .native
+        );
+        tabs.stop_agent(owner);
     }
 }
 

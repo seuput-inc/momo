@@ -322,6 +322,15 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
             ))
         })
         .ok_or_else(disconnected)?;
+    // The panel still has to explicitly grant a page. No listener or bridge
+    // is needed for a native agent, including one on a paired computer.
+    if !omp {
+        match kind {
+            "browser_relay_start" => return Ok(json!({"native":true})),
+            "browser_relay_stop" => return Ok(Value::Null),
+            _ => {}
+        }
+    }
     // A paired page or an agent may still be looking at the previous account.
     if !omp && kind == "get_model_roles" {
         return Ok(json!({"roles":[]}));
@@ -1006,4 +1015,35 @@ async fn agent_and_settings_share_the_native_mcp_store_and_sync_the_live_bridge(
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn native_preview_needs_no_omp_lane_and_start_alone_grants_nothing() {
+    let (_profile, ctx) = super::desktop_resume::test_desktop();
+    ctx.with(|pool| {
+        pool.entry_mut("held").unwrap().backend = Some(crate::agent::BackendId::ProviderCli(
+            crate::agent::ProviderCliKind::Codex,
+        ))
+    });
+    let start = page(
+        &ctx,
+        "held",
+        &json!({"command":{"type":"browser_relay_start"}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(start["data"], json!({"native":true}), "{start}");
+    assert!(
+        crate::remotebytes::preview_control("held", &[], json!({"action":"inspect"}))
+            .await
+            .is_err()
+    );
+    let stop = page(
+        &ctx,
+        "held",
+        &json!({"command":{"type":"browser_relay_stop"}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stop["success"], true, "{stop}");
 }

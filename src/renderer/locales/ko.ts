@@ -1007,6 +1007,8 @@ export const ko: Record<string, string> = {
 	"a2ui.dialog": "자세히",
 	"a2ui.tabs": "구역",
 	"a2ui.skip": "건너뛰기",
+	"a2ui.sending": "답변을 보내는 중…",
+	"a2ui.skipping": "건너뛰는 중…",
 	"a2ui.sent": "보낸 답: {action}",
 	"a2ui.dismissed": "건너뜀",
 	"a2ui.tooLarge": "답이 너무 커서 보낼 수 없어요.",

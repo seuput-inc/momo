@@ -21,7 +21,9 @@ pub mod blobs;
 mod folder;
 pub(crate) mod ports;
 mod relay;
-pub use relay::{remember as remember_relay, send_frame as send_relay_frame};
+pub use relay::{
+    NATIVE_PREVIEW, preview_control, remember as remember_relay, send_frame as send_relay_frame,
+};
 pub mod signin;
 pub mod transcripts;
 

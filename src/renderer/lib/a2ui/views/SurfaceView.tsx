@@ -23,11 +23,13 @@ function Root({ resolver }: { resolver: NodeResolver }) {
 export function SurfaceView({
 	surface,
 	inert,
+	sending,
 	pressedId,
 	submission,
 }: {
 	surface: SurfaceModel;
 	inert: boolean;
+	sending?: string;
 	/** The Button whose action the person sent: it keeps a check mark. */
 	pressedId?: string;
 	submission?: ActionPayload;
@@ -40,7 +42,9 @@ export function SurfaceView({
 		return () => next.dispose();
 	}, [surface]);
 	return (
-		<A2uiViewContext.Provider value={{ surface, inert, pressedId, submission, primaryId: firstPrimary(surface) }}>
+		<A2uiViewContext.Provider
+			value={{ surface, inert, sending, pressedId, submission, primaryId: firstPrimary(surface) }}
+		>
 			<div className="flex min-w-0 flex-col gap-2" data-a2ui-surface={surface.id}>
 				{resolver && !resolver.disposed ? <Root resolver={resolver} /> : <Skeleton className="h-16 w-full" />}
 			</div>

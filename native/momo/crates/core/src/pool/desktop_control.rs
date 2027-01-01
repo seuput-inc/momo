@@ -558,12 +558,13 @@ pub(super) fn host_call(ctx: &Ctx, tab: &str, lane: &str, data: &Value, frame: &
             if sender.local_spawn().await != Some(spawn) {
                 return Err(no_desktop());
             }
-            if matches!(name, "gui_terminal_read" | "gui_visualize") {
+            if matches!(name, "gui_terminal_read" | "gui_visualize" | "gui_preview") {
                 away::begin_execution();
                 return match session.as_deref() {
                     Some(session) => {
                         Ok(ctl.gui_tool_call(&tab, session, name, args, Some(id)).await)
                     }
+                    None if name == "gui_preview" => Err(no_desktop()),
                     None => callbacks::gui(&tab, name, args).await,
                 };
             }
