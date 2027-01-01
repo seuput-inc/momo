@@ -1,7 +1,7 @@
 namespace pilots.effort_options
 
 @derive(std.Json)
-struct Input { available: Vec<str>, nativeBackend: bool }
+pub struct Input { available: Vec<str>, nativeBackend: bool }
 
 pub fn rank(level: str) -> u64 {
     let levels = ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
@@ -11,7 +11,7 @@ pub fn rank(level: str) -> u64 {
     levels.len()
 }
 
-fn options(input: Input) -> Vec<str> {
+pub fn options(input: Input) -> Vec<str> {
     let indices = Vec.new<u64>()
     let seen = Set.new<str>()
     for i in 0..input.available.len() {

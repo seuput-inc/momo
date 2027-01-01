@@ -1904,4 +1904,19 @@ one line in a disposable copy, then the original is checked again.
 | role_legacy | legacyModelAlias | 769 | 41.59 | accept the role selector instead of the bare alias | 196 |
 | role_answers | modelAnswersTo | 216 | 38.89 | invert alias membership | 104 |
 | role_lookup | findAccountModel | 1,620 | 50.80 | invert the sub-provider filter | 483 |
-| role_effort | roleModelEffort | 1,008 | 64.71 | replace explicit effort with inferred effort | 39 |
+| role_effort | roleModelEffort | 1,008 | 49.46 | replace explicit effort with inferred effort | 39 |
+| role_options | roleEffortOptions | 975 | 53.31 | swap native and stock effort ordering | 94 |
+
+The last two pilots share account and model selection. Their fixtures use
+synthetic provider and OMP accounts, missing references, Unicode ids, and
+explicit efforts that disagree with the saved suffix. Comparisons cover the
+catalog fields used for selection (id, name, provider, sub-provider, aliases
+and efforts). Absent results map to null. No account storage or live model
+requests are involved. The effort timings reflect the shared implementation.
+
+One of two heavy slots was occupied with 12 jobs waiting and 12 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 4,588 | 337 | 460,166 |

@@ -1,3 +1,4 @@
+import { roleEffortOptions } from "../../src/renderer/lib/role-effort";
 import {
 	type AccountModelDescriptor,
 	findAccountModel,
@@ -109,7 +110,7 @@ export function verifyRoleModels(compare: Compare) {
 		{ id: "native", kind: "provider_cli", cachedModels: [rows[0], rows[1], rows[5]] },
 		{ id: "stock", kind: "omp", cachedModels: [rows[3], rows[0], rows[2]] },
 	];
-	const registered: RegisteredAccount[] = accounts.map(a => ({
+	const registered = (a: (typeof accounts)[number]): RegisteredAccount => ({
 		...a,
 		label: a.id,
 		enabled: true,
@@ -119,7 +120,7 @@ export function verifyRoleModels(compare: Compare) {
 		backend: a.kind === "omp" ? { kind: "omp" } : { kind: "provider_cli", provider: "antigravity" },
 		storage:
 			a.kind === "omp" ? { kind: "omp_profile", isolated: true } : { kind: "managed_cli_home", isolated: true },
-	}));
+	});
 	const refs = ["native", "stock", "absent"].flatMap(accountId =>
 		ids.flatMap(modelId => [null, "one", "two", "missing"].map(subProvider => ({ accountId, modelId, subProvider }))),
 	);
@@ -127,8 +128,12 @@ export function verifyRoleModels(compare: Compare) {
 	for (const ref of refs) {
 		if (ref.modelId.endsWith("-high")) saved.push({ accounts, ref: { ...ref, effort: "low" } });
 	}
-	compare("role_effort", saved, ({ ref }) => {
-		const { model, effort } = roleModelEffort(registered, ref);
+	compare("role_effort", saved, ({ accounts: list, ref }) => {
+		const { model, effort } = roleModelEffort(list.map(registered), ref);
 		return { model: model ?? null, effort: effort ?? null };
 	});
+	const choices = [null, ...refs].flatMap(ref =>
+		[accounts, [...accounts].reverse(), []].map(list => ({ accounts: list, ref })),
+	);
+	compare("role_options", choices, ({ accounts: list, ref }) => roleEffortOptions(list.map(registered), ref));
 }

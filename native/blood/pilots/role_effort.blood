@@ -12,20 +12,27 @@ pub struct Selection {
 struct Input { accounts: Vec<Account>, ref: Selection }
 
 @derive(std.Json)
-pub struct Resolution { model: Option<pilots.role_answers.Model>, effort: Option<str> }
+struct Resolution { model: Option<pilots.role_answers.Model>, effort: Option<str> }
 
-pub fn resolve(accounts: Vec<Account>, saved: Selection) -> Resolution {
-    let result = Resolution { model: .None, effort: saved.effort.clone() }
+pub struct Choice { model: pilots.role_answers.Model, kind: str }
+
+pub fn choose(accounts: Vec<Account>, saved: Selection) -> Option<Choice> {
     for account in accounts {
         if account.id != saved.accountId { continue }
-        let id = saved.modelId
-        result.model = pilots.role_lookup.find(account.cachedModels, id, saved.subProvider)
-        if result.effort is .None && result.model is .Some(row) &&
-            pilots.model_catalog.concrete(id) && !pilots.role_answers.answers(row, id) {
-            result.effort = .Some(id[row.id.len() + 1..id.len()].clone())
-        }
-        break
+        let .Some(model) = pilots.role_lookup.find(account.cachedModels, saved.modelId, saved.subProvider) else { return .None }
+        return .Some(Choice { model: move model, kind: account.kind.clone() })
     }
+    .None
+}
+
+fn resolve(accounts: Vec<Account>, saved: Selection) -> Resolution {
+    let result = Resolution { model: .None, effort: saved.effort.clone() }
+    let .Some(choice) = choose(accounts, saved) else { return result }
+    let id = saved.modelId
+    if result.effort is .None && pilots.model_catalog.concrete(id) && !pilots.role_answers.answers(choice.model, id) {
+        result.effort = .Some(id[choice.model.id.len() + 1..id.len()].clone())
+    }
+    result.model = .Some(choice.model.clone())
     result
 }
 
