@@ -1,9 +1,12 @@
 import {
 	dropPaste,
+	dropReferencedPastes,
 	editPaste,
 	expandPasteMarkerAsText,
+	expandPasteMarkers,
 	getPaste,
 	pasteMarkerText,
+	referencedPasteIds,
 	releasePaste,
 	storePaste,
 } from "../../src/renderer/lib/paste-blobs";
@@ -91,4 +94,31 @@ export function verifyPasteEdits(compare: Compare) {
 			for (const id of ids) dropPaste(id);
 		}
 	});
+	const drafts = [];
+	try {
+		for (let active = 0; active < 16; active++) {
+			for (let other = 0; other < 16; other++) {
+				const contents = ["🍑", "\n", "", "$1"].map(content => {
+					const { id } = storePaste(content);
+					return { id, content };
+				});
+				const text = (mask: number) =>
+					contents
+						.map(({ id, content }, i) => (mask & (1 << i) ? pasteMarkerText(id, content) : "[Paste #0]"))
+						.join("/");
+				const draft = text(active);
+				drafts.push({ contents, draft: draft + " " + draft, background: text(other) });
+			}
+		}
+		compare("paste_consume", drafts, ({ contents, draft, background }) => {
+			releasePaste(contents[0].id);
+			dropReferencedPastes(draft);
+			return {
+				remaining: contents.filter(({ id }) => getPaste(id)).map(({ id }) => id),
+				background: { text: expandPasteMarkers(background), ids: referencedPasteIds(background) },
+			};
+		});
+	} finally {
+		for (const { contents } of drafts) for (const { id } of contents) dropPaste(id);
+	}
 }
