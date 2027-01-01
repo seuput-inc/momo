@@ -1,0 +1,49 @@
+namespace pilots.search_jamo
+
+// Use the same typing order for a standalone cluster and a syllable component.
+fn component(mut out: str, code: u32) {
+    match code {
+        0x3133 => out.push("ㄱㅅ"),
+        0x3135 => out.push("ㄴㅈ"),
+        0x3136 => out.push("ㄴㅎ"),
+        0x313a => out.push("ㄹㄱ"),
+        0x313b => out.push("ㄹㅁ"),
+        0x313c => out.push("ㄹㅂ"),
+        0x313d => out.push("ㄹㅅ"),
+        0x313e => out.push("ㄹㅌ"),
+        0x313f => out.push("ㄹㅍ"),
+        0x3140 => out.push("ㄹㅎ"),
+        0x3144 => out.push("ㅂㅅ"),
+        0x3158 => out.push("ㅗㅏ"),
+        0x3159 => out.push("ㅗㅐ"),
+        0x315a => out.push("ㅗㅣ"),
+        0x315d => out.push("ㅜㅓ"),
+        0x315e => out.push("ㅜㅔ"),
+        0x315f => out.push("ㅜㅣ"),
+        0x3162 => out.push("ㅡㅣ"),
+        _ => out.push_char(std.text.Char(code)),
+    }
+}
+
+pub fn decompose(text: str) -> str {
+    let finals = "ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ"
+    let out = ""
+    for c in std.text.ascii_lower_str(text).chars() {
+        let .Some(index) = pilots.search_initials.syllable(c) else {
+            component(mut out, c)
+            continue
+        }
+        out.push(pilots.search_initials.initial(index))
+        component(mut out, 0x314f + ((index / 28) % 21).to_u32())
+        let tail = index % 28
+        if tail > 0 { component(mut out, std.text.decode_char(finals, (tail - 1) * 3).c) }
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, str>(decompose)?
+}
+
+test "compound medial and final" { assert decompose("괆") == "ㄱㅗㅏㄹㅁ" }
+test "standalone clusters split too" { assert decompose("ㅘㄻ") == "ㅗㅏㄹㅁ" }

@@ -1,4 +1,4 @@
-import { hangulInitials } from "../../src/renderer/lib/command-search";
+import { decomposeHangul, hangulInitials } from "../../src/renderer/lib/command-search";
 import { fuzzyScore } from "../../src/renderer/lib/fuzzy-score";
 import type { Compare } from "./verify";
 export function verifySearch(compare: Compare) {
@@ -64,4 +64,5 @@ export function verifySearch(compare: Compare) {
 		"한글 ABC 🍑",
 	];
 	compare("search_initials", syllables, hangulInitials);
+	compare("search_jamo", syllables, decomposeHangul);
 }
