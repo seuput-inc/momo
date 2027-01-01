@@ -3105,24 +3105,44 @@ async fn a_paired_window_can_spawn_in_an_explicit_host_worktree_without_a_deskto
 async fn startup_sign_in_spawns_only_the_isolated_account_without_rotation() {
     let profile = tempfile::tempdir().unwrap();
     let registry = crate::accounts::registry_for_dir(profile.path());
-    let account = registry.add_omp(crate::accounts::AddOmpRequest {
-        label: "OMP".into(), mode: crate::accounts::OmpAddMode::Isolated,
-    }).account.unwrap();
+    let account = registry
+        .add_omp(crate::accounts::AddOmpRequest {
+            label: "OMP".into(),
+            mode: crate::accounts::OmpAddMode::Isolated,
+        })
+        .account
+        .unwrap();
     let mut main = Main::start(json!({"accountsDir": profile.path()})).await;
-    main.call("setWindowCwd", json!({"win":9,"cwd":"/work","register":true})).await;
+    main.call(
+        "setWindowCwd",
+        json!({"win":9,"cwd":"/work","register":true}),
+    )
+    .await;
     let request = super::PageTab {
-        chat: true, background: true, chat_home: Some("/work".into()),
-        omp_sign_in: Some(account.id.clone()), ..Default::default()
+        chat: true,
+        background: true,
+        chat_home: Some("/work".into()),
+        omp_sign_in: Some(account.id.clone()),
+        ..Default::default()
     };
-    let opened = main.serve(super::spawn_page_tab(Some(main.instance), 9, request)).await.unwrap();
+    let opened = main
+        .serve(super::spawn_page_tab(Some(main.instance), 9, request))
+        .await
+        .unwrap();
     assert!(opened["tabId"].is_string());
-    let mut launches = main.asked.iter().filter(|(q,_)| q == "spawn" || q == "switchBackend");
+    let mut launches = main
+        .asked
+        .iter()
+        .filter(|(q, _)| q == "spawn" || q == "switchBackend");
     let (_, spawn) = launches.next().unwrap();
     assert_eq!(spawn["backend"], json!({"kind":"omp"}));
     let binding = &spawn["restoredAccount"];
     assert_eq!(binding["accountId"], account.id);
     assert_eq!(binding["model"], account.cached_models[0].id);
-    assert_eq!(binding["subProvider"], json!(account.cached_models[0].sub_provider));
+    assert_eq!(
+        binding["subProvider"],
+        json!(account.cached_models[0].sub_provider)
+    );
     assert_eq!(binding["spawnRotation"], "already_selected");
     assert!(launches.next().is_none());
 }

@@ -2251,6 +2251,8 @@ export interface IpcActiveTabEnvelope<T> {
 
 /** Spawn a tab bound to the calling window. Defaults: caller's cwd, fresh session. */
 export interface IpcSpawnTabPayload {
+	/** A fresh local background chat for this isolated OMP profile. The core selects its model. */
+	ompSignInAccountId?: string;
 	/** The id the window already shows the tab under (16 lowercase hex digits); a taken one gets another in the answer. */
 	tabId?: string;
 	workerRoute?: WorkerRoute;

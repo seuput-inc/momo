@@ -284,6 +284,7 @@ describe("AddAccountModal › OMP", () => {
 	it("says why and keeps the list when the account's session cannot start", async () => {
 		const host = fakeHost();
 		host.tabs.spawn.mockImplementationOnce(async () => {
+			useTabsStore.getState().applyTabStatus({ ...signInTab, status: "starting" });
 			useTabsStore.getState().applyTabStatus({ ...signInTab, status: "error", message: "omp is not installed" });
 			return { tabId: signInTab.tabId };
 		});
@@ -490,23 +491,41 @@ describe("AddAccountModal › OMP", () => {
 		},
 	);
 
-	it.each([ompAccount.id, "other"])("waits for the first local status and only signs into its own account (%s)", async accountId => {
+	it("closes a starting sign-in tab and ignores late readiness after the dialog closes", async () => {
 		const host = fakeHost();
 		host.tabs.spawn.mockResolvedValueOnce({ tabId: signInTab.tabId });
 		await mount(host);
 		await click('[data-wizard-category="omp"]');
 		await click('[data-provider-connect="openai-codex"]');
+		await act(async () => root?.unmount());
+		root = null;
+		expect(host.tabs.close).toHaveBeenCalledExactlyOnceWith(signInTab.tabId);
+		expect(host.accounts.remove).toHaveBeenCalledExactlyOnceWith({ id: ompAccount.id });
+		await act(async () => useTabsStore.getState().applyTabStatus(signInTab));
 		expect(host.commandForTab).not.toHaveBeenCalled();
-		await act(async () => useTabsStore.getState().applyTabStatus({ ...signInTab, accountId }));
-		if (accountId === ompAccount.id) {
-			expect(host.commandForTab.mock.calls.map(([, command]) => command.type)).toEqual(["get_login_providers"]);
-			expect(signIn.start).toHaveBeenCalledWith("openai-codex");
-		} else {
-			expect(host.commandForTab).not.toHaveBeenCalled();
-			expect(host.tabs.close).toHaveBeenCalledWith(signInTab.tabId);
-			expect(signIn.start).not.toHaveBeenCalled();
-		}
+		expect(signIn.start).not.toHaveBeenCalled();
 	});
+
+	it.each([ompAccount.id, "other"])(
+		"waits for the first local status and only signs into its own account (%s)",
+		async accountId => {
+			const host = fakeHost();
+			host.tabs.spawn.mockResolvedValueOnce({ tabId: signInTab.tabId });
+			await mount(host);
+			await click('[data-wizard-category="omp"]');
+			await click('[data-provider-connect="openai-codex"]');
+			expect(host.commandForTab).not.toHaveBeenCalled();
+			await act(async () => useTabsStore.getState().applyTabStatus({ ...signInTab, accountId }));
+			if (accountId === ompAccount.id) {
+				expect(host.commandForTab.mock.calls.map(([, command]) => command.type)).toEqual(["get_login_providers"]);
+				expect(signIn.start).toHaveBeenCalledWith("openai-codex");
+			} else {
+				expect(host.commandForTab).not.toHaveBeenCalled();
+				expect(host.tabs.close).toHaveBeenCalledWith(signInTab.tabId);
+				expect(signIn.start).not.toHaveBeenCalled();
+			}
+		},
+	);
 
 	it("waits for a paired sign-in tab when spawn answers before its first status", async () => {
 		await restoreProviderConnection();

@@ -3225,6 +3225,7 @@ impl Ctx {
                             background: tab["background"] == true,
                             remote_parent: false,
                             former_ids: None,
+                            omp_sign_in: false,
                             backend_preflight: false,
                             backend: tab.get("backend").filter(|v| !v.is_null()).and_then(|v| {
                                 serde_json::from_value::<crate::agent::BackendId>(v.clone()).ok()

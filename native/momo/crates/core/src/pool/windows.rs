@@ -57,6 +57,7 @@ pub(super) struct Acquire {
     /// A host capability check pins launch only. An explicit backend stays pinned.
     pub backend_preflight: bool,
     pub account_id: Option<String>,
+    pub omp_sign_in: bool,
     pub model_id: Option<String>,
     pub sub_provider: Option<String>,
     pub resume_handle: Option<crate::agent::ResumeHandle>,
@@ -255,32 +256,37 @@ pub(crate) async fn spawn_page_tab(
                 return Ok(Some(result));
             }
             let fresh = request.session_path.is_none();
-            let id = ctx
-                .open_window_tab(Acquire {
-                    win,
-                    tab: ctx.with(|pool| pool.page_tab_id(request.tab.as_deref())),
-                    device: request.device,
-                    task: request.task,
-                    worktree: request.worktree,
-                    cwd: cwd.clone(),
-                    kind: if request.chat { "chat" } else { "agent" }.into(),
-                    session_path: request.session_path,
-                    fresh,
-                    agent_opened: fresh && request.agent_opened,
-                    background: request.background || (!fresh && request.agent_opened),
-                    placeholder: fresh && request.placeholder,
-                    role: request.role,
-                    worker_route: request.worker_route,
-                    backend: request.backend,
-                    account_id: request
-                        .resume_handle
-                        .as_ref()
-                        .and_then(|h| h.account_id())
-                        .map(str::to_owned),
-                    resume_handle: request.resume_handle,
-                    ..Default::default()
-                })
-                .await?;
+            let mut acquire = Acquire {
+                win,
+                tab: ctx.with(|pool| pool.page_tab_id(request.tab.as_deref())),
+                device: request.device,
+                task: request.task,
+                worktree: request.worktree,
+                cwd: cwd.clone(),
+                kind: if request.chat { "chat" } else { "agent" }.into(),
+                session_path: request.session_path,
+                fresh,
+                agent_opened: fresh && request.agent_opened,
+                background: request.background || (!fresh && request.agent_opened),
+                placeholder: fresh && request.placeholder,
+                role: request.role,
+                worker_route: request.worker_route,
+                backend: request.backend,
+                account_id: request
+                    .resume_handle
+                    .as_ref()
+                    .and_then(|h| h.account_id())
+                    .map(str::to_owned),
+                resume_handle: request.resume_handle,
+                ..Default::default()
+            };
+            if let Some(id) = request.omp_sign_in {
+                let registry = ctx
+                    .with(|pool| pool.accounts_override.clone())
+                    .unwrap_or_else(crate::accounts::shared_registry);
+                super::selection::bind_omp_sign_in(&registry, &mut acquire, &id)?;
+            }
+            let id = ctx.open_window_tab(acquire).await?;
             Ok(Some(id.map_or(Value::Null, |id| {
                 if user_open && !fresh {
                     ctx.use_bot_chat(&id);
@@ -1082,6 +1088,10 @@ impl Ctx {
                 if let Some(route) = args.worker_route {
                     binding.insert("workerRoute".into(), route);
                 }
+                if args.omp_sign_in {
+                    // The provider login must never write into a quota sibling's profile.
+                    binding.insert("spawnRotation".into(), json!("already_selected"));
+                }
                 let restored_account = (!binding.is_empty()).then_some(binding);
                 let spawned = self
                     .ask(
@@ -1108,8 +1118,10 @@ impl Ctx {
                             self.cancel_local_acquire(&tab, seq).await?;
                         }
                         // The caller's tab still exists. Return the adapter's
-                        // launch failure to the worker opener after rollback.
-                        if args.agent_opened && self.with(|pool| pool.desktop.is_some()) {
+                        // launch failure to the opener after rollback.
+                        if (args.agent_opened || args.omp_sign_in)
+                            && self.with(|pool| pool.desktop.is_some())
+                        {
                             return Err(error);
                         }
                         return Ok(Err(AcquireRefusal::Launch));

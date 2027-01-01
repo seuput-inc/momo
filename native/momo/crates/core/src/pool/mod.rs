@@ -2227,6 +2227,7 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                 background: p.b("background"),
                 remote_parent: false,
                 former_ids: p.has("formerIds").then(|| p.strings("formerIds")),
+                omp_sign_in: false,
                 backend_preflight: false,
                 backend: p
                     .has("backend")

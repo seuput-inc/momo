@@ -195,12 +195,44 @@ pub(crate) async fn attach_live(
     }
 }
 
+/// Only a new local background chat can ask for the sign-in binding. Reject
+/// conflicts before a session reference can attach to an existing tab.
+fn omp_sign_in(payload: &Value, home: bool) -> Result<Option<String>, Fault> {
+    if payload.get("ompSignInAccountId").is_none() {
+        return Ok(None);
+    }
+    let invalid = || Fault::new("invalid_params", "Invalid OMP sign-in tab");
+    if home
+        || payload["background"] != true
+        || payload["kind"] != "chat"
+        || payload["placeholder"] == true
+        || [
+            "sessionPath",
+            "resumeHandle",
+            "backend",
+            "device",
+            "worktree",
+            "role",
+            "workerRoute",
+            "botHome",
+        ]
+        .iter()
+        .any(|key| !payload[*key].is_null())
+    {
+        return Err(invalid());
+    }
+    text(payload, "ompSignInAccountId")
+        .map(Some)
+        .ok_or_else(invalid)
+}
+
 fn open_tab(ctx: IpcContext, payload: Value, home: bool) -> Handled {
     Box::pin(async move {
         let Some(win) = pool_window(&ctx) else {
             return Ok(Some(Value::Null));
         };
         let device = text(&payload, "device");
+        let omp_sign_in = omp_sign_in(&payload, home)?;
         let mut path = text(&payload, "sessionPath");
         let picked = text(&payload, "tabId");
         let background = payload["background"] == true;
@@ -227,6 +259,7 @@ fn open_tab(ctx: IpcContext, payload: Value, home: bool) -> Handled {
         };
         let handle = resume(&payload, path.as_deref(), backend)?;
         let mut request = PageTab {
+            omp_sign_in,
             tab: picked.clone(),
             // Display only. A page can never set agent_opened or obtain a worker's launch privileges.
             background,
@@ -497,6 +530,25 @@ pub(super) async fn new_window(ctx: IpcContext, target: &Value) -> Result<Value,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_sign_in_never_overrides_an_existing_or_remote_owner() {
+        let valid = json!({"kind":"chat","background":true,"ompSignInAccountId":"new"});
+        assert_eq!(omp_sign_in(&valid, false).unwrap().as_deref(), Some("new"));
+        for (key, value) in [
+            ("device", json!("peer")),
+            ("sessionPath", json!("existing")),
+            ("backend", json!({"kind":"omp"})),
+            ("placeholder", json!(true)),
+            ("background", json!(false)),
+            ("ompSignInAccountId", Value::Null),
+        ] {
+            let mut request = valid.clone();
+            request[key] = value;
+            assert!(omp_sign_in(&request, false).is_err());
+        }
+    }
+
     #[test]
     fn windows_bot_targets_keep_the_owner_and_the_verified_conversation() {
         let folder = r"C:\Users\admin\.momo\bots\스풋";

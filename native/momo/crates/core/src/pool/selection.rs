@@ -15,10 +15,9 @@ use crate::server::Fault;
 use crate::sidecar::{self, LaneEvent, LocalCommand, LocalLane};
 use crate::usage::rotation::WorkerPool;
 
-const READY_WAIT: Duration = Duration::from_secs(15);
 const READ_WAIT: Duration = Duration::from_secs(5);
-// A ready lane gets one retry including any outstanding delivery. With
-// adapter receipts and candidate startup this budgets 5 + 8 + 5 + 15 s.
+// A ready lane gets one retry including any outstanding delivery.
+// Candidate startup has the same independent budget as an ordinary lane.
 const RETRY_WAIT: Duration = Duration::from_secs(8);
 const UNREAD: &str =
     "Could not read the tab's conversation before switching; restart the tab and try again";
@@ -716,6 +715,13 @@ fn saved_mail(
     }
 }
 
+fn startup_failure(entry: &Entry) -> Option<Fault> {
+    if !matches!(entry.status.as_str(), "error" | "waiting" | "exited") {
+        return None;
+    }
+    entry.failure.as_ref()?["message"].as_str().map(failed)
+}
+
 struct Change<'a> {
     ctx: &'a Ctx,
     win: i64,
@@ -833,16 +839,19 @@ impl<'a> Change<'a> {
                 .filter(|entry| self.owns(entry))
                 .and_then(Entry::command_start)
         });
-        if let Some(start) = starting {
-            tokio::time::timeout(READY_WAIT, start.settle(self.ctx, self.win))
-                .await
-                .map_err(|_| {
-                    failed("Timed out waiting for replacement runtime to become ready")
-                })??;
+        // Starting already bounds the wait and checks the original lane and viewer.
+        if let Some(start) = starting
+            && let Err(error) = start.settle(self.ctx, self.win).await
+        {
+            return Err(self.current(|entry| startup_failure(entry).unwrap_or(error))?);
         }
-        self.current(|entry| entry.status == "ready")?
-            .then_some(())
-            .ok_or_else(|| failed(UNREAD))
+        self.current(|entry| {
+            if entry.status == "ready" {
+                Ok(())
+            } else {
+                Err(startup_failure(entry).unwrap_or_else(|| failed(UNREAD)))
+            }
+        })?
     }
 
     /// A disk read never holds the reservation indefinitely. The worker can
@@ -1130,7 +1139,7 @@ impl<'a> Change<'a> {
             self.ctx.ensure_started(self.tab).await?;
         }
         if same && self.current(Entry::is_starting)? {
-            self.settle().await?;
+            self.preparing(self.settle()).await?;
         }
         let fast = same
             && self.lane.is_some()
@@ -1173,10 +1182,21 @@ impl<'a> Change<'a> {
             }
             if self.desktop {
                 let candidate = self
-                    .preparing(self.open_candidate(registry, win, cwd, preserve, history.unwrap_or_default()))
+                    .preparing(self.open_candidate(
+                        registry,
+                        win,
+                        cwd,
+                        preserve,
+                        history.unwrap_or_default(),
+                    ))
                     .await?;
                 if !preserve {
-                    held = self.left_mail(saved).await?;
+                    let reads_mail = saved.is_none();
+                    held = self.preparing(self.left_mail(saved)).await?;
+                    if reads_mail {
+                        // The final journal read can outlive the account or the original viewer.
+                        self.check_candidate(registry)?;
+                    }
                 }
                 next_lane = Some(candidate);
             } else {
@@ -1465,7 +1485,7 @@ impl<'a> Change<'a> {
         mut candidate: Candidate,
         mut events: tokio::sync::mpsc::UnboundedReceiver<LaneEvent>,
     ) -> R<Candidate> {
-        tokio::time::timeout(READY_WAIT, async {
+        tokio::time::timeout(super::lane::START_WAIT, async {
             while let Some(event) = events.recv().await {
                 match event.name.as_str() {
                     "sidecar.status" => {
@@ -1479,6 +1499,7 @@ impl<'a> Change<'a> {
                                 return Err(failed(
                                     candidate.status["message"]
                                         .as_str()
+                                        .or_else(|| candidate.status["failure"]["message"].as_str())
                                         .unwrap_or("Replacement runtime failed to start"),
                                 ));
                             }
@@ -1495,11 +1516,15 @@ impl<'a> Change<'a> {
         })
         .await
         .map_err(|_| failed("Timed out waiting for replacement runtime to become ready"))??;
-                self.target.resolve(registry)?;
-                self.current(|entry| entry.page.lane == self.lane)?
-                    .then_some(())
-                    .ok_or_else(missing)?;
+        self.check_candidate(registry)?;
         Ok(candidate)
+    }
+
+    fn check_candidate(&self, registry: &AccountRegistry) -> R<()> {
+        self.target.resolve(registry)?;
+        self.current(|entry| entry.page.lane == self.lane)?
+            .then_some(())
+            .ok_or_else(missing)
     }
 }
 
@@ -1546,6 +1571,47 @@ fn saved_model_with(tab: &Value, resolve: impl FnOnce(&str) -> Option<String>) -
                 .find(|s| crate::accounts::models::is_default_alias(s))
                 .and_then(resolve)
         })
+}
+
+/// The page supplies only an id. Use the new profile's own catalog, never
+/// the coordinator's model or a caller-supplied environment.
+pub(super) fn bind_omp_sign_in(
+    registry: &AccountRegistry,
+    acquire: &mut super::windows::Acquire,
+    id: &str,
+) -> R<()> {
+    let account = registry
+        .get_account(id)
+        .filter(|a| {
+            a.enabled
+                && a.backend == BackendId::Omp
+                && a.storage
+                    == crate::accounts::AccountStorageSummary::OmpProfile { isolated: true }
+        })
+        .ok_or_else(|| {
+            fault(
+                "needs_account",
+                "An enabled isolated OMP account is required.",
+            )
+        })?;
+    let model = account
+        .cached_models
+        .first()
+        .filter(|m| concrete_model(&m.id).is_some())
+        .ok_or_else(|| failed("No model available for OMP sign-in."))?;
+    let choice = Choice::new(
+        BackendId::Omp,
+        account.id,
+        Some(model.id.clone()),
+        model.sub_provider.clone(),
+    );
+    choice.resolve(registry)?;
+    acquire.backend = Some(choice.backend);
+    acquire.account_id = Some(choice.account);
+    acquire.model_id = choice.model;
+    acquire.sub_provider = choice.provider;
+    acquire.omp_sign_in = true;
+    Ok(())
 }
 
 /// Resolve the account before opening a native lane. A saved owner always wins
@@ -3823,7 +3889,26 @@ pub(super) mod tests {
             .unwrap()
     }
 
-    const POLICY_ERROR: &str = "Could not read the isolated OMP account's disabledProviders setting.";
+    #[tokio::test]
+    async fn startup_sign_in_rejects_missing_and_non_omp_accounts() {
+        let profile = tempfile::tempdir().unwrap();
+        let registry = crate::accounts::registry_for_dir(profile.path());
+        let other = test_account(&registry);
+        for id in ["missing", &other.id] {
+            let mut acquire = super::super::windows::Acquire::default();
+            assert_eq!(
+                bind_omp_sign_in(&registry, &mut acquire, id)
+                    .unwrap_err()
+                    .code,
+                "needs_account"
+            );
+            assert!(acquire.account_id.is_none());
+            assert!(!acquire.omp_sign_in);
+        }
+    }
+
+    const POLICY_ERROR: &str =
+        "Could not read the isolated OMP account's disabledProviders setting.";
 
     #[tokio::test(start_paused = true)]
     async fn startup_source_waits_for_ready_and_preserves_the_policy_failure() {
@@ -3851,6 +3936,11 @@ pub(super) mod tests {
                 assert_eq!(result.unwrap_err().message, POLICY_ERROR);
             }
         }
+        ctx.with(|p| p.entries[0].status = "starting".into());
+        let before = tokio::time::Instant::now();
+        assert_eq!(change.settle().await.unwrap_err().code, "sidecar_not_ready");
+        assert!(before.elapsed() >= super::super::lane::START_WAIT);
+        assert!(before.elapsed() < Duration::from_secs(61));
         sidecar::unregister_test_lane(lane);
     }
 
@@ -3858,16 +3948,21 @@ pub(super) mod tests {
     async fn startup_candidate_waits_for_ready_and_rejects_stale_results() {
         let (profile, ctx) = super::super::desktop_resume::test_desktop();
         let registry = crate::accounts::registry_for_dir(profile.path());
-        let account = test_account(&registry);
+        let mut account = test_account(&registry);
         for case in ["ready", "error", "timeout", "removed", "closed"] {
-            let account = if case == "closed" { test_account(&registry) } else { account.clone() };
+            if case == "closed" {
+                account = test_account(&registry);
+            }
             let choice = Choice::new(account.backend, account.id.clone(), None, None);
             let change = Change::reserve(&ctx, 6, "held", choice, None).unwrap();
             let id = format!("startup-candidate-{case}");
             let _commands = sidecar::register_test_command_lane_with_state(&id, None);
             let candidate = Candidate {
-                lane: sidecar::local_lane(&id).unwrap(), id: id.clone(),
-                status: Value::Null, pending: vec![], installed: false,
+                lane: sidecar::local_lane(&id).unwrap(),
+                id: id.clone(),
+                status: Value::Null,
+                pending: vec![],
+                installed: false,
             };
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             let finish = async {
@@ -3876,7 +3971,11 @@ pub(super) mod tests {
                 } else if case == "removed" {
                     assert!(registry.remove(&account.id).ok);
                 }
-                let delay = match case { "error" => 15, "timeout" => 61, _ => 16 };
+                let delay = match case {
+                    "error" => 15,
+                    "timeout" => 61,
+                    _ => 16,
+                };
                 tokio::time::sleep(Duration::from_secs(delay)).await;
                 let payload = if case == "error" {
                     json!({"status":"error","message":POLICY_ERROR})
@@ -3884,11 +3983,16 @@ pub(super) mod tests {
                     json!({"status":"ready"})
                 };
                 let sent = tx.send(LaneEvent {
-                    name: "sidecar.status".into(), data: json!({"payload":payload}), bin: None
+                    name: "sidecar.status".into(),
+                    data: json!({"payload":payload}),
+                    bin: None,
                 });
-                if case == "timeout" { assert!(sent.is_err()); }
+                if case == "timeout" {
+                    assert!(sent.is_err());
+                }
             };
-            let (result, ()) = tokio::join!(biased; change.wait_candidate(&registry, candidate, rx), finish);
+            let (result, ()) =
+                tokio::join!(biased; change.wait_candidate(&registry, candidate, rx), finish);
             match case {
                 "ready" => assert_eq!(result.unwrap().status["status"], "ready"),
                 "error" => assert_eq!(result.err().unwrap().message, POLICY_ERROR),
