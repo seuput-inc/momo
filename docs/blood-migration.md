@@ -1178,3 +1178,4 @@ zero to four decimal places. The time duration pilot now uses the same helper.
 | decimal_fixed | Number.toFixed | 795 | 32.55 | change decimal factor |
 | decimal_percent | formatPercent | 800 | 44.96 | force zero digits |
 | decimal_cost | formatCost | 800 | 34.81 | include exact threshold |
+| decimal_price | formatPricePerMillion | 159 | 150.03 | lower whole-dollar cutoff |

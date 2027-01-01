@@ -30,6 +30,7 @@ export async function verifyFormats(compare: Compare) {
 			formatBytes,
 			formatPercent,
 			formatCost,
+			formatPricePerMillion,
 			oneLine,
 			escapeHtml,
 			escapeRegExp,
@@ -67,6 +68,7 @@ export async function verifyFormats(compare: Compare) {
 		const optional = [...fixed, ...precision.map(digits => ({ digits, value: null }))];
 		compare("decimal_percent", optional, ({ value, digits }) => formatPercent(value, digits));
 		compare("decimal_cost", optional, ({ value, digits }) => formatCost(value, digits));
+		compare("decimal_price", values, formatPricePerMillion);
 
 		const sizes = new Set([0, 1, 998, 999, 1000, 1001, Number.MAX_SAFE_INTEGER]);
 		for (const unit of [1024, 1024 ** 2, 1024 ** 3]) {
