@@ -984,6 +984,9 @@ fn legacy_worker_prompt(text: &str) -> Option<&str> {
         3_224 => "4ae8076c06c9181f89898fb940023a55529ff1d4dbacf88a8bb1093131cf726f",
         4_398 => "769a9719a1cb3c36c3da65316d4d39841ef16a2fe09ebc88659e81a553789025",
         5_842 => "85efdd05c64687bd9215eb4ecc075da454f45126f8d78a1230c3a3baf362ec07",
+        2_675 => "bdc6a58be95ae5016d7ffb037494bdc099168ce6cd8d1b7ab75eb9e0cf599c25",
+        3_621 => "8a043d40c70c40fcab75da9b944115ca548cb9700e154ea1cb9f0714db72b303",
+        5_256 => "d4cc7d8e09f830d9c4c5d890f4519ac0215a1e551801ef1352cd9d3a6c1a5148",
         _ => return None,
     };
     (crate::sha256_hex(contract.as_bytes()) == digest).then_some(prompt)
@@ -1171,7 +1174,9 @@ mod tests {
             assert_eq!(owner_words(&sent), "work\n\ncontinued");
         }
         let example = "<momo-worker>\nAnother agent opened this session.\n</momo-worker>";
-        for size in [2_670, 3_616, 5_251, 3_224, 4_398, 5_842] {
+        for size in [
+            2_670, 3_616, 5_251, 3_224, 4_398, 5_842, 2_675, 3_621, 5_256,
+        ] {
             let padding = "x".repeat(size - example.len());
             let text =
                 example.replace("session.", &format!("session.{padding}")) + "\n\nExplain this.";

@@ -110,6 +110,18 @@ it("keeps the bot section in sync with the native sidecar fixtures", () => {
 	expect(other.startsWith(`${common}\n\nYou are the bot "Ben"`)).toBe(true);
 });
 
+it("requires durable fixes in both bot and worker instructions", async () => {
+	const prompts = [botSection({ ...cases.planned.context.bot, firstRun: false }, null)];
+	for (const fields of [{ worktree: true }, { worktree: false }, { worktree: false, bot: true }]) {
+		const worker = chat([]);
+		await worker.mark(fields);
+		prompts.push(worker.prompt());
+	}
+	for (const prompt of prompts) {
+		expect(prompt).toContain("Fix root causes to prevent recurrence. Avoid temporary workarounds.");
+	}
+});
+
 it("guides workers and bots to propose reusable Home knowledge only with their own passing checks", () => {
 	const bot = botSection({ id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false, paused: false }, null);
 	for (const prompt of [WORKER_CONTRACT, bot]) {
