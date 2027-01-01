@@ -173,15 +173,31 @@ const MCP_CONFIG_MARKER: &str = "{\"mcpServers\":";
 impl McpConfigFile {
     /// The turn's file, or none: a turn held to reading gets no server but Momo's, and a session without the person's
     /// servers gets no file.
-    pub fn for_turn(spec: &SessionSpec, turn: &TurnInput) -> std::io::Result<Option<Self>> {
+    pub fn for_turn(
+        spec: &SessionSpec,
+        turn: &TurnInput,
+        version: Option<&str>,
+    ) -> std::io::Result<Option<Self>> {
         if turn.permission_scope.is_some() {
             return Ok(None);
         }
         let mcp = crate::agent::user_mcp::UserMcp::for_session(spec);
-        if mcp.is_empty() {
+        let mut servers = claude_user_mcp_servers(&mcp);
+        if servers.is_empty() {
             return Ok(None);
         }
-        Self::write(&claude_user_mcp_servers(&mcp)).map(Some)
+        // Claude Code 2.1.287+ supports overriding a server author's upfront
+        // tool hints. Claude still owns tool search, connection timing and the
+        // fallback for models or deployments without it. Leave its env intact.
+        if version
+            .and_then(|v| momo_base::tailscale::compare_versions(v, "2.1.287"))
+            .is_some_and(|order| order.is_ge())
+        {
+            for entry in servers.values_mut() {
+                entry["alwaysLoad"] = Value::Bool(false);
+            }
+        }
+        Self::write(&servers).map(Some)
     }
 
     fn write(servers: &serde_json::Map<String, serde_json::Value>) -> std::io::Result<Self> {
@@ -637,6 +653,7 @@ struct ClaudeInput {
 struct ClaudeSessionRuntime {
     spec: SessionSpec,
     binary: PathBuf,
+    cli_version: Option<String>,
     /// Keeps the managed version folder `binary` is in while this session can still run it (`cli_manager`).
     _cli_hold: Option<crate::agent::cli_manager::ActiveUse>,
     is_windows: bool,
@@ -852,9 +869,19 @@ impl AgentAdapter for ClaudeCliAdapter {
 
             let transcript = transcript.with_handoff(&handoff_history)?;
             let initial_mode = spec.approval_mode;
+            // Capture the installed version with this session's executable, without
+            // spawning another CLI process. A custom binary may differ from the host.
+            let cli_version = if injected {
+                None
+            } else {
+                crate::agent::cli_manager::shared()
+                    .and_then(|manager| manager.status(ProviderCliKind::ClaudeCode))
+                    .and_then(|status| status.version)
+            };
             let runtime = Arc::new(ClaudeSessionRuntime {
                 spec,
                 binary,
+                cli_version,
                 _cli_hold: cli_hold,
                 is_windows,
                 event_tx: tx.clone(),
@@ -919,7 +946,8 @@ impl AgentAdapter for ClaudeCliAdapter {
                     .transpose()?;
                 let mut turn_spec = runtime.spec.clone();
                 turn_spec.approval_mode = runtime.current_approval_mode();
-                let user_mcp = McpConfigFile::for_turn(&runtime.spec, &input)?;
+                let user_mcp =
+                    McpConfigFile::for_turn(&turn_spec, &input, runtime.cli_version.as_deref())?;
                 let cmd_spec = build_claude_command(
                     runtime.binary.clone(),
                     &turn_spec,
@@ -1456,6 +1484,30 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn lazy_mcp_claude_defers_user_tool_schemas_only_on_supported_versions() {
+        use crate::agent::user_mcp::tests::{hosted_spec, mobbin_dir};
+        let dir = mobbin_dir();
+        let spec = hosted_spec(dir.path());
+        let turn = TurnInput::text("design");
+        for (version, deferred) in [
+            (None, false),
+            (Some("2.1.286"), false),
+            (Some("2.1.287"), true),
+        ] {
+            let file = McpConfigFile::for_turn(&spec, &turn, version)
+                .unwrap()
+                .unwrap();
+            let body: Value = serde_json::from_slice(&std::fs::read(file.path()).unwrap()).unwrap();
+            for name in ["files", "mobbin", "public"] {
+                assert_eq!(
+                    body["mcpServers"][name]["alwaysLoad"].as_bool(),
+                    deferred.then_some(false)
+                );
+            }
+        }
+    }
+
     /// A turn held to reading (a bot's memory upkeep) refuses every writing or running tool, loads no MCP server but
     /// Momo's and prompts for nothing, whatever the session's own mode; the next turn is the session's again.
     /// #180: the person's omp servers (a stdio one, a signed-in Mobbin) reach Claude Code through an owner-only file
@@ -1467,7 +1519,9 @@ mod tests {
         let dir = mobbin_dir();
         let spec = hosted_spec(dir.path());
         let turn = TurnInput::text("design");
-        let file = McpConfigFile::for_turn(&spec, &turn).unwrap().unwrap();
+        let file = McpConfigFile::for_turn(&spec, &turn, None)
+            .unwrap()
+            .unwrap();
         let text = std::fs::read_to_string(file.path()).unwrap();
         assert!(text.starts_with(MCP_CONFIG_MARKER));
         let config: Value = serde_json::from_str(&text).unwrap();
@@ -1514,7 +1568,11 @@ mod tests {
         // A turn held to reading gets Momo's server only, and the strict config keeps the account's own out.
         let mut scoped = turn.clone();
         scoped.permission_scope = Some(crate::agent::TurnPermissionScope::MemoryUpkeep);
-        assert!(McpConfigFile::for_turn(&spec, &scoped).unwrap().is_none());
+        assert!(
+            McpConfigFile::for_turn(&spec, &scoped, None)
+                .unwrap()
+                .is_none()
+        );
         let args = build_claude_command(
             "claude".into(),
             &spec,
@@ -1530,7 +1588,11 @@ mod tests {
         // No source, or nothing configured: no file at all.
         let mut bare = spec.clone();
         bare.user_mcp = None;
-        assert!(McpConfigFile::for_turn(&bare, &turn).unwrap().is_none());
+        assert!(
+            McpConfigFile::for_turn(&bare, &turn, None)
+                .unwrap()
+                .is_none()
+        );
         let path = file.path().to_path_buf();
         drop(file);
         assert!(!path.exists(), "removed after the turn");
@@ -2783,6 +2845,7 @@ echo '{"type":"result","subtype":"success","session_id":"cl-home"}'
         let runtime = Arc::new(ClaudeSessionRuntime {
             spec: SessionSpec::new("tab-before-eof", "/repo"),
             binary: PathBuf::from("/usr/local/bin/claude"),
+            cli_version: None,
             _cli_hold: None,
             is_windows: false,
             event_tx: tx.clone(),

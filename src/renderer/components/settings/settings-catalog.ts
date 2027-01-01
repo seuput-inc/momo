@@ -242,6 +242,12 @@ const GUI_SEARCH_ROWS: readonly GuiSearchTuple[] = [
 		"changes diff open automatically edits turn end side panel smart automation 변경 사항 자동 열기 편집 패널 스마트 자동화",
 	],
 	[
+		"directSummaryModel",
+		"agent",
+		"settings.gui.directSummaryModel",
+		"direct api compaction context summary model smart automation 컨텍스트 압축 요약 모델 스마트 자동화",
+	],
+	[
 		"judgeAssist",
 		"agent",
 		"settings.gui.judgeAssist",

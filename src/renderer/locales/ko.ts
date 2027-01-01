@@ -7889,6 +7889,13 @@ export const ko: Record<string, string> = {
 	"settings.agent.suggestions": "제안",
 	"settings.agent.automation": "스마트 자동화",
 	"settings.gui.judgeAssist": "작은 판단에 판정 모델 쓰기",
+	"settings.gui.directSummaryModel": "컨텍스트 요약 모델",
+	"settings.gui.directSummaryModel.current": "현재 대화 모델",
+	"settings.gui.directSummaryModel.hint":
+		"Direct API 대화와 같은 프로바이더의 모델을 고르면 현재 계정으로 요약해요. MOMO_DIRECT_SUMMARY_MODEL 환경 변수를 설정하면 그 값이 우선해요.",
+	"settings.gui.directSummaryModel.search": "모델 검색 또는 provider/model 입력",
+	"settings.gui.directSummaryModel.invalid":
+		"Direct API 모델을 provider/model 또는 provider:model 형식으로 입력하세요.",
 	"settings.gui.pstack": "pstack 엔지니어링 모드",
 	"settings.gui.ecc": "ECC 언어·프레임워크 스킬",
 	"settings.gui.defaultBrowser": "기본 브라우저",

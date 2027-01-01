@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::accounts::RotationStrategy;
+use crate::agent::backends::direct_api::{SUMMARY_PREF, summary_selector};
 use crate::fs::order::js_trim;
 use crate::server::Fault;
 
@@ -113,6 +114,12 @@ pub(super) fn check(key: &str, value: Option<&Value>) -> Result<(), Fault> {
         }
         "autoTitle" | "autoTitleEvolve" if !boolean => "Invalid automatic title preference",
         "judgeAssist" if !boolean => "Invalid judge assist preference",
+        SUMMARY_PREF
+            if value.is_some()
+                && !text.is_some_and(|s| s.is_empty() || summary_selector(s).is_some()) =>
+        {
+            "Invalid Direct API summary model"
+        }
         "delegationMode"
             if !matches!(
                 text,

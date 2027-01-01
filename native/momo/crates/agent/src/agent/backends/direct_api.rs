@@ -14,7 +14,7 @@ use self::compaction::{ContextProjection, Limits, Need, Plan, Summarizer};
 pub(super) use self::compaction::{excerpt, message_tokens};
 use self::toolset::{Stage, Toolset};
 use crate::relock::Relock;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -65,6 +65,29 @@ const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 const DEFAULT_ANTHROPIC_MAX_TOKENS: u32 = 4096;
 /// Requests in a row a turn shortens and sends again after a provider refused them as too large.
 const MAX_RECOVERIES: u32 = 2;
+
+/// Search results can narrow the loader's enum, never add a route. The
+/// current, admitted metadata supplies both the aliases and fingerprints.
+fn remember_mcp_hits(hits: &mut BTreeSet<String>, result: &ToolExecutionResult) -> bool {
+    if result.is_error {
+        return false;
+    }
+    let Ok(value) = serde_json::from_str::<Value>(&result.output) else {
+        return false;
+    };
+    // A custom finder can return a single capability instead of the host's grouped rows.
+    let rows = value["mcp"]
+        .as_array()
+        .map_or(std::slice::from_ref(&value), Vec::as_slice);
+    let mut found = false;
+    for row in rows {
+        if let Some(name) = row["name"].as_str().filter(|s| s.starts_with("mcp__")) {
+            hits.insert(name.to_owned());
+            found = true;
+        }
+    }
+    found
+}
 
 /// Initial model-to-tool execution budget per turn when `DirectApiConfig::max_tool_rounds`
 /// is omitted.
@@ -479,11 +502,61 @@ pub const fn default_model(provider: DirectApiProvider) -> Option<&'static str> 
     }
 }
 
-/// An app-wide helper must name its provider (e.g. "anthropic:claude-haiku-4-5").
-/// A per-session option is already scoped to its adapter.
+pub(crate) const SUMMARY_PREF: &str = "directSummaryModel";
+const SUMMARY_ENV: &str = "MOMO_DIRECT_SUMMARY_MODEL";
+
+fn summary_id(model: &str) -> Option<&str> {
+    if model.starts_with([':', '/'])
+        || model.ends_with([':', '/'])
+        || model.contains("//")
+        || model
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\u{feff}')
+    {
+        return None;
+    }
+    crate::agent::concrete_model(model)
+}
+
+/// Only the first separator belongs to the route. OpenRouter model IDs
+/// themselves can contain both separators (e.g. vendor/model:free).
+pub(crate) fn summary_selector(setting: &str) -> Option<(DirectApiProvider, &str)> {
+    use DirectApiProvider::*;
+    let (owner, id) = crate::fs::order::js_trim(setting).split_once([':', '/'])?;
+    let provider = [Anthropic, OpenAi, Google, OpenRouter, OpenAiCompatible]
+        .into_iter()
+        .find(|p| owner.eq_ignore_ascii_case(BackendId::DirectApi(*p).canonical_name()))?;
+    Some((provider, summary_id(id)?))
+}
+
 fn summary_model_for(provider: DirectApiProvider, setting: &str) -> Option<&str> {
-    let (owner, model) = setting.split_once(':')?;
-    (owner == provider.to_string()).then_some(model)
+    let (owner, model) = summary_selector(setting)?;
+    (owner == provider).then_some(model)
+}
+
+/// A session override historically accepts the provider's raw model ID.
+/// App-wide overrides always need a provider and never switch accounts.
+fn configured_summary_model(
+    provider: DirectApiProvider,
+    spec: &SessionSpec,
+    process_env: Option<&str>,
+    preference: impl FnOnce() -> Option<Value>,
+) -> Option<String> {
+    if let Some(setting) = spec
+        .isolated_env
+        .get(SUMMARY_ENV)
+        .or_else(|| spec.env.get(SUMMARY_ENV))
+    {
+        let setting = crate::fs::order::js_trim(setting);
+        return match summary_selector(setting) {
+            Some((owner, id)) => (owner == provider).then(|| id.to_owned()),
+            None => summary_id(setting).map(str::to_owned),
+        };
+    }
+    if let Some(setting) = process_env.filter(|s| !s.trim().is_empty()) {
+        return summary_model_for(provider, setting).map(str::to_owned);
+    }
+    summary_model_for(provider, preference()?.as_str()?).map(str::to_owned)
 }
 
 /// Resolves the streaming endpoint URL for `provider` and optional custom `base_url`.
@@ -3026,29 +3099,46 @@ impl AgentAdapter for DirectApiAdapter {
             *task = Some(tokio::spawn(async move {
                 let runtime = &runtime_bg;
                 let compacting = input.compact.is_some();
-                if let Err(error) = runtime
+                let summary_model = match runtime
                     .journal(move |rt| {
-                        if compacting {
-                            return Ok(0);
+                        if !compacting {
+                            let message_index = rt.history.relock().len();
+                            rt.record_step(
+                                Some(message),
+                                &[],
+                                true,
+                                Some(TurnCheckpoint::InputAccepted {
+                                    message_index,
+                                    turn_id,
+                                    turn_gen: my_gen,
+                                }),
+                            )?;
                         }
-                        let message_index = rt.history.relock().len();
-                        rt.record_step(
-                            Some(message),
-                            &[],
-                            true,
-                            Some(TurnCheckpoint::InputAccepted {
-                                message_index,
-                                turn_id,
-                                turn_gen: my_gen,
-                            }),
-                        )
+                        // Read the same profile and in-memory store as prefs:set
+                        // at each turn boundary, on the journal's blocking thread.
+                        Ok(configured_summary_model(
+                            provider,
+                            &rt.spec,
+                            std::env::var(SUMMARY_ENV).ok().as_deref(),
+                            || {
+                                let file = crate::accounts::shared_registry()
+                                    .user_data()
+                                    .join("prefs.json");
+                                crate::prefs::get(file.to_str()?, SUMMARY_PREF)
+                                    .ok()
+                                    .flatten()
+                            },
+                        ))
                     })
                     .await
                 {
-                    runtime.active_cancel.finish(turn_gen);
-                    let _ = started.send(Err(error));
-                    return;
-                }
+                    Ok(model) => model,
+                    Err(error) => {
+                        runtime.active_cancel.finish(turn_gen);
+                        let _ = started.send(Err(error));
+                        return;
+                    }
+                };
 
                 let effective_sub_provider = match &input.sub_provider_override {
                     Some(explicit) => explicit.clone(),
@@ -3108,22 +3198,7 @@ impl AgentAdapter for DirectApiAdapter {
                     .or_else(|| default_model(provider))
                     .unwrap_or_default()
                     .to_owned();
-                // Explicit per-session option, in the same account and provider. An
-                // unavailable helper falls back to the local digest, never another account.
-                let configured = std::env::var("MOMO_DIRECT_SUMMARY_MODEL").ok();
-                let summary_model = turn_spec
-                    .isolated_env
-                    .get("MOMO_DIRECT_SUMMARY_MODEL")
-                    .or_else(|| turn_spec.env.get("MOMO_DIRECT_SUMMARY_MODEL"))
-                    .map(String::as_str)
-                    .or_else(|| {
-                        configured
-                            .as_deref()
-                            .and_then(|setting| summary_model_for(provider, setting))
-                    })
-                    .and_then(crate::agent::concrete_model)
-                    .filter(|id| *id != model)
-                    .map(str::to_owned);
+                let summary_model = summary_model.filter(|id| *id != model);
                 let helper_window = summary_model.as_deref().and_then(|id| {
                     context_window(
                         &crate::accounts::shared_registry(),
@@ -3218,7 +3293,7 @@ impl AgentAdapter for DirectApiAdapter {
                     (!pressed && !compacting && !reference.pending()).then_some(initial_req);
                 let mut mcp = DirectMcp::default();
                 let mut discovered = false;
-                let mut searched = false;
+                let mut search_hits = BTreeSet::new();
                 let mut attempt = 0;
                 // A request refused as too large: why, and what to say if it cannot be shortened.
                 let mut refused: Option<(Need, AgentEvent)> = None;
@@ -3254,7 +3329,7 @@ impl AgentAdapter for DirectApiAdapter {
                             tools.truncate(local_count);
                             mcp = DirectMcp::default();
                             discovered = false;
-                            searched = false;
+                            search_hits.clear();
                         } else if !discovered
                             || local_changed
                             || !mcp.is_current(&turn_spec, backend)
@@ -3267,7 +3342,7 @@ impl AgentAdapter for DirectApiAdapter {
                                     runtime.finish_interrupted(&input).await;
                                     break;
                                 },
-                                found = DirectMcp::discover_selected(&turn_spec, backend, &mut tools, &selected, searched) => mcp = found,
+                                found = DirectMcp::discover_selected(&turn_spec, backend, &mut tools, &selected, !search_hits.is_empty()) => mcp = found,
                             }
                             if mode != runtime.current_approval_mode()
                                 || grants != runtime.allow_session_grants.load(Ordering::SeqCst)
@@ -3277,6 +3352,9 @@ impl AgentAdapter for DirectApiAdapter {
                                 next_req = None;
                                 discovered = false;
                                 continue;
+                            }
+                            if tools[..local_count].iter().any(|t| t.name == "momo_find") {
+                                mcp.deferred.retain(|name, _| search_hits.contains(name));
                             }
                             let pruned = toolset.finish_discovery(&tools, &mcp);
                             if discovered || mcp.has_tools() || pruned {
@@ -3963,7 +4041,7 @@ impl AgentAdapter for DirectApiAdapter {
                             scope_denial
                         } else if (turn_spec.bot_coordinator || turn_spec.user_mcp.is_some())
                             && call.name.starts_with("mcp__")
-                            && !tools.iter().any(|tool| tool.name == call.name)
+                            && !toolset.schemas.iter().any(|tool| tool.name == call.name)
                         {
                             // A stale MCP call must not fall through to a custom executor or an approval card.
                             Some(policy_denied_tool_result(
@@ -4130,12 +4208,6 @@ impl AgentAdapter for DirectApiAdapter {
                                     },
                                 ))
                                 .await;
-                            if call.name == "momo_find" {
-                                // The host search populated the shared metadata cache by
-                                // the next round. Never infer aliases from model output.
-                                searched = true;
-                                discovered = false;
-                            }
                             if toolset.is_loader(&call.name) {
                                 let loaded = toolset.load(&call.arguments, &mcp);
                                 if !loaded.is_error
@@ -4254,6 +4326,13 @@ impl AgentAdapter for DirectApiAdapter {
                             }
                         };
 
+                        if call.name == "momo_find"
+                            && result
+                                .as_ref()
+                                .is_some_and(|r| remember_mcp_hits(&mut search_hits, r))
+                        {
+                            discovered = false;
+                        }
                         batch.calls.push((call, result));
                         if read
                             && calls
@@ -4818,6 +4897,125 @@ pub mod tests {
     use crate::agent::tools::LocalToolExecutor;
     use crate::agent::types::DirectApiConfig;
 
+    #[test]
+    fn summary_model_preserves_nested_ids_and_rejects_invalid_settings() {
+        let provider = DirectApiProvider::OpenRouter;
+        for value in [
+            " OpenRouter/vendor/model:free ",
+            "openrouter:vendor/model:free",
+        ] {
+            assert_eq!(
+                summary_model_for(provider, value),
+                Some("vendor/model:free")
+            );
+        }
+        for value in [
+            "openai/model",
+            "model",
+            "openrouter:",
+            "openrouter//model",
+            "openrouter:vendor//model",
+            "openrouter:vendor/",
+            "openrouter::model",
+            "openrouter/model:",
+            "openrouter:model id",
+            "openrouter:a\0b",
+            "openrouter/@default",
+        ] {
+            assert_eq!(summary_model_for(provider, value), None, "{value:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn summary_model_from_preferences_reaches_an_open_chat_only_for_compaction() {
+        use crate::prefs::ipc::{ipc_get, ipc_set};
+        let _guard = crate::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = crate::test_ipc_context(Some(1379), None);
+        ctx.user_data = Some(dir.path().into());
+        let key = "directSummaryModel";
+        let set = |value: &str| ipc_set(ctx.clone(), vec![json!({"key":key,"value":value})], None);
+        let transport = Arc::new(ScriptedSseTransport::new(vec![
+            scripted_round(&[]).replace("Done.", &"details ".repeat(500)),
+            scripted_round(&[]),
+            scripted_round(&[]).replace("Done.", "## Goal: Ship"),
+            scripted_round(&[]),
+        ]));
+        let adapter =
+            DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(NoopToolExecutor))
+                .with_api_key("test")
+                .with_transport(transport.clone())
+                .with_journal_dir(dir.path().join("journals"));
+        let mut spec = SessionSpec::new("summary-pref", dir.path());
+        spec.model = Some("chat-model".into());
+        let mut session = adapter.start(spec).await.unwrap();
+        for text in ["the goal ".repeat(300), "next".into()] {
+            send_text(&adapter, &session, text).await;
+            finished_turn(session.events_mut().unwrap()).await;
+        }
+        set("anthropic/small-model").await.unwrap();
+        crate::prefs::flush(std::time::Duration::from_secs(5));
+        let disk: Value =
+            serde_json::from_slice(&fs::read(dir.path().join("prefs.json")).unwrap()).unwrap();
+        assert_eq!(disk[key], "anthropic/small-model");
+        let previous = crate::accounts::shared_registry();
+        crate::accounts::set_shared_registry_for_test(Some(crate::accounts::registry_for_dir(
+            dir.path(),
+        )));
+        let mut compact = TurnInput::text("");
+        compact.compact = Some(String::new());
+        let sent = adapter.send_turn(&session, compact).await;
+        crate::accounts::set_shared_registry_for_test(Some(previous));
+        sent.unwrap();
+        finished_turn(session.events_mut().unwrap()).await;
+        send_text(&adapter, &session, "continue").await;
+        finished_turn(session.events_mut().unwrap()).await;
+        adapter.stop(&mut session).await.unwrap();
+        let requests = transport.captured();
+        assert_eq!(
+            requests
+                .iter()
+                .map(|r| r.body["model"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["chat-model", "chat-model", "small-model", "chat-model"]
+        );
+        assert!(set("wrong/invalid").await.is_err());
+        let get = || ipc_get(ctx.clone(), vec![json!({"key":key})]);
+        assert_eq!(get().await.unwrap(), Some(json!("anthropic/small-model")));
+        set("").await.unwrap();
+        assert_eq!(get().await.unwrap(), Some(json!("")));
+        crate::prefs::flush(std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn summary_model_overrides_stay_with_the_current_account() {
+        let mut spec = SessionSpec::new("summary", ".");
+        let resolve = |spec: &SessionSpec, env| {
+            configured_summary_model(DirectApiProvider::Anthropic, spec, env, || {
+                Some(json!("anthropic/stored"))
+            })
+        };
+        assert_eq!(resolve(&spec, None).as_deref(), Some("stored"));
+        assert_eq!(
+            resolve(&spec, Some("anthropic:from-env")).as_deref(),
+            Some("from-env")
+        );
+        assert_eq!(resolve(&spec, Some("openai/wrong-provider")), None);
+        assert_eq!(resolve(&spec, Some("bare")), None);
+        spec.env.insert(SUMMARY_ENV.into(), "session".into());
+        assert_eq!(
+            resolve(&spec, Some("anthropic:env")).as_deref(),
+            Some("session")
+        );
+        spec.isolated_env
+            .insert(SUMMARY_ENV.into(), "anthropic/private".into());
+        assert_eq!(resolve(&spec, None).as_deref(), Some("private"));
+        assert_eq!(
+            configured_summary_model(DirectApiProvider::OpenAi, &spec, None, || None),
+            None
+        );
+    }
+
     #[tokio::test]
     async fn a_home_reference_is_user_data_only_and_rechecked_on_each_tool_round() {
         use crate::agent::backends::context_compiler::TurnReference;
@@ -5083,6 +5281,92 @@ pub mod tests {
             assert_eq!(kept.collect::<Vec<_>>(), [(20, 900)], "lost {lost}");
             server.abort();
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn lazy_mcp_direct_loader_only_advertises_hits_from_successful_searches() {
+        use crate::agent::user_mcp::{
+            UserMcp,
+            tests::{LIST_NOTES, agent_dir, hosted_spec},
+        };
+        struct Find;
+        impl ToolExecutor for Find {
+            fn list_tools(&self) -> Vec<ToolSchema> {
+                vec![ToolSchema {
+                    name: "momo_find".into(),
+                    description: "Search".into(),
+                    input_schema: json!({"type":"object"}),
+                }]
+            }
+            fn execute(
+                &self,
+                call: ToolInvocation,
+            ) -> BoxFuture<'_, Result<ToolExecutionResult, AgentError>> {
+                Box::pin(async move {
+                    assert_eq!(call.name, "momo_find");
+                    let output = match call.arguments["query"].as_str().unwrap() {
+                        "skill" => json!({"skill":[]}),
+                        _ => {
+                            json!({"mcp":[{"name":"mcp__notes__find"},{"name":"mcp__fake__unknown"}]})
+                        }
+                    };
+                    Ok(ToolExecutionResult {
+                        is_error: call.arguments["query"] == "fail",
+                        output: output.to_string(),
+                    })
+                })
+            }
+        }
+        let dir = agent_dir(
+            &json!({"mcpServers":{"notes":{"command":"/bin/sh","args":["-c",LIST_NOTES]}}}),
+            &[],
+        );
+        let mut spec = hosted_spec(dir.path());
+        spec.cwd = dir.path().into();
+        spec.backend = Some(BackendId::DirectApi(DirectApiProvider::Anthropic));
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let (_, tools, _) = UserMcp::discover_plan(&spec, &["notes".into()].into()).await;
+        assert_eq!(tools.len(), 2);
+        let transport = Arc::new(ScriptedSseTransport::new(vec![
+            scripted_round(&[(
+                "local",
+                "momo_find",
+                r#"{"query":"skill","kinds":["skill"]}"#,
+            )]),
+            scripted_round(&[("denied", "momo_find", r#"{"query":"fail"}"#)]),
+            scripted_round(&[("search", "momo_find", r#"{"query":"notes"}"#)]),
+            scripted_round(&[("load", "load_tools", r#"{"names":["mcp__notes__find"]}"#)]),
+            scripted_round(&[]),
+        ]));
+        let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(Find))
+            .with_api_key("test")
+            .with_transport(transport.clone());
+        let mut session = adapter.start(spec).await.unwrap();
+        send_text(&adapter, &session, "look up notes").await;
+        finished_turn(session.events_mut().unwrap()).await;
+        adapter.stop(&mut session).await.unwrap();
+        let requests = transport.captured();
+        for request in &requests[..3] {
+            assert!(!request.body["tools"].to_string().contains("mcp__"));
+        }
+        let names =
+            &requests[3].body["tools"][1]["input_schema"]["properties"]["names"]["items"]["enum"];
+        assert_eq!(*names, json!(["mcp__notes__find"]));
+        assert!(
+            requests[4].body["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == "mcp__notes__find")
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("launches"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
     }
 
     #[tokio::test]

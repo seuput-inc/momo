@@ -282,7 +282,7 @@ pub(in crate::agentctl::service) async fn find(
             .is_none_or(|a| a.iter().any(|v| v == kind))
     };
     let inventory = inventory(ctl, caller).await;
-    let servers = super::mcp::server_names(&inventory);
+    let servers = wants("mcp").then(|| super::mcp::server_names(&inventory));
     let mut result = json!({});
     if wants("skill") || wants("tool") {
         let app = if wants("tool") && ctl.host.caps().app_ports {
@@ -322,8 +322,8 @@ pub(in crate::agentctl::service) async fn find(
             result["tool"] = Value::Array(tool_rows(hits, query, app));
         }
     }
-    if wants("mcp") {
-        let mut caps = super::mcp::capabilities(ctl, caller, query, &servers)
+    if let Some(servers) = servers {
+        let mut caps = super::mcp::capabilities(ctl, caller, query, servers)
             .await
             .map_err(Fail::other)?;
         if caps.is_empty() {

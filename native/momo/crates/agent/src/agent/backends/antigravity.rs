@@ -660,8 +660,22 @@ pub fn acp_initialize_frame(id: u64) -> Value {
     })
 }
 
+// ACP session setup accepts transports, not an eager/deferred schema policy.
+// agy owns schema caching, lazy calls and any eager fallback. Only changes
+// to transports this agent actually receives should restart its process.
+fn acp_mcp_projection(spec: &SessionSpec, caps: AcpServerCaps) -> crate::agent::user_mcp::UserMcp {
+    use crate::agent::user_mcp::{UserMcp, UserMcpTransport};
+    let mut mcp = UserMcp::for_session(spec);
+    mcp.retain(|server| match &server.transport {
+        UserMcpTransport::Stdio { cwd, .. } => cwd.is_none(),
+        UserMcpTransport::Http { .. } => caps.mcp_http,
+        UserMcpTransport::Sse { .. } => caps.mcp_sse,
+    });
+    mcp
+}
+
 /// Standing instructions are session-open metadata in agy, separate from prompt content. `mcpServers` holds Momo's
-/// own server and the person's omp servers (`agent::user_mcp`) the agent can reach (`caps`), all over the ACP pipe.
+/// own server and the person's Momo servers (`agent::user_mcp`) the agent can reach (`caps`), all over the ACP pipe.
 fn acp_open_frame(
     id: u64,
     method: &str,
@@ -669,10 +683,9 @@ fn acp_open_frame(
     caps: AcpServerCaps,
     session_id: Option<&str>,
     system_prompt: Option<&str>,
-) -> Value {
+) -> (Value, String) {
     let mut params = json!({ "cwd": spec.cwd, "mcpServers": [] });
-    let mut servers =
-        acp_user_mcp_servers(&crate::agent::user_mcp::UserMcp::for_session(spec), caps);
+    let (mut servers, fingerprint) = acp_user_mcp_servers(spec, caps);
     if let Some(cli) = crate::agent::lease::mcp_cli(spec) {
         // Only the MCP child receives the lease. agy loads hooks from the workspace or
         // shared profile, so never write an output hook there or give agy the lease.
@@ -696,40 +709,42 @@ fn acp_open_frame(
     if let Some(prompt) = system_prompt {
         params["_meta"] = json!({ "antigravity": { "systemPrompt": { "append": prompt } } });
     }
-    json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+    (
+        json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
+        fingerprint,
+    )
 }
 
 /// ACP `McpServer` entries for the person's servers: stdio with `env` as name/value pairs, `http`/`sse` with
 /// `headers` as name/value pairs (a signed-in server's `Authorization: Bearer …`) when the agent declared that
 /// transport. A stdio server that needs its own working folder, which ACP cannot state, stays out.
 pub(crate) fn acp_user_mcp_servers(
-    mcp: &crate::agent::user_mcp::UserMcp,
+    spec: &SessionSpec,
     caps: AcpServerCaps,
-) -> Vec<Value> {
+) -> (Vec<Value>, String) {
     use crate::agent::user_mcp::UserMcpTransport;
+    let mcp = acp_mcp_projection(spec, caps);
     let pairs = |map: &std::collections::BTreeMap<String, String>| -> Vec<Value> {
         map.iter()
             .map(|(name, value)| json!({"name": name, "value": value}))
             .collect()
     };
-    mcp.servers
+    let servers = mcp
+        .servers
         .iter()
-        .filter_map(|server| match &server.transport {
-            UserMcpTransport::Stdio { cwd: Some(_), .. } => None,
+        .map(|server| match &server.transport {
             UserMcpTransport::Stdio {
                 command, args, env, ..
-            } => Some(
-                json!({"name": server.name, "command": command, "args": args, "env": pairs(env)}),
-            ),
-            UserMcpTransport::Http { url, headers } if caps.mcp_http => Some(
-                json!({"type": "http", "name": server.name, "url": url, "headers": pairs(headers)}),
-            ),
-            UserMcpTransport::Sse { url, headers } if caps.mcp_sse => Some(
-                json!({"type": "sse", "name": server.name, "url": url, "headers": pairs(headers)}),
-            ),
-            UserMcpTransport::Http { .. } | UserMcpTransport::Sse { .. } => None,
+            } => json!({"name": server.name, "command": command, "args": args, "env": pairs(env)}),
+            UserMcpTransport::Http { url, headers } => {
+                json!({"type": "http", "name": server.name, "url": url, "headers": pairs(headers)})
+            }
+            UserMcpTransport::Sse { url, headers } => {
+                json!({"type": "sse", "name": server.name, "url": url, "headers": pairs(headers)})
+            }
         })
-        .collect()
+        .collect();
+    (servers, mcp.fingerprint())
 }
 
 /// Builds the ACP `session/set_mode` request (`default`, `accept-edits`, `auto`, `plan`).
@@ -2871,8 +2886,7 @@ struct AcpSessionHandle {
     /// The requested settings at open, independent of agy's live config notifications.
     opened_model: Option<String>,
     opened_policy: (ApprovalMode, bool),
-    /// [`crate::agent::user_mcp::UserMcp::fingerprint`] of the person's servers this process was opened with: `agy
-    /// acp` holds `mcpServers` for its whole life, so a different one reopens the conversation on a fresh process.
+    /// Digest of the reachable user transports actually sent to agy, excluding Momo's own lease.
     user_mcp: String,
     session_id: String,
     /// Opened to continue the tab's conversation ([`Opening::Continue`]) and not the tab's yet: it becomes the tab's
@@ -3862,7 +3876,9 @@ async fn ensure_acp_session(
     let desired_mode_id = antigravity_acp_mode(desired_mode);
     // The person's MCP servers as they are now (one added, signed in to or refreshed since this process opened):
     // `agy acp` keeps the `mcpServers` it was opened with, so a change reopens the conversation on a fresh process.
-    let user_mcp = crate::agent::user_mcp::session_fingerprint(&runtime.spec);
+    let mcp_changed = guard.as_ref().is_some_and(|existing| {
+        existing.user_mcp != acp_mcp_projection(&runtime.spec, existing.lease.caps()).fingerprint()
+    });
     let continues = matches!(opening, Opening::Continue { .. });
     if let Some(existing) = guard.as_ref()
         && (continues
@@ -3872,9 +3888,8 @@ async fn ensure_acp_session(
             || existing.opened_policy != policy
             || existing.opened_model.as_deref() != effective_model
             || existing.system_prompt.as_deref() != system_prompt
-            || existing.user_mcp != user_mcp)
+            || mcp_changed)
     {
-        let mcp_changed = existing.user_mcp != user_mcp;
         runtime.close_held(&mut guard, mcp_changed).await;
     }
 
@@ -4252,7 +4267,7 @@ async fn ensure_acp_session(
             system_prompt: system_prompt.map(str::to_owned),
             opened_policy: policy,
             opened_model: effective_model.map(str::to_owned),
-            user_mcp,
+            user_mcp: String::new(),
             session_id: String::new(),
             continuing: continues,
             available_modes: Vec::new(),
@@ -4269,18 +4284,24 @@ async fn ensure_acp_session(
         // yet, or one that continues the tab's with bounded history: `Opening::Continue`).
         let mut timed_out = false;
         let handshake: Result<(String, Value), OpenFailure> = async {
+            // Resolve again on the load fallback; grants and credentials can change
+            // while a resume request is pending.
+            let mut open = |method, session_id: Option<&str>| {
+                let (frame, fingerprint) = acp_open_frame(
+                    lease.next_id(), method, &runtime.spec, caps, session_id, system_prompt,
+                );
+                handle.user_mcp = fingerprint;
+                frame
+            };
             let session_result = if let Some(resume_id) = existing_resume.as_deref() {
                 // Pre-bind `resume_id` before sending so replayed notifications route ONLY here.
                 lease.bind_session(resume_id);
                 // A response can overtake queued replay updates on either open path.
                 // Drain them under the replay guard before this lease can own a prompt.
                 let _replay_guard = ReplayingHistoryGuard::enter(&runtime.replaying_history);
-                let open = |method| acp_open_frame(
-                    lease.next_id(), method, &runtime.spec, caps, Some(resume_id), system_prompt,
-                );
-                let mut result = lease.rpc_call_timed(open("session/resume"), runtime.open_timeout).await;
+                let mut result = lease.rpc_call_timed(open("session/resume", Some(resume_id)), runtime.open_timeout).await;
                 if matches!(&result, Err(err) if err.is_method_not_found()) {
-                    result = lease.rpc_call_timed(open("session/load"), runtime.open_timeout).await;
+                    result = lease.rpc_call_timed(open("session/load", Some(resume_id)), runtime.open_timeout).await;
                 }
                 let res = result.map_err(|err| {
                     timed_out = matches!(&err, AcpRpcFailure::Agent(AgentError::Timeout { .. }));
@@ -4309,14 +4330,7 @@ async fn ensure_acp_session(
             } else {
                 lease
                     .rpc_call_timed(
-                        acp_open_frame(
-                            lease.next_id(),
-                            "session/new",
-                            &runtime.spec,
-                            caps,
-                            None,
-                            system_prompt,
-                        ),
+                        open("session/new", None),
                         runtime.open_timeout,
                     )
                     .await
@@ -5697,7 +5711,7 @@ mod tests {
             .insert(crate::agent::lease::ENV.into(), "fixture-lease".into());
         spec.env
             .insert("MOMO_CLI_COMMAND".into(), "/momo tools/momo".into());
-        let frame = acp_open_frame(
+        let (frame, _) = acp_open_frame(
             1,
             "session/new",
             &spec,
@@ -5750,6 +5764,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn lazy_mcp_acp_fingerprints_only_transports_the_agent_can_connect_to() {
+        use crate::agent::user_mcp::tests::{agent_dir, hosted_spec};
+        let dir = agent_dir(
+            &json!({"mcpServers":{
+                "docs":{"command":"never-start"},
+                "remote":{"type":"http","url":"https://docs.example/mcp"},
+                "custom":{"command":"never-start","cwd":"elsewhere"}
+            }}),
+            &[],
+        );
+        let spec = hosted_spec(dir.path());
+        let stdio = AcpServerCaps::default();
+        let http = AcpServerCaps {
+            mcp_http: true,
+            ..stdio
+        };
+        let initial = acp_mcp_projection(&spec, stdio).fingerprint();
+        assert_ne!(initial, acp_mcp_projection(&spec, http).fingerprint());
+        let (frame, opened) = acp_open_frame(1, "session/new", &spec, stdio, None, None);
+        assert_eq!(initial, opened);
+        assert_eq!(frame["params"]["mcpServers"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            frame["params"]["mcpServers"][1],
+            json!({"name":"docs","command":"never-start","args":[],"env":[]})
+        );
+        std::fs::write(
+            dir.path().join("mcp.json"),
+            json!({"mcpServers":{"docs":{"command":"never-start"}}}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(initial, acp_mcp_projection(&spec, stdio).fingerprint());
+    }
+
     /// #180: Antigravity's ACP session opens with Momo's server first, then the person's omp servers the agent can
     /// reach: stdio, and streamable HTTP with the stored sign-in as an `Authorization` header when it declared
     /// `mcpCapabilities.http` (agy 1.5.27 does; it declares no SSE, so an `sse` server stays out).
@@ -5763,7 +5811,7 @@ mod tests {
             ..AcpServerCaps::default()
         };
         for method in ["session/new", "session/resume", "session/load"] {
-            let frame = acp_open_frame(1, method, &spec, caps, Some("s"), None);
+            let (frame, _) = acp_open_frame(1, method, &spec, caps, Some("s"), None);
             let servers = frame["params"]["mcpServers"].as_array().unwrap();
             let names: Vec<&str> = servers
                 .iter()
@@ -5784,7 +5832,7 @@ mod tests {
             );
         }
         // An agent that declared no remote transport gets the stdio ones only.
-        let frame = acp_open_frame(
+        let (frame, _) = acp_open_frame(
             1,
             "session/new",
             &spec,
@@ -5802,7 +5850,7 @@ mod tests {
         // A session that is not the host's own gets none of them.
         let mut foreign = spec.clone();
         foreign.hosted = false;
-        let frame = acp_open_frame(1, "session/new", &foreign, caps, None, None);
+        let (frame, _) = acp_open_frame(1, "session/new", &foreign, caps, None, None);
         assert_eq!(frame["params"]["mcpServers"], json!([]));
     }
 
@@ -5907,7 +5955,7 @@ mod tests {
             ("session/resume", Some("s"), "updated rules"),
             ("session/load", Some("s"), "updated rules"),
         ] {
-            let frame = acp_open_frame(
+            let (frame, _) = acp_open_frame(
                 1,
                 method,
                 &SessionSpec::new("test", "/repo"),
