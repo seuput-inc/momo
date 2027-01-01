@@ -189,6 +189,7 @@ impl AgentControl {
                 .unwrap_or_default(),
             self.now() as i64
         );
+        let terminal = matches!(tell, Tell::Failed(_) | Tell::Down(_));
         let mut instruction = None;
         let (kind, text) = match tell {
             Tell::Stalled { minutes } => {
@@ -285,6 +286,20 @@ impl AgentControl {
                 return;
             }
         };
+        if terminal
+            && tab.device.is_none()
+            && let Some(session) = tab.session_path.as_deref()
+        {
+            match self.record_worker_failure(session, self.now(), &text, Some(tab)) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(error) => {
+                    self.mem().watched.remove(&tab.tab_id);
+                    eprintln!("[items] terminal worker failure not saved: {error}");
+                    return;
+                }
+            }
+        }
         let mut mail = Mail::new(
             &format!("watch-{key}-{}", kind.as_str()),
             &tab.tab_id,

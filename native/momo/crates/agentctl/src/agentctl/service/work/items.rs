@@ -40,6 +40,7 @@ use crate::agentctl::journal::items::{
 };
 use crate::agentctl::journal::items::{EvidenceSource, EvidenceStatus, ItemEvidence};
 use crate::agentctl::rules::mail::{Mail, MailKind, mail_text};
+use crate::agentctl::rules::pickup::{WorkerResult, parse_worker_result};
 use crate::aimemory::value::iso;
 use crate::relock::Relock;
 use momo_checks::check::{Receipt, Receipts};
@@ -702,15 +703,38 @@ fn record_worker_event(
 const WORKER_CLOSED: &str =
     "The worker closed without a result. Check the saved work before reassigning this item.";
 
-fn wait_for_worker(item: &mut ItemRecord, now: f64) {
-    let at = item.updated_at.clone();
-    item.status = "waiting".into();
-    item.wait = Some(ItemWait {
-        text: WORKER_CLOSED.into(),
-        until: None,
-        at: Some(at.clone()),
-    });
-    settle_status(item, "working", &at, now, "bot", Some(WORKER_CLOSED), false);
+impl ItemRecord {
+    pub(super) fn can_recover(&self, now: f64) -> bool {
+        self.bot_status() == "working" && self.question.is_none() && !self.snoozed(now)
+    }
+
+    // The bot still owns closure. A result goes to review, a terminal
+    // failure waits with the assignment intact for the bot's next decision.
+    fn settle_worker(&mut self, now: f64, failure: Option<&str>) {
+        let at = self.updated_at.clone();
+        if let Some(reason) = failure {
+            self.status = "waiting".into();
+            self.wait = Some(ItemWait {
+                text: reason.into(),
+                until: None,
+                at: Some(at.clone()),
+            });
+        } else {
+            self.stage = Some(ItemStage::Review);
+        }
+        settle_status(self, "working", &at, now, "bot", failure, false);
+    }
+
+    pub(in crate::agentctl::service) fn reconcile_worker(
+        &mut self,
+        now: f64,
+        failure: Option<&str>,
+    ) {
+        self.version += 1;
+        self.updated_at = iso(now.max(0.0) as u64);
+        self.touched = now;
+        self.settle_worker(now, failure);
+    }
 }
 
 fn blocked_worker_mail(
@@ -725,9 +749,7 @@ fn blocked_worker_mail(
         "Check the worker and its saved work before retrying or reassigning this item.".into(),
     );
     record_worker_event(item, session, "blocked", text, report, None, now);
-    if item.status == "working" && item.work.as_ref().is_some_and(|work| work.released) {
-        wait_for_worker(item, now);
-    }
+    item.settle_worker(now, Some(text));
     mail
 }
 
@@ -1278,11 +1300,7 @@ impl ItemRecord {
         store: &Items,
         now: f64,
     ) -> bool {
-        if self.bot_status() != "working"
-            || self.question.is_some()
-            || self.snoozed(now)
-            || waits_for(store, self).is_some()
-        {
+        if !self.can_recover(now) || waits_for(store, self).is_some() {
             return false;
         }
         let item = board_item(store, self);
@@ -1302,10 +1320,19 @@ impl ItemRecord {
         {
             return false;
         }
-        matches!(
-            worker_presence(state, &item),
-            Some("missing" | "notStarted")
-        )
+        // Terminal errors belong to ChildWatch, after its retry grace.
+        // A cut-off turn waits for a person, and cannot be resumed by Home.
+        if item_sessions(state, &item).iter().any(|(tab, _)| {
+            tab.cut_off.is_some()
+                || tab.user_touched
+                || tab.setup_pending
+                || tab.settling
+                || matches!(session_state(tab), "failed" | "stopped")
+        }) {
+            return false;
+        }
+        worker_presence(state, &item).is_some()
+            && active_workers(state, &item, &[], None) == Some(0)
     }
 
     /// Review evidence may contain several checks for one report. Only
@@ -1317,15 +1344,9 @@ impl ItemRecord {
     ) -> Option<String> {
         const GRACE_MS: f64 = 5.0 * 60_000.0;
         let work = self.work.as_ref().filter(|work| work.authorized())?;
-        if !matches!(self.status.as_str(), "working" | "waiting")
+        if self.status != "working"
             || self.question.is_some()
             || self.snoozed(now)
-            || self
-                .wait
-                .as_ref()
-                .and_then(|w| w.until.as_deref())
-                .and_then(parse_iso)
-                .is_some_and(|at| at > now)
             || work.session.is_none()
             || work.device.as_deref().is_some_and(|id| {
                 state
@@ -2488,10 +2509,11 @@ impl AgentControl {
         self.reconcile_remote_workers(None, None);
         let state = self.host.state();
         let now = self.now();
+        let bots = self.bots();
         let mut store = self.items();
         let mut changes = Vec::new();
         let mut mails = Vec::new();
-        for row in store.all_open().filter(|row| row.status == "working") {
+        for row in store.all_open().filter(|row| row.can_recover(now)) {
             let Some(work) = row.work.as_ref().filter(|work| {
                 work.released && work.revoked && !work.review && work.device.is_none()
             }) else {
@@ -2500,23 +2522,22 @@ impl AgentControl {
             let Some(session) = work.session.as_deref() else {
                 continue;
             };
-            if row.snoozed(now)
+            if !bots
+                .all()
+                .iter()
+                .any(|bot| bot.id == row.bot && !bot.paused && bot.moving.is_none())
                 || worker_tab(&state, work).is_some()
                 || has_active_session(&state, row)
             {
                 continue;
             }
             let last = store.last_worker_report(&row.id, work)?;
-            if last.as_deref() == Some("done") {
-                continue;
-            }
             let mut item = row.clone();
-            if last.as_deref() == Some("blocked") {
-                // A failed turn may already have alerted the bot before the tab closed.
-                item.version += 1;
-                item.updated_at = iso(now.max(0.0) as u64);
-                item.touched = now;
-                wait_for_worker(&mut item, now);
+            if last.as_deref() == Some("done") {
+                item.reconcile_worker(now, None);
+            } else if last.as_deref() == Some("blocked") {
+                // A failed turn already alerted the bot before the tab closed.
+                item.reconcile_worker(now, Some(WORKER_CLOSED));
             } else {
                 let report = format!("released-{}-{}", row.id, work.generation);
                 let text = format!("Item #{} has no worker. {WORKER_CLOSED}", item.number);
@@ -2528,6 +2549,7 @@ impl AgentControl {
         if !changes.is_empty() {
             store.commit_owner_scoped(changes, None, None, &mails, &[], &[])?;
             drop(store);
+            drop(bots);
             self.items_changed(false);
         }
         Ok(())
@@ -2828,7 +2850,21 @@ impl AgentControl {
         started_at: f64,
         reason: &str,
     ) -> std::io::Result<()> {
+        self.record_worker_failure(session, started_at, reason, None)
+            .map(|_| ())
+    }
+
+    /// A live watch and restart recovery must not wake the same assignment twice.
+    /// False leaves unbound workers on the ordinary watch delivery path.
+    pub(super) fn record_worker_failure(
+        &self,
+        session: &str,
+        started_at: f64,
+        reason: &str,
+        watched: Option<&ControlTab>,
+    ) -> std::io::Result<bool> {
         let now = self.now();
+        let bots = self.bots();
         let mut store = self.items();
         // A previous version could have revoked *and* released the generation
         // during quit. Report that failure only while it is still the item's
@@ -2837,11 +2873,24 @@ impl AgentControl {
             let work = row.work.as_ref()?;
             (work.device.is_none()
                 && work.session.as_deref() == Some(session)
-                && (!work.released || work.revoked))
-                .then_some((row, work))
+                && (!work.released || work.revoked)
+                && watched.is_none_or(|tab| matches_work(tab, work)))
+            .then_some((row, work))
         }) else {
-            return Ok(());
+            return Ok(false);
         };
+        if watched.is_some() && matches!(row.bot_status(), "review" | "merge" | "planned") {
+            return Ok(false);
+        }
+        if !row.can_recover(now)
+            || !bots
+                .all()
+                .iter()
+                .any(|bot| bot.id == row.bot && !bot.paused && bot.moving.is_none())
+        {
+            return Ok(true);
+        }
+        drop(bots);
         let report = format!(
             "resume-{}-{}-{}",
             row.id,
@@ -2854,7 +2903,7 @@ impl AgentControl {
                 Some("done" | "blocked")
             )
         {
-            return Ok(());
+            return Ok(true);
         }
         if row.events.iter().any(|event| {
             event.report.as_ref() == Some(&report)
@@ -2863,16 +2912,20 @@ impl AgentControl {
                     && event.state.as_deref() == Some("done")
                     && parse_iso(&event.at).is_some_and(|at| at >= started_at))
         }) {
-            return Ok(());
+            return Ok(true);
         }
         let mut item = row.clone();
         let parent = work.requested_by.clone();
-        let text = format!(
-            "Item #{} remains unfinished. Momo could not resume worker {} after restart. {}",
-            item.number,
-            work.accepted_tab.as_deref().unwrap_or(session),
-            super::super::js::one_line(reason, 600)
-        );
+        let detail = super::super::js::one_line(reason, 600);
+        let text = if watched.is_some() {
+            format!("Item #{} remains unfinished. {detail}", item.number)
+        } else {
+            format!(
+                "Item #{} remains unfinished. Momo could not resume worker {} after restart. {detail}",
+                item.number,
+                work.accepted_tab.as_deref().unwrap_or(session),
+            )
+        };
         let mail = blocked_worker_mail(&mut item, session, &report, &text, now);
         let refresh = row.status != item.status;
         store.commit_owner_scoped(vec![item], None, None, &[(parent.clone(), mail)], &[], &[])?;
@@ -2882,7 +2935,7 @@ impl AgentControl {
         tokio::spawn(async move {
             control.deliver_item_mail(&parent).await;
         });
-        Ok(())
+        Ok(true)
     }
 
     pub(in crate::agentctl::service) fn review_subject(
@@ -3020,6 +3073,27 @@ impl AgentControl {
                 } else {
                     record_worker_event(item, &link, kind, text, report, checked, now);
                     keep_tokens(item, caller, tokens);
+                    if item.can_recover(now)
+                        && item.work.as_ref().is_some_and(|work| !work.review)
+                        && item.specification() == bindings[&id].1
+                    {
+                        match kind {
+                            "done" => match parse_worker_result(Some(text)) {
+                                Some(WorkerResult::Problem { reason }) => item.settle_worker(
+                                    now,
+                                    Some(if reason.is_empty() {
+                                        "Worker reported a problem."
+                                    } else {
+                                        &reason
+                                    }),
+                                ),
+                                _ => item.settle_worker(now, None),
+                            },
+                            "blocked" if !caller.busy => item
+                                .settle_worker(now, Some(&super::super::js::one_line(text, 600))),
+                            _ => {}
+                        }
+                    }
                 }
             })?;
             changed |= updated.is_some();

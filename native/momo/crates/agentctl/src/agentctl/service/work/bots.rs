@@ -1355,7 +1355,7 @@ impl AgentControl {
     }
 
     /// Serialize handoff and acknowledgement with retries and chat deletion, not the item store.
-    pub(super) async fn deliver_item_mail(&self, session: &str) {
+    pub(in crate::agentctl::service) async fn deliver_item_mail(&self, session: &str) {
         let _delivery = self.item_delivery.lock().await;
         if let Err(error) = self.hand_item_mail(session).await {
             eprintln!(
@@ -1433,13 +1433,13 @@ impl AgentControl {
         }
         let now = self.now();
         for tab in &state.tabs {
-            let Some(run) = tab
+            let run = tab
                 .last_run
                 .as_ref()
-                .filter(|run| matches!(run.stop_reason.as_str(), "error" | "aborted"))
-            else {
+                .filter(|run| matches!(run.stop_reason.as_str(), "error" | "aborted"));
+            if run.is_none() && !matches!(tab.status, TabStatus::Error | TabStatus::Exited) {
                 continue;
-            };
+            }
             let Some(session) = tab.session_path.as_deref() else {
                 continue;
             };
@@ -1448,6 +1448,8 @@ impl AgentControl {
                 || tab.user_touched
                 || tab.session_moved
                 || tab.busy
+                || tab.cut_off.is_some()
+                || tab.reconnecting
                 || tab.session_held
                 || !tab.asks.is_empty()
                 || tab.recovering()
@@ -1459,12 +1461,17 @@ impl AgentControl {
                 continue;
             }
             let managed = {
+                let bots = self.bots();
                 let store = self.items();
                 store
                     .bound_worker(None, Some(session))
                     .and_then(|(id, _)| store.get(id))
                     .is_some_and(|row| {
-                        row.status == "working"
+                        row.can_recover(now)
+                            && bots
+                                .all()
+                                .iter()
+                                .any(|bot| bot.id == row.bot && !bot.paused && bot.moving.is_none())
                             && row.work.as_ref().is_some_and(|work| work.authorized())
                     })
             };
@@ -1472,13 +1479,13 @@ impl AgentControl {
                 continue;
             }
             let facts = WatchFacts {
-                turn: run.id,
+                turn: run.and_then(|run| run.id),
                 failed: Some(
-                    run.error_message
-                        .as_deref()
+                    run.and_then(|run| run.error_message.as_deref())
                         .filter(|error| !error.trim().is_empty())
                         .or(tab.failure.as_deref())
-                        .unwrap_or(&run.stop_reason)
+                        .or_else(|| run.map(|run| run.stop_reason.as_str()))
+                        .unwrap_or("Worker exited")
                         .to_owned(),
                 ),
                 now,

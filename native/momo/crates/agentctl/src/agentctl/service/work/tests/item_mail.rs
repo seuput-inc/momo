@@ -633,7 +633,7 @@ async fn confirmed_worker_exit_waits_for_a_new_assignment_and_honors_delivered_r
     );
     ctl.release_revoked_worker(&id, 2);
     ctl.recover_released_workers().unwrap();
-    assert_eq!(ctl.items().get(&id).unwrap().status, "working");
+    assert_eq!(ctl.items().get(&id).unwrap().bot_status(), "review");
 }
 
 #[tokio::test]
@@ -710,7 +710,8 @@ async fn a_failed_restored_worker_wakes_a_missing_home_once_after_retries_end() 
             .unwrap()
             .authorized()
     );
-    // Closing that already failed worker still changes the item, without another alert.
+    assert_eq!(ctl.items().get(&id).unwrap().bot_status(), "waiting");
+    // Closing that already failed worker must not alert again.
     world["tabs"].as_array_mut().unwrap().remove(2);
     crate::ports::apply_state(ctl.host.port(), 5, &world.to_string()).unwrap();
     let release = serde_json::from_value(json!({"path":PATH,"formerIds":["work1"]})).unwrap();
@@ -775,6 +776,9 @@ async fn resume_failure_reaches_the_assigning_chat_once_and_ignores_a_replaced_w
     let (ctl, asked, board) = ada_in(&root, &files(&root), Mails::default(), |_, _| None).await;
     let id = item(&ctl, &board).await;
     assign(&ctl, &id, 7, PATH, None);
+    ctl.items()
+        .change(&id, |row| row.status = "working".into())
+        .unwrap();
     for _ in 0..2 {
         ctl.worker_resume_failed(PATH, 1.0, "The worker branch is missing.")
             .unwrap();
@@ -822,5 +826,85 @@ async fn resume_failure_reaches_the_assigning_chat_once_and_ignores_a_replaced_w
     let text = args["details"]["text"].as_str().unwrap();
     assert!(
         text.contains("#1") && text.contains("unfinished") && text.contains("branch is missing")
+    );
+}
+
+#[tokio::test]
+async fn resume_failure_preserves_owner_holds() {
+    for (status, paused) in [("working", true), ("needs_you", false), ("waiting", false)] {
+        let root = Scratch::new();
+        let (ctl, asked, board) = ada_in(&root, &files(&root), Mails::default(), |_, _| None).await;
+        let id = item(&ctl, &board).await;
+        assign(&ctl, &id, 7, PATH, None);
+        ctl.bots().change(&board, |b| b.paused = paused).unwrap();
+        ctl.items()
+            .change(&id, |row| row.status = status.into())
+            .unwrap();
+        ctl.worker_resume_failed(PATH, 1.0, "Unavailable").unwrap();
+        ctl.deliver_item_mail("/s/bot.jsonl").await;
+        assert_eq!(ctl.items().get(&id).unwrap().bot_status(), status);
+        assert!(
+            !asked
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(q, a)| q == "mail" && a["details"]["kind"] == "blocked")
+        );
+    }
+}
+
+#[tokio::test]
+async fn terminal_worker_failure_with_live_home_settles_once_after_retries() {
+    let root = Scratch::new();
+    let files = files(&root);
+    let (before, _, board) = ada_in(&root, &files, Mails::default(), |_, _| None).await;
+    let id = item(&before, &board).await;
+    assign(&before, &id, 1, PATH, None);
+    before
+        .items()
+        .change(&id, |row| row.status = "working".into())
+        .unwrap();
+    let mut world = bot_world(&before.bot_named("Ada").unwrap().folder);
+    before.host.port().close();
+    drop(before);
+    world["tabs"][3]["autoClosable"] = true.into();
+    world["tabs"][3]["agentWorker"] = true.into();
+    world["tabs"][3]["lastRun"] =
+        json!({"id":4, "stopReason":"error", "errorMessage":"turn rejected"});
+    world["parents"] = json!({"work1":{"callerTabId":"bot1"}});
+    let now = Arc::new(AtomicU64::new(1_000));
+    let clock = now.clone();
+    let (ctl, asked) = rig_files_at(
+        world.clone(),
+        Caps::default(),
+        &files,
+        Arc::new(move || clock.load(Ordering::Relaxed) as f64),
+        bots_main(Mails::default(), |_, _| None),
+    );
+    for step in 1..=4 {
+        world["tabs"][3]["scheduledRetry"] = if step == 1 {
+            json!({"at":60_000,"attempt":1})
+        } else {
+            Value::Null
+        };
+        crate::ports::apply_state(ctl.host.port(), step, &world.to_string()).unwrap();
+        let state = ctl.host.state();
+        ctl.watch_child(&state.tabs[1], &state.tabs[3], true).await;
+        ctl.bots_tick().await;
+        ctl.deliver_item_mail("/s/bot.jsonl").await;
+        assert_eq!(
+            ctl.items().get(&id).unwrap().bot_status(),
+            if step < 3 { "working" } else { "waiting" }
+        );
+        now.fetch_add(6_000, Ordering::Relaxed);
+    }
+    assert_eq!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(q, a)| q == "mail" && a["delivery"]["triggerTurn"] == true)
+            .count(),
+        1
     );
 }
