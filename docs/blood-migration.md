@@ -1551,3 +1551,4 @@ counts with [sidebar-family.ts](../src/renderer/components/layout/sidebar/sideba
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | family_status | openedChildStatus | 32 | 28.29 | invert waiting flag |
+| family_agent | subagentFamilyState and isFoldedSubagent | 54 | 51.34 | change stale casing |

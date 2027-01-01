@@ -1,4 +1,8 @@
-import { openedChildStatus } from "../../src/renderer/components/layout/sidebar/sidebar-family";
+import {
+	isFoldedSubagent,
+	openedChildStatus,
+	subagentFamilyState,
+} from "../../src/renderer/components/layout/sidebar/sidebar-family";
 import type { Compare } from "./verify";
 
 export function verifyFamilies(compare: Compare) {
@@ -10,4 +14,24 @@ export function verifyFamilies(compare: Compare) {
 		unmerged: !!(bits & 16),
 	}));
 	compare("family_status", facts, openedChildStatus);
+	const statuses = [
+		"started",
+		"running",
+		"pending",
+		"parked",
+		"idle",
+		"stale",
+		"failed",
+		"completed",
+		"aborted",
+		"cancelled",
+		"restart-cut",
+		"canceled",
+		"unknown",
+		"",
+	];
+	compare("family_agent", [...new Set(statuses.flatMap(s => [s, s.toUpperCase(), " " + s, s + " "]))], status => ({
+		state: subagentFamilyState(status),
+		folded: isFoldedSubagent(status),
+	}));
 }
