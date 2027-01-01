@@ -1407,3 +1407,12 @@ Five heavy jobs were waiting at startup with 11.5 GB free.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 10,064 | 242 | 252,713 |
+
+## Milestone 50
+
+[Question fixtures](../native/blood/questions.ts) compare synthetic history rows
+with [question-history.ts](../src/renderer/lib/question-history.ts).
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| question_split | splitAnswer | 1,701 | 33.74 | retain delimiter space before trimming |
