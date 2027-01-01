@@ -1728,7 +1728,7 @@ impl DirectMcp {
         !self.routes.is_empty()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) async fn discover(
         spec: &SessionSpec,
         backend: crate::agent::BackendId,
