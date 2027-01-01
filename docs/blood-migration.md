@@ -1683,3 +1683,4 @@ Both heavy slots were in use with 18 jobs waiting and 16 GiB free.
 | Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | device_choice | isDeviceColorChoice | 47 | 33.21 | change opt-out spelling |
+| device_auto | autoDeviceColor | 11,638 | 39.42 | change multiplier |
