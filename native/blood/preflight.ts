@@ -19,6 +19,26 @@ function run(input: Buffer | string): unknown {
 }
 
 async function replay(file: string) {
+	if (mode === "usage") {
+		const input = Bun.file(file);
+		if (input.size > 16384) throw new Error("Expected a single geometry attachment");
+		const geometry = await input.json();
+		const fields = ["viewportHeight", "height", "top", "bottom", "barTop", "visibleProviders", "minimumFont", "cut"];
+		if (
+			!geometry ||
+			!fields.every(k => Number.isFinite(geometry[k])) ||
+			geometry.height <= 0 ||
+			geometry.viewportHeight <= 0 ||
+			geometry.bottom <= geometry.top
+		)
+			throw new Error("Invalid usage geometry");
+		const results = run(JSON.stringify([geometry]));
+		if (!Array.isArray(results) || results.length !== 1) throw new Error("Expected one usage report");
+		const report = results[0];
+		const checks = ["onScreen", "aboveBar", "oneVisible", "readable", "uncut"];
+		if (!report || !checks.every(key => typeof report[key] === "boolean")) throw new Error("Invalid usage report");
+		return { pass: checks.every(key => report[key]), report };
+	}
 	if (mode === "screen" || mode === "preview" || mode === "renderer") {
 		const limit = 4096 * 4096;
 		const metadata = await sharp(file, { limitInputPixels: limit }).metadata();

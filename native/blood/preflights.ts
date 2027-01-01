@@ -64,4 +64,37 @@ export function verifyPreflights(compare: Compare) {
 		);
 	}
 	compare("preflight_frame", frames, frameReference);
+	// The geometry attachment contains the five values asserted before attachment.
+	// The later scrollHeight assertion requires a live scroller.
+	const layouts = [560, 860].flatMap(viewportHeight =>
+		[-0.5, 0, 10].flatMap(top =>
+			[-0.5, 0, 0.5].flatMap(overlap =>
+				[0, 1, 2].flatMap(visibleProviders =>
+					[11.99, 12, 14].flatMap(minimumFont =>
+						[0, 1, 4].map(cut => {
+							const barTop = viewportHeight - 24;
+							const bottom = barTop + overlap;
+							return {
+								viewportHeight,
+								top,
+								bottom,
+								height: bottom - top,
+								barTop,
+								visibleProviders,
+								minimumFont,
+								cut,
+							};
+						}),
+					),
+				),
+			),
+		),
+	);
+	compare("preflight_usage", layouts, g => ({
+		onScreen: g.top >= 0,
+		aboveBar: g.bottom <= g.barTop,
+		oneVisible: g.visibleProviders === 1,
+		readable: g.minimumFont >= 12,
+		uncut: g.cut === 0,
+	}));
 }

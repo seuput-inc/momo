@@ -2195,3 +2195,16 @@ Both started with decoded BGRA. Keep the in-process TS hot path.
 | Blood pilot | Reference | Matches | Single-line check (ms) | Disposable edit | Mismatches |
 | --- | --- | ---: | ---: | --- | ---: |
 | preflight_frame | pixelStats and Preview paint | 982 | 44.52 | accept eight colors | 4 |
+| preflight_usage | sidebar-usage-layout geometry assertions | 486 | 36.06 | reject contact with the status bar | 162 |
+
+Replay the existing `geometry-<height>` attachment as a JSON file. The
+five flags correspond to the spec's screen top, bar edge, visible provider
+count, minimum font size and clipped labels. The separate scroll-height
+and interaction checks require the live fixture. In a local ego-browser
+run at both heights, all five flags passed. An edited copy with 11 px text
+and one clipped label failed both relevant checks.
+
+```sh
+(cd native/blood/pilots && ../.local/0.0.28/blood build pilots.preflight_usage.main -o "$D/usage")
+bun native/blood/preflight.ts usage "$D/usage" "$D/geometry-560.json"
+```
