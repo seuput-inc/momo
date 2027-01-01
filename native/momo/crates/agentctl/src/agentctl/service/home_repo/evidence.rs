@@ -317,7 +317,10 @@ pub(super) fn valid(control: &AgentControl, submission: &Submission) -> bool {
     if submission.proposal.observation() != matches!(attestation.proof, Proof::Observation { .. }) {
         return false;
     }
-    if let Some((ProofItem(id), generation)) = &attestation.worker
+    let worker = attestation
+        .worker
+        .map(|(ProofItem(id), generation)| (id, generation));
+    if let Some((id, generation)) = &worker
         && !control.items().get(id).is_some_and(|item| {
             item.status != "canceled"
                 && item
@@ -353,7 +356,7 @@ pub(super) fn valid(control: &AgentControl, submission: &Submission) -> bool {
                 let state = control.host.state();
                 state.tabs.iter().any(|tab| {
                     super::window_id(&state, tab, true) == Some(win)
-                        && super::current(control, tab, &attestation.worker)
+                        && super::current(control, tab, &worker)
                         && super::hosted::pin(control, &state, tab, win)
                             .is_ok_and(|pin| matches(&pin))
                 })
@@ -376,7 +379,7 @@ pub(super) fn valid(control: &AgentControl, submission: &Submission) -> bool {
             let p = &submission.proposal;
             attestation.execution.is_none()
                 && !attestation.visibility.is_empty()
-                && attestation.worker.is_some() == worker_snapshot.is_some()
+                && worker.is_some() == worker_snapshot.is_some()
                 && matches!(p.kind, Kind::Reference | Kind::Decision | Kind::Playbook)
                 && p.suggested_links.is_empty()
                 && p.applies_to.len() == 1

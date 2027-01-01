@@ -29,15 +29,27 @@ fn native_item_ids_cannot_turn_a_verified_report_into_personal_text() {
         source: "host-test".into(),
         proof: old.to_string(),
     };
-    assert!(submission.key().is_err());
+    assert_eq!(submission.key(), Err(Error::SecretDetected));
+    for legacy in ["item-A0100000000B", "item-010-0000-0000"] {
+        let mut raw = old.clone();
+        raw["worker"][0] = json!(legacy);
+        raw["proof"]["report"]["item"] = json!(legacy);
+        let parsed: Attestation = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(json!(parsed), raw);
+        submission.proof = serde_json::to_string(&parsed).unwrap();
+        assert_eq!(submission.key(), Err(Error::SecretDetected));
+    }
     let proof: Attestation = serde_json::from_value(old).unwrap();
     submission.proof = serde_json::to_string(&proof).unwrap();
     submission.key().unwrap();
     let restored: Attestation = serde_json::from_str(&submission.proof).unwrap();
     assert_eq!(restored.worker, Some((ProofItem(id.into()), 1)));
+    let item: ProofItem =
+        serde_json::from_value(json!(restored.proof)["report"]["item"].take()).unwrap();
+    assert_eq!(item.0, id);
     assert_eq!(serde_json::to_string(&restored).unwrap(), submission.proof);
     submission.proposal.title = id.into();
-    assert!(submission.key().is_err());
+    assert_eq!(submission.key(), Err(Error::SecretDetected));
 }
 
 #[test]
