@@ -1,4 +1,5 @@
-import { matchesSessionOperators, splitSessionQuery } from "../../src/renderer/lib/session-search";
+import { matchesSessionOperators, rankSessions, splitSessionQuery } from "../../src/renderer/lib/session-search";
+import type { SessionInfo } from "../../src/shared/ipc-types";
 import type { Compare } from "./verify";
 
 export function verifyFinder(compare: Compare) {
@@ -63,4 +64,84 @@ export function verifyFinder(compare: Compare) {
 		const project = scope.project;
 		return matchesSessionOperators(scope, query, project === null ? undefined : () => project);
 	});
+
+	const sessions: SessionInfo[] = [
+		"Login fix",
+		"Log in fix",
+		"login FIX",
+		"Fix latency",
+		"LF",
+		"Local File",
+		null,
+		"한글 🐈",
+	].map((title, i) => ({
+		title,
+		id: "r" + i,
+		autoTitle: i === 3 ? "Login redirect" : undefined,
+		firstMessage: i === 6 ? "login first" : "task",
+		status: "complete",
+		messageCount: 2,
+		size: 10,
+		path: "/s/" + i + ".jsonl",
+		cwd: i % 2 ? "/Acme/App" : "C:\\Dev\\Tool",
+		created: "2026-01-01",
+		modified: new Date((i % 2) * 1000).toISOString(),
+	}));
+	const rosters = [sessions, [...sessions].reverse(), sessions.slice(2, 6), []];
+	const label = (s: SessionInfo) => (s.id === "r5" ? "Login Folder" : undefined);
+	const collator = new Intl.Collator(undefined, { sensitivity: "base" });
+	const titleOf = (s: SessionInfo) => s.title ?? s.firstMessage;
+	const rows = sessions.map(s => ({
+		id: s.id,
+		title: s.title ?? "",
+		auto: s.autoTitle ?? "",
+		first: s.firstMessage,
+		scope: { cwd: s.cwd, path: s.path },
+		time: Date.parse(s.modified),
+		alpha: sessions.filter(other => collator.compare(titleOf(other), titleOf(s)) < 0).length,
+	}));
+	const searches = [
+		"",
+		" ",
+		"login",
+		"LOGIN FIX",
+		"fix login",
+		"lf",
+		"lgn",
+		"lgi",
+		"lgn fx",
+		"log\tin",
+		"redirect",
+		"lat",
+		"folder",
+		"한글",
+		"🐈",
+		"r5",
+		"missing",
+		"repo:acme",
+		"repo:app LF",
+		"path:3.jsonl",
+		"repo:tool path:dev",
+		"'login'",
+		"task　fix",
+	];
+	const rankings = rosters.flatMap(list =>
+		searches.flatMap(query =>
+			[true, false].flatMap(alpha => [true, false].map(labels => ({ list, query, alpha, labels }))),
+		),
+	);
+	compare(
+		"finder_rank",
+		rankings.map(({ list, query, alpha, labels }) => ({
+			query,
+			alpha,
+			rows: list.map(s => ({ ...rows[sessions.indexOf(s)], label: labels ? (label(s) ?? "") : "" })),
+		})),
+		({ query, alpha }, i) => {
+			const { list, labels } = rankings[i];
+			return rankSessions(list, query, alpha ? "alpha" : "recent", undefined, labels ? label : undefined).map(
+				s => s.id,
+			);
+		},
+	);
 }
