@@ -238,7 +238,9 @@ it("refuses to stage either binary if Cargo reports a source outside the fingerp
 		// The CLI's build script watches the skills folder itself (absolute: it is outside the workspace).
 		// Its generated file (`OUT_DIR`) is derived from those inputs.
 		const deps = `target/release/bin: crates/shared/src/build\\ input.txt ${skills.replaceAll(" ", "\\ ")} target/release/build/momo-cli/ce64eb8c/out/skills.rs\n`;
-		for (const bin of ["momo", "momo-core"]) fs.writeFileSync(path.join(target, `${bin}.d`), deps);
+		fs.writeFileSync(path.join(target, "momo.d"), deps);
+		// The core's browsing relay imports this module from the separate shell workspace.
+		fs.writeFileSync(path.join(target, "momo-core.d"), `${deps.trimEnd()} crates/shell/src/preview_id.rs\n`);
 		expect(() => checkCompilerInputs(root)).not.toThrow();
 		for (const bin of ["momo", "momo-core"]) {
 			const file = path.join(target, `${bin}.d`);

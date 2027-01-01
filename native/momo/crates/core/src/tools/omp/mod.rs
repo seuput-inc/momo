@@ -177,18 +177,31 @@ fn follow(tools: &Tools) -> bool {
     tools.pref("ompFollowVerified") == Some(Value::Bool(true))
 }
 
+/// A hold can become obsolete after setup, an external install or a Momo update.
+fn still_held(tools: &Tools, held: &Hold, installed: Option<&str>) -> bool {
+    if held.version == tools.opts.tested_omp {
+        return false;
+    }
+    match installed {
+        Some(version) => is_newer(&held.version, version),
+        None => match super::setup::presence(tools, "omp") {
+            Some(super::setup::Presence::Outdated { version, .. }) => {
+                is_newer(&held.version, &version)
+            }
+            _ => true,
+        },
+    }
+}
+
 /// `OmpUpdateState`.
 pub fn state(tools: &Tools) -> Value {
     let installed = Rc::clone(&tools.omp.borrow().deps).installed(tools);
     let stock_auto_taken = takeover::taken(tools);
     let part = tools.omp.borrow();
-    // The hold is what the last check saw; omp may have moved since (an `omp update` in a terminal, setup's install).
-    // An omp already at or past the held version has nothing held.
-    let held = part.held.as_ref().filter(|held| {
-        installed
-            .as_deref()
-            .is_none_or(|installed| is_newer(&held.version, installed))
-    });
+    let held = part
+        .held
+        .as_ref()
+        .filter(|held| still_held(tools, held, installed.as_deref()));
     let mut state = json!({
         "enabled": tools.auto_update(),
         "scheduled": tools.opts.scheduled.omp,
@@ -327,8 +340,21 @@ impl Drop for PassEnd {
 /// `#check`: one pass.
 async fn check(tools: &Rc<Tools>, ctx: &Ctx, trigger: Trigger, released: &Rc<Cell<bool>>) {
     let deps = Rc::clone(&tools.omp.borrow().deps);
-    // Missing, outdated or broken omp is machine setup's to install; there is nothing to check or update yet.
+    // A terminal install can repair a previously unusable package between passes.
     if deps.installed(tools).is_none() {
+        let _ = super::setup::system_omp(tools).await;
+    }
+    let installed = deps.installed(tools);
+    if tools
+        .omp
+        .borrow()
+        .held
+        .as_ref()
+        .is_some_and(|held| !still_held(tools, held, installed.as_deref()))
+    {
+        tools.omp.borrow_mut().held = None;
+    }
+    if installed.is_none() {
         return;
     }
     if tools.omp.borrow().phase != "checking" {

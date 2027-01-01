@@ -232,6 +232,10 @@ fn is_jsonl(path: &Path) -> bool {
 
 /// Open the resolved path, not the candidate alias. A link swapped into an ancestor must not redirect this read.
 pub fn open_checked(real: &Path) -> Option<File> {
+    try_open_checked(real).ok()
+}
+
+pub(super) fn try_open_checked(real: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -243,20 +247,20 @@ pub fn open_checked(real: &Path) -> Option<File> {
         let nofollow = libc::O_NOFOLLOW;
         options.custom_flags(nofollow | libc::O_NONBLOCK | libc::O_NOCTTY);
     }
-    let file = options.open(real).ok()?;
+    let file = options.open(real)?;
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd;
-        let opened = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
+        let opened = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
         if opened != real {
-            return None;
+            return Err(io::Error::other("Journal path changed during open"));
         }
     }
     #[cfg(windows)]
-    if crate::sys::final_file_path(&file).ok()? != real {
-        return None;
+    if crate::sys::final_file_path(&file)? != real {
+        return Err(io::Error::other("Journal path changed during open"));
     }
-    Some(file)
+    Ok(file)
 }
 
 pub(crate) fn resolution(text: &str) -> bool {

@@ -1587,3 +1587,23 @@ fn the_launch_and_a_pref_change_settle_stocks_value_in_a_launch_that_updates_omp
         assert_eq!(stock.borrow().writes, [false, true]);
     });
 }
+
+#[test]
+fn outdated_hold_for_current_tested_version_expires_even_without_a_usable_install() {
+    run(|| async {
+        let h = harness(Opt {
+            installed: None,
+            ..Opt::default()
+        });
+        for version in [TESTED, "19.0.0"] {
+            h.tools.omp.borrow_mut().held = Some(Hold {
+                version: version.to_owned(),
+                reason: "untested",
+                since: None,
+            });
+            assert_eq!(h.state()["held"].is_null(), version == TESTED);
+            super::tick(&h.tools).unwrap().await.unwrap();
+            assert_eq!(h.tools.omp.borrow().held.is_none(), version == TESTED);
+        }
+    });
+}

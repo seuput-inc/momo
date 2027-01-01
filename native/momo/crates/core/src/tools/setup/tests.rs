@@ -189,7 +189,9 @@ struct FakeMain {
     asked: RefCell<Vec<String>>,
     env: RefCell<Option<Env>>,
     omp_ready: Cell<u32>,
+    resolution: RefCell<Value>,
     first_tab: RefCell<Option<Rc<Notify>>>,
+    first_tab_asked: Notify,
     released: Cell<u32>,
 }
 
@@ -200,9 +202,13 @@ impl Main for FakeMain {
         self.items.borrow_mut().push(item);
     }
 
-    fn ask(&self, q: &str, _: Value) -> LocalFuture<Result<Value, crate::server::Fault>> {
+    fn ask(&self, q: &str, payload: Value) -> LocalFuture<Result<Value, crate::server::Fault>> {
         self.asked.borrow_mut().push(q.to_owned());
         let answer = match q {
+            "ompResolution" => {
+                assert_eq!(payload["fresh"], true);
+                Ok(self.resolution.borrow().clone())
+            }
             "env" => Ok(json!(self.env.borrow().clone().unwrap_or_else(|| {
                 [("PATH".to_owned(), "/usr/bin".to_owned())].into()
             }))),
@@ -211,6 +217,7 @@ impl Main for FakeMain {
                 Ok(Value::Null)
             }
             "firstTab" => {
+                self.first_tab_asked.notify_one();
                 let gate = self.first_tab.borrow().clone();
                 return Box::pin(async move {
                     if let Some(gate) = gate {
@@ -235,6 +242,7 @@ impl Main for FakeMain {
 struct Options {
     platform: &'static str,
     automatic: bool,
+    scheduled_omp: bool,
     test_installer: Option<String>,
     exits: HashMap<&'static str, i32>,
     /// An exit code per `<item> <method>`, over `exits`.
@@ -267,6 +275,7 @@ impl Default for Options {
         Options {
             platform: "darwin",
             automatic: true,
+            scheduled_omp: false,
             test_installer: Some("/fake/installer".to_owned()),
             exits: HashMap::new(),
             method_exits: HashMap::new(),
@@ -378,7 +387,7 @@ fn harness_in(dir: &Path, found: Machine, options: Options, mirror: Option<&Mirr
         "appVersion": options.app_version,
         "testedOmp": TESTED_OMP_VERSION,
         "automatic": options.automatic,
-        "scheduled": {"omp": false, "cli": false, "ext": false},
+        "scheduled": {"omp": options.scheduled_omp, "cli": false, "ext": false},
         "testInstaller": options.test_installer,
         "testDownload": options.test_download.as_ref().map(|(url, sha256)| json!({"url": url, "sha256": sha256})),
         "manual": options.now.is_some(),
@@ -5033,4 +5042,196 @@ async fn startup_does_not_require_omp_when_non_omp_backend_is_ready_but_still_su
             );
         })
         .await;
+}
+
+fn enable_omp(dir: &Path) {
+    use crate::accounts::{AccountRegistry, AddOmpRequest, OmpAddMode};
+    use crate::agent::backends::detect::DiscoveryEnv;
+    AccountRegistry::new(dir)
+        .with_discovery_env(DiscoveryEnv {
+            path_dirs: vec![],
+            extra_dirs: vec![],
+            managed_dirs: vec![],
+            managed_first: vec![],
+            pathext: vec![],
+            is_windows: cfg!(windows),
+        })
+        .add_omp(AddOmpRequest {
+            label: "fixture".into(),
+            mode: OmpAddMode::Isolated,
+        })
+        .account
+        .unwrap();
+}
+
+#[test]
+fn outdated_optional_omp_repairs_before_first_tab_only_when_allowed() {
+    local(|dir| async move {
+        for case in [
+            "repair",
+            "disabled",
+            "unscheduled",
+            "manual",
+            "no-account",
+            "missing",
+            "broken",
+        ] {
+            let dir = sub(&dir, case);
+            if case != "no-account" {
+                enable_omp(&dir);
+            }
+            let gate = Rc::new(Notify::new());
+            let existing = match case {
+                "missing" => Presence::Missing,
+                "broken" => broken("cannot run", None),
+                _ => outdated("18.8.0", TESTED_OMP_VERSION, "/bin/omp"),
+            };
+            let h = harness(
+                &dir,
+                machine(&[("omp", existing)]),
+                options!(
+                    scheduled_omp: case != "unscheduled", automatic: case != "manual",
+                    first_tab: Some(Rc::clone(&gate)), installed_version: TESTED_OMP_VERSION
+                ),
+            );
+            h.tools.setup.borrow_mut().seams.other_backend_ready = Some(true);
+            if case == "disabled" {
+                crate::prefs::set(
+                    &dir.join("prefs.json").to_string_lossy(),
+                    "toolsAutoUpdate",
+                    json!(false),
+                )
+                .unwrap();
+            }
+            let tools = Rc::clone(&h.tools);
+            let mut started = tokio::task::spawn_local(async move { start(&tools).await });
+            tokio::select! {
+                () = h.main.first_tab_asked.notified() => {},
+                result = &mut started => {
+                    result.unwrap();
+                    assert_eq!(case, "manual");
+                    assert!(h.items().is_empty());
+                    continue;
+                }
+            }
+            assert!(!item_required(&h.tools, "omp"));
+            if case == "repair" {
+                assert_eq!(h.args(), [["omp", "bun-global"]]);
+                assert_eq!(h.phase("omp"), "present");
+                assert_eq!(h.omp_installs().len(), 2);
+            } else {
+                assert!(h.items().is_empty(), "{case}");
+            }
+            gate.notify_one();
+            started.await.unwrap();
+        }
+    });
+}
+
+#[test]
+fn outdated_check_refreshes_a_stale_setup_before_returning() {
+    local(|dir| async move {
+        enable_omp(&dir);
+        let h = harness(
+            &dir,
+            machine(&[("omp", Presence::Missing)]),
+            Options::default(),
+        );
+        detect(&h.tools).await;
+        *h.main.resolution.borrow_mut() = json!({"ok":false,"reason":{"kind":"too-old","bin":"/bin/omp","version":"18.8.0","minimum":TESTED_OMP_VERSION}});
+        crate::tools::omp::tick(&h.tools).unwrap().await.unwrap();
+        assert_eq!(
+            presence(&h.tools, "omp"),
+            Some(outdated("18.8.0", TESTED_OMP_VERSION, "/bin/omp"))
+        );
+        assert_eq!(
+            h.tools
+                .setup
+                .borrow()
+                .detection
+                .as_ref()
+                .unwrap()
+                .omp
+                .as_deref(),
+            Some("/bin/omp")
+        );
+    });
+}
+
+#[test]
+fn outdated_refresh_joins_callers_retries_after_a_miss_and_publishes_the_repair() {
+    local(|dir| async move {
+        enable_omp(&dir);
+        let h = harness(
+            &dir,
+            machine(&[("omp", outdated("18.8.0", TESTED_OMP_VERSION, "/bin/omp"))]),
+            Options::default(),
+        );
+        detect(&h.tools).await;
+        let probes = || {
+            h.main
+                .asked
+                .borrow()
+                .iter()
+                .filter(|q| *q == "ompResolution")
+                .count()
+        };
+        let tools = &h.tools;
+        assert_eq!(
+            installation(tools),
+            crate::stock::Installation::Outdated {
+                version: "18.8.0".into(),
+                minimum: TESTED_OMP_VERSION.into(),
+            }
+        );
+        tools.setup.borrow_mut().installing = Some("omp");
+        assert!(system_omp(tools).await.is_err());
+        assert_eq!(probes(), 0);
+        tools.setup.borrow_mut().installing = None;
+        *h.main.resolution.borrow_mut() = json!({"ok":false,"error":"cannot run","reason":{"kind":"cannot-run","bin":"/bin/omp","detail":"failed"}});
+        let (a, b) = tokio::join!(system_omp(tools), system_omp(tools));
+        assert_eq!(a.unwrap_err().message, "cannot run");
+        assert_eq!(b.unwrap_err().message, "cannot run");
+        assert_eq!(installation(tools), crate::stock::Installation::Broken);
+        assert_eq!(probes(), 1);
+        *h.main.resolution.borrow_mut() =
+            json!({"ok":true,"runtime":{"bin":"/new/omp","version":TESTED_OMP_VERSION}});
+        assert!(system_omp(tools).await.is_err());
+        assert_eq!(probes(), 1);
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(3)).await;
+        let (a, b) = tokio::join!(system_omp(tools), system_omp(tools));
+        assert_eq!(a.unwrap().bin, "/new/omp");
+        assert_eq!(b.unwrap().version, TESTED_OMP_VERSION);
+        assert_eq!(probes(), 2);
+        assert_eq!(h.phase("omp"), "present");
+        assert_eq!(h.states().last().unwrap()["ompReady"], true);
+        assert_eq!(
+            tools.setup.borrow().verified_omp.as_ref().unwrap().bin,
+            "/new/omp"
+        );
+        assert_eq!(
+            tools
+                .setup
+                .borrow()
+                .detection
+                .as_ref()
+                .unwrap()
+                .omp
+                .as_deref(),
+            Some("/new/omp")
+        );
+        assert_eq!(
+            installation(tools),
+            crate::stock::Installation::Present(Some("/new/omp".into()))
+        );
+        assert!(
+            h.main
+                .items
+                .borrow()
+                .iter()
+                .any(|item| item["part"] == "omp"
+                    && item["state"]["installed"] == TESTED_OMP_VERSION)
+        );
+    });
 }

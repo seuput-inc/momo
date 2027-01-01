@@ -57,13 +57,43 @@ pub(super) struct Header {
 /// What the session at `path` says of itself; `root` is the sessions folder it has to lie in.
 pub(super) fn header(root: &Path, path: &Path) -> Option<Header> {
     let (mut file, len) = open(root, path)?;
-    read_header(&mut file, len)
+    read_header(&mut file, len).ok().flatten()
+}
+
+/// FX22 needs only the cwd of each saved session, even when no stock helper can run.
+/// Walk the same depths as the watcher, never following a link. An absent store is normal
+/// on a CLI-only desktop. Other I/O failures must not free a folder for reuse.
+pub(super) fn worktree_folders(root: &Path, folders: &mut HashSet<String>) -> io::Result<()> {
+    fn visit(dir: &Path, depth: usize, folders: &mut HashSet<String>) -> io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() && depth > 1 && !entry.file_name().as_encoded_bytes().starts_with(b".")
+            {
+                visit(&entry.path(), depth - 1, folders)?;
+            } else if kind.is_file() && entry.file_name().as_encoded_bytes().ends_with(b".jsonl") {
+                let mut file = super::search::try_open_checked(&entry.path())?;
+                let len = file.metadata()?.len();
+                if let Some(header) = read_header(&mut file, len)?
+                    && !header.cwd.is_empty()
+                {
+                    folders.insert(header.cwd);
+                }
+            }
+        }
+        Ok(())
+    }
+    match root.canonicalize() {
+        Ok(root) => visit(&root, super::rules::SESSION_FILE_SEGMENTS, folders),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 /// The newest rows of the session at `path` within [`Newest`]'s bounds, read from its end up.
 pub(super) fn tail(root: &Path, path: &Path) -> Option<Vec<Value>> {
     let (mut file, len) = open(root, path)?;
-    let header = read_header(&mut file, len)?;
+    let header = read_header(&mut file, len).ok()??;
     if header.version != Some(VERSION) {
         return None;
     }
@@ -85,17 +115,19 @@ fn open(root: &Path, path: &Path) -> Option<(File, u64)> {
     Some((file, meta.len()))
 }
 
-fn read_header(file: &mut File, len: u64) -> Option<Header> {
+fn read_header(file: &mut File, len: u64) -> io::Result<Option<Header>> {
     let mut input = BufReader::new(file.take(HEAD));
     let mut end = 0;
-    let mut line = || -> Option<Value> {
+    let mut line = || -> io::Result<Option<Value>> {
         let mut bytes = Vec::new();
-        end += input.read_until(b'\n', &mut bytes).ok()? as u64;
-        (bytes.ends_with(b"\n") || end == len)
+        end += input.read_until(b'\n', &mut bytes)? as u64;
+        Ok((bytes.ends_with(b"\n") || end == len)
             .then(|| serde_json::from_slice(&bytes).ok())
-            .flatten()
+            .flatten())
     };
-    let mut entry = line()?;
+    let Some(mut entry) = line()? else {
+        return Ok(None);
+    };
     if entry["type"] == "title" {
         let known = entry["v"] == 1
             && ["title", "updatedAt", "pad"]
@@ -106,10 +138,17 @@ fn read_header(file: &mut File, len: u64) -> Option<Header> {
                 None | Some(Some("auto" | "user"))
             );
         if !known {
-            return None;
+            return Ok(None);
         }
-        entry = line()?;
+        let Some(session) = line()? else {
+            return Ok(None);
+        };
+        entry = session;
     }
+    Ok(session_header(entry, end))
+}
+
+fn session_header(entry: Value, end: u64) -> Option<Header> {
     if entry["type"] != "session" {
         return None;
     }
