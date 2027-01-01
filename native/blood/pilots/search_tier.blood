@@ -1,0 +1,66 @@
+namespace pilots.search_tier
+
+@derive(Copy, std.Json)
+pub struct Hit { tier: u64 = 0, score: u64 = 0 }
+
+fn literal(query: str, text: str) -> u64 {
+    if text == query { return 5 }
+    if text.starts_with(query) { return 4 }
+    if !text.contains(query) { return 0 }
+    let at: u64 = 0
+    while at < text.len() {
+        let ch = std.text.decode_char(text, at)
+        let end = at + ch.len
+        if (pilots.js_text.whitespace(ch.c) || "/-_.:,()[]·›".contains(text[at..end])) &&
+            text[end..text.len()].starts_with(query) { return 3 }
+        at = end
+    }
+    2
+}
+
+fn initials_only(query: str) -> bool {
+    for c in query.chars() {
+        if pilots.js_text.whitespace(c) { continue }
+        let token = ""
+        token.push_char(c)
+        if !pilots.search_initials.INITIALS.contains(token) { return false }
+    }
+    true
+}
+
+fn squeezed(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        if !pilots.js_text.whitespace(c) { out.push_char(c) }
+    }
+    out
+}
+
+pub fn best(query: str, target: str) -> Hit {
+    if query.is_empty() || target.is_empty() { return Hit {} }
+    let text = pilots.query_clean.target(target)
+    let tier = literal(std.text.ascii_lower_str(query), std.text.ascii_lower_str(text))
+    // A match achieved only through composition is never exact.
+    if tier < 3 {
+        let jamo = literal(pilots.search_jamo.decompose(query), pilots.search_jamo.decompose(text))
+        tier = std.num.max(tier, std.num.min(jamo, 4))
+    }
+    if tier < 3 && initials_only(query) {
+        let initials = pilots.search_initials.initials(text)
+        let joined = literal(squeezed(query), squeezed(initials))
+        let words = literal(query, initials)
+        tier = std.num.max(tier, std.num.min(std.num.max(joined, words), 4))
+    }
+    let fuzzy = pilots.search_fuzzy.score(query, text)
+    if tier == 0 && fuzzy is .Some(_) { tier = 1 }
+    Hit { tier, score: fuzzy ?? 0 }
+}
+
+fn check(p: pilots.search_fuzzy.Pair) -> Hit { best(p.query, p.target) }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<pilots.search_fuzzy.Pair, Hit>(check)?
+}
+
+test "composition cannot outrank exact text" { assert best("ㅌㄹ", "트리").tier == 4 }
+test "a later word start beats the first substring" { assert best("a", "ba·a").tier == 3 }

@@ -1,6 +1,7 @@
-import { decomposeHangul, hangulInitials } from "../../src/renderer/lib/command-search";
+import { decomposeHangul, hangulInitials, matchTier } from "../../src/renderer/lib/command-search";
 import { fuzzyScore } from "../../src/renderer/lib/fuzzy-score";
 import type { Compare } from "./verify";
+
 export function verifySearch(compare: Compare) {
 	const queries = [
 		"",
@@ -65,4 +66,5 @@ export function verifySearch(compare: Compare) {
 	];
 	compare("search_initials", syllables, hangulInitials);
 	compare("search_jamo", syllables, decomposeHangul);
+	compare("search_tier", pairs, ({ query, target }) => matchTier(query, target));
 }

@@ -1204,3 +1204,4 @@ and 13 GiB free. Rust checks remain pending.
 | search_fuzzy | fuzzyScore | 1,620 | 46.96 | increase consecutive bonus |
 | search_initials | hangulInitials | 11,286 | 38.19 | enlarge initial block |
 | search_jamo | decomposeHangul | 11,286 | 37.36 | shift vowel indexing |
+| search_tier | matchTier | 1,620 | 28.58 | reduce exact tier |
