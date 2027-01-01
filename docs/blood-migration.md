@@ -1739,3 +1739,17 @@ in [session-title.ts](../src/renderer/lib/session-title.ts).
 | title_parts | sessionTitleParts | 4,992 | 44.33 | invert normalized equality |
 | title_join | combinedTitle | 4,224 | 63.39 | replace middle dot |
 | title_content | sessionHasContent | 784 | 43.14 | ignore a single counted message |
+| title_label | sessionDisplayLabel | 1,960 | 42.34 | invert stored-name fallback |
+
+Synthetic sessions cover case variants and repeated title prefixes,
+Unicode whitespace, the legacy empty prompt, non-text prompts and
+duplicate automatic names. TypeScript supplies the fallback for an
+unnamed session, including task extraction and translation. Missing
+automatic parts are compared as null. No session files are read.
+
+One of two heavy slots was in use with 17 jobs waiting and 14 GiB free.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 12,344 | 307 | 424,730 |

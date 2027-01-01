@@ -1,6 +1,8 @@
 import { NO_TEXT_PROMPT } from "../../resources/gui-bridge/session-list-contracts";
 import {
 	combinedTitle,
+	sessionDisplayLabel,
+	sessionDisplayTitle,
 	sessionHasContent,
 	sessionTitleParts,
 	shownSessionName,
@@ -48,4 +50,15 @@ export function verifyTitles(compare: Compare) {
 		messages.flatMap(firstMessage => [0, 1, 2, 500].map(messageCount => ({ title, firstMessage, messageCount }))),
 	);
 	compare("title_content", sessions, sessionHasContent);
+	const labels = messages.flatMap(firstMessage => {
+		const fallback = sessionDisplayTitle({ title: null, firstMessage }, "Untitled");
+		return stored.flatMap(title =>
+			[undefined, ...words, "Title: one"].map(autoTitle => ({ title, autoTitle, firstMessage, fallback })),
+		);
+	});
+	compare(
+		"title_label",
+		labels.map(({ title, autoTitle, fallback }) => ({ title: title ?? "", autoTitle, fallback })),
+		(_, i) => sessionDisplayLabel(labels[i], "Untitled"),
+	);
 }
