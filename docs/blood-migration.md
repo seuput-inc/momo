@@ -1009,3 +1009,13 @@ At the start, 11 jobs were waiting for heavy checks and the internal SSD had
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 1,196 | 167 | 127,691 |
+
+## Milestone 35
+
+[Session catalog fixtures](../native/blood/deltas.ts) compare synthetic data with
+[session-list-delta.ts](../src/shared/session-list-delta.ts). Version inputs
+cover decimal counters, missing fields, extra components and distinct epochs.
+
+| Blood pilot | TS reference | Matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| catalog_version | olderSessionListVersion | 676 | 39.22 | accept equal counters |

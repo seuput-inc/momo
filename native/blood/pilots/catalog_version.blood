@@ -1,0 +1,28 @@
+namespace pilots.catalog_version
+
+@derive(std.Json)
+struct Pair { a: str, b: str }
+
+// The catalog emits decimal counters. JS Number("") is zero.
+fn counter(parts: Vec<str>) -> Option<f64> {
+    if parts.len() < 2 { return .None }
+    if parts[1].is_empty() { return .Some(0.0) }
+    let .Ok(n) = try std.num.parse_f64(parts[1]) else { return .None }
+    .Some(n)
+}
+
+fn older(pair: Pair) -> bool {
+    let a = pair.a.split(".")
+    let b = pair.b.split(".")
+    if a[0] != b[0] { return false }
+    let .Some(x) = counter(a) else { return false }
+    let .Some(y) = counter(b) else { return false }
+    x < y
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Pair, bool>(older)?
+}
+
+test "counters compare numerically" { assert older(Pair { a: "a.9", b: "a.10" }) }
+test "epochs do not compare" { assert !older(Pair { a: "a.1", b: "b.2" }) }
