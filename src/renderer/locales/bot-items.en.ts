@@ -103,6 +103,7 @@ export const botItemsEn: Record<string, string> = {
 	"bots.items.group.new": "{count} new",
 	"bots.items.filter.label": "Filter",
 	"bots.items.filter.labelOn": "Filter (on)",
+	"bots.items.filter.selected": "Filter ({count} selected)",
 	"bots.items.filter.needsYou": "Only what needs you",
 	"bots.items.filter.clearAll": "Clear filters",
 	"bots.items.filter.remove": "Remove filter {name}",

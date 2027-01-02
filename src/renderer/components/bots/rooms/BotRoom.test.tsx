@@ -2974,7 +2974,9 @@ describe("a room's members", () => {
 		expect(useUiStore.getState().panelTab).toBe("room-items");
 		await draw(<RoomPanel view="room-items" />);
 		expect(numbers("data-inspector-items")).toEqual(["#2"]);
-		await click(button("Remove filter Rex"));
+		expect(button("Filter (1 selected)")).toBeTruthy();
+		await click(button("Clear filters"));
+		expect(button("Clear filters")).toBeUndefined();
 		expect(numbers("data-inspector-items")).toEqual(["#1", "#2"]);
 	});
 
