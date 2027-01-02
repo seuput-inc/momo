@@ -3,13 +3,12 @@
  * Mounted with the other on-demand dialogs.
  */
 
-import { type MouseEvent, Suspense, useEffect, useRef, useState } from "react";
+import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { type BotDeletePreview, toBot } from "../../../shared/bots";
 import { lazyChunk } from "../../lib/chunk-load";
 import { translate, useT } from "../../lib/i18n";
 import { useBotsStore } from "../../stores/bots";
 import { toastError } from "../../stores/toast";
-import { webRuntime } from "../../web/runtime";
 import { ConfirmDialog } from "../common";
 import { BotTemplatesDialog } from "./BotTemplatesDialog";
 import { type BotDialog, useBotDialogs } from "./bot-launch";
@@ -17,24 +16,12 @@ import { HandToBotDialog } from "./HandToBotDialog";
 import { ImportBotDialog } from "./ImportBotDialog";
 import { NewBotDialog } from "./NewBotDialog";
 
-// The group dialog also imports transfer helpers. A static import here makes Rollup
-// export them from OnDemandDialogs and lose the named entry used for retries.
-const ApprovalGate = lazyChunk(() =>
-	import("./rooms/room-transfer").then(module => ({ default: module.ApprovalGate })),
-);
 const GroupDialog = lazyChunk(() => import("./rooms/GroupDialog").then(module => ({ default: module.GroupDialog })));
 
 export function BotDialogs() {
 	const dialog = useBotDialogs(s => s.dialog);
 	const close = useBotDialogs(s => s.close);
-	if (!dialog) {
-		if (webRuntime()) return null;
-		return (
-			<Suspense fallback={null}>
-				<ApprovalGate />
-			</Suspense>
-		);
-	}
+	if (!dialog) return null;
 	switch (dialog.kind) {
 		case "new":
 			return <NewBotDialog draft={dialog.draft} key="new" onClose={close} />;

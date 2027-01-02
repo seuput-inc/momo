@@ -232,6 +232,14 @@ interface FeedRead {
 const reads = new Map<string | null, FeedRead>();
 let stop: (() => void) | undefined;
 
+// The core sends changes only after a viewer's first successful read. A full read also
+// restores that subscription after a gap in the shell's push stream.
+const localSeeds = new Set<() => void>();
+export function onLocalBotFeedSeed(listener: () => void): () => void {
+	localSeeds.add(listener);
+	return () => localSeeds.delete(listener);
+}
+
 /** A failed read is tried again after this, doubling per failure in a row up to `RETRY_MAX_MS`. */
 const RETRY_FIRST_MS = 500;
 const RETRY_MAX_MS = 30_000;
@@ -364,6 +372,7 @@ function readFeed(device: string | null, force: boolean, notice?: string): Promi
 							hostsChanged = discover(false);
 						}
 						publish(sameLists && !hostsChanged);
+						if (device === null && !since) for (const listener of localSeeds) listener();
 					} else if (
 						!since ||
 						next.base !== since ||

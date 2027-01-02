@@ -3,6 +3,7 @@ import type { IpcWorktreeNotice, IpcWorktreePrompt, MenuAction, RunProgressState
 import type { WebPairingRequest } from "../shared/mobile-web";
 import { leafKey, splitLeaves } from "../shared/split-layout";
 import type { SshPrompt } from "../shared/ssh-tools";
+import { ApprovalGate } from "./components/bots/rooms/room-transfer";
 import { TRANSCRIPT_FIND_EVENT } from "./components/chat/viewport/TranscriptFind";
 import { Button, InlineNotice, Modal, ToastStack } from "./components/common";
 import { ChildAsks } from "./components/dialogs/ChildAsks";
@@ -1116,6 +1117,7 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 					</TabRuntimeProvider>
 				))}
 				<FirstRunGate />
+				{webRuntime() === null && <ApprovalGate />}
 				{OnDemandDialogs && <OnDemandDialogs />}
 				{!OnDemandDialogs && retryOnDemand && btwRequest !== null && (
 					<Modal

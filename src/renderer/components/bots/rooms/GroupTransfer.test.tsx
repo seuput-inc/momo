@@ -2,7 +2,7 @@ import { parseHTML } from "linkedom";
 import { act, useState } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Bot, Room } from "../../../../shared/bots";
+import type { Bot, ItemsV2Change, Room } from "../../../../shared/bots";
 import type { Draft } from "./TransferPlan";
 
 const { document, window, Event, CustomEvent, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -20,7 +20,7 @@ Object.assign(globalThis, {
 const { createRoot } = await import("react-dom/client");
 const { loadLocale, setLanguageOverride } = await import("../../../lib/i18n");
 const { createDomRoot, mountWithI18n } = await import("../../../test-support/dom-fixture");
-const { useBotsStore, resetBotsForTest } = await import("../../../stores/bots");
+const { ensureBots, reloadBotFeeds, useBotsStore, resetBotsForTest } = await import("../../../stores/bots");
 const { GroupDialog } = await import("./GroupDialog");
 
 const createdAt = "2026-12-01T00:00:00Z";
@@ -932,20 +932,72 @@ const approval = () => ({
 
 async function ownerWindow() {
 	await import("./TransferApproval");
-	const { BotDialogs } = await import("../BotDialogs");
-	let notify: (change: { device: string | null; reseed: boolean }) => void = () => {};
+	const { ApprovalGate } = await import("./room-transfer");
+	const listeners = new Set<(change: ItemsV2Change) => void>();
 	Reflect.set(window, "omp", {
 		bots: {
 			command,
-			onItemsV2Changed: (listener: typeof notify) => {
-				notify = listener;
-				return () => {};
+			onItemsV2Changed: (listener: (change: ItemsV2Change) => void) => {
+				listeners.add(listener);
+				return () => listeners.delete(listener);
 			},
 		},
 	});
-	await mountWithI18n(root, <BotDialogs />);
-	return async (device: string | null) => act(async () => notify({ device, reseed: false }));
+	await mountWithI18n(root, <ApprovalGate />);
+	return async (device: string | null) =>
+		act(async () => {
+			for (const notify of listeners) notify({ device, reseed: false });
+		});
 }
+
+it("restores a pending move on reload and keeps it behind a bot dialog until the dialog closes", async () => {
+	const { useBotDialogs } = await import("../bot-launch");
+	useBotDialogs.getState().open({ kind: "new" });
+	try {
+		command.mockResolvedValueOnce({ roomApproval: { ...approval(), ready: false } });
+		const notify = await ownerWindow();
+		expect(command).toHaveBeenCalledExactlyOnceWith({ action: "roomTransfer", step: "approval" });
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+		command.mockResolvedValueOnce({ roomApproval: { ...approval(), token: "reviewed" } });
+		await notify(null);
+		expect(button("Approve move")).toBeUndefined();
+		await act(async () => useBotDialogs.getState().close());
+		expect(button("Approve move")).toBeTruthy();
+	} finally {
+		useBotDialogs.getState().close();
+	}
+});
+
+it("recovers an apply missed before the local feed subscribed and after a push stream reset", async () => {
+	command.mockResolvedValueOnce({});
+	await ownerWindow();
+	const seed = { protocol: 2, kind: "seed", version: "desk.1", open: [], counts: {}, bots: [] };
+	Reflect.set(window.omp.bots, "itemsV2", async () => seed);
+	command.mockResolvedValueOnce({ roomApproval: { ...approval(), ready: false } });
+	await act(async () => ensureBots());
+	expect(document.body.textContent).toContain("Crew");
+	expect(button("Approve move")).toBeUndefined();
+	command.mockResolvedValueOnce({ roomApproval: { ...approval(), token: "reviewed" } });
+	await act(async () => reloadBotFeeds());
+	command.mockResolvedValueOnce(reply("moved", "reviewed"));
+	await click("Approve move");
+	expect(command).toHaveBeenCalledWith({ action: "roomTransfer", step: "approve", token: "reviewed" });
+});
+
+it("retries an interrupted owner read without waiting for another push or a focus change", async () => {
+	command.mockResolvedValueOnce({});
+	const notify = await ownerWindow();
+	vi.useFakeTimers();
+	try {
+		command.mockRejectedValueOnce(Error("Busy")).mockResolvedValueOnce({ roomApproval: approval() });
+		await notify(null);
+		expect(button("Approve move")).toBeUndefined();
+		await act(async () => vi.advanceTimersByTimeAsync(1500));
+		expect(button("Approve move")).toBeTruthy();
+	} finally {
+		vi.useRealTimers();
+	}
+});
 
 it("shows the native owner exactly which bots and workers move and submits only the reviewed token once", async () => {
 	command.mockResolvedValueOnce({});
