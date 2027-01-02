@@ -1539,7 +1539,7 @@ impl AgentControl {
             if any_bot {
                 self.watch_failed_workers_without_home();
             }
-            self.reconcile_local_workers(None).await;
+            self.reconcile_worker_exits(None).await;
             if let Err(error) = self.recover_released_workers() {
                 eprintln!("[items] cannot recover released workers: {error}");
             }

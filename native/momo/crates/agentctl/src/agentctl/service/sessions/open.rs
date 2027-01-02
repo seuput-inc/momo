@@ -135,27 +135,14 @@ impl OpeningItem<'_> {
         tree: Option<&super::super::types::TabWorktree>,
     ) -> R<Option<WorktreeRemoval>> {
         self.record_rollback(device, false)?;
-        let tab = format!("item-{}", self.effect.effect_key);
-        let discard = tree.map_or(Value::Bool(true), |tree| json!(tree.reference()));
-        let answer = self
+        let removal = self
             .control
-            .host
-            .peer::<Value>(
-                device,
-                "host.item.worktree",
-                json!({"itemTab":tab,"discard":discard}),
-                Some(300_000),
-            )
+            .discard_paired_item_tree(device, &self.effect.effect_key, tree)
             .await?;
-        let removal = if answer == true {
-            WorktreeRemoval::Removed
-        } else if let Ok(removal) = serde_json::from_value(answer) {
-            removal
-        } else {
-            return Ok(None);
-        };
-        self.record_rollback(device, true)?;
-        Ok(Some(removal))
+        if removal.is_some() {
+            self.record_rollback(device, true)?;
+        }
+        Ok(removal)
     }
 }
 
@@ -259,6 +246,32 @@ impl Drop for PendingOpen<'_> {
 }
 
 impl AgentControl {
+    // Both open retries and reconciliation must obtain the host's abort
+    // receipt. Only a missing tree or a confirmed removal completes it.
+    pub(in crate::agentctl::service) async fn discard_paired_item_tree(
+        &self,
+        device: &str,
+        effect_key: &str,
+        tree: Option<&super::super::types::TabWorktree>,
+    ) -> R<Option<WorktreeRemoval>> {
+        let tab = format!("item-{effect_key}");
+        let discard = tree.map_or(Value::Bool(true), |tree| json!(tree.reference()));
+        let answer = self
+            .host
+            .peer::<Value>(
+                device,
+                "host.item.worktree",
+                json!({"itemTab":tab,"discard":discard}),
+                Some(300_000),
+            )
+            .await?;
+        if answer == true {
+            Ok(Some(WorktreeRemoval::Removed))
+        } else {
+            Ok(serde_json::from_value(answer).ok())
+        }
+    }
+
     pub(in crate::agentctl::service) fn accept_item_open(
         &self,
         caller_id: &str,

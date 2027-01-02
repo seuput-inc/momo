@@ -436,6 +436,20 @@ fn identifies_worker(tab: &ControlTab, work: &ItemWork) -> bool {
                 .is_some_and(|path| same_worker_session(tab, path)))
 }
 
+// A failed paired open can leave a host receipt even without a listed
+// tab. Bound opens awaiting rollback were revoked by OpeningItem.
+fn paired_rollback_device(work: &ItemWork) -> Option<&str> {
+    work.device.as_deref().filter(|_| {
+        work.session.is_none()
+            || work.revoked
+                && work
+                    .accepted_tab
+                    .as_deref()
+                    .and_then(|id| id.strip_prefix("item-"))
+                    == Some(work.effect_key.as_str())
+    })
+}
+
 fn worker_still_present(
     state: &HostState,
     work: &ItemWork,
@@ -452,8 +466,10 @@ fn worker_still_present(
             && tab.strip_prefix("item-") == Some(work.effect_key.as_str())
     };
     let tab_present = state.tabs.iter().any(|tab| {
-        let tagged =
-            device.is_none() && work.process_tag.is_some() && work.process_tag == tab.process_tag;
+        let tagged = device.is_none()
+            && tab.device.is_none()
+            && work.process_tag.is_some()
+            && work.process_tag == tab.process_tag;
         let opening = tab.device == work.device && paired_open(&tab.tab_id);
         if Some(tab.tab_id.as_str()) == closing
             || !(tagged || opening || identifies_worker(tab, work))
@@ -2588,7 +2604,7 @@ impl AgentControl {
         // Preserve #1430's exception for an idle paired holder. A local
         // ready tab or any live reservation always retains its assignment.
         let idle_ok = device.is_some()
-            && path.is_some()
+            && paired_rollback_device(work).is_none()
             && closing.is_none()
             && (ended || (moving && item.status == "waiting"));
         if worker_still_present(state, work, idle_ok, closing.map(|(tab, _)| tab)) {
@@ -2600,6 +2616,7 @@ impl AgentControl {
             || moving
             || closing.is_some()
             || work.session.is_none()
+            || paired_rollback_device(work).is_some()
             || item.status == "planned"
             || item.status == "waiting"
                 && item.wait.as_ref().is_none_or(|w| w.text != PAUSED_WORKER)
@@ -2630,16 +2647,17 @@ impl AgentControl {
             .collect()
     }
 
-    pub(super) async fn reconcile_local_workers(
+    pub(super) async fn reconcile_worker_exits(
         &self,
         moving: Option<&std::collections::BTreeSet<String>>,
     ) {
         let candidates = {
             let store = self.items();
-            let local = store.held_workers().filter(|(item, work)| {
-                work.device.is_none() && moving.is_none_or(|bots| bots.contains(&item.bot))
+            let pending = store.held_workers().filter(|(item, work)| {
+                (work.device.is_none() || paired_rollback_device(work).is_some())
+                    && moving.is_none_or(|bots| bots.contains(&item.bot))
             });
-            self.inactive_assignments(local, moving.is_some(), None)
+            self.inactive_assignments(pending, moving.is_some(), None)
         };
         self.release_inactive_workers(candidates, moving.is_some())
             .await;
@@ -2669,7 +2687,33 @@ impl AgentControl {
     async fn release_inactive_workers(&self, candidates: Vec<(String, ItemWork)>, moving: bool) {
         let mut changed = false;
         for (id, work) in candidates {
-            if work.device.is_none() && !self.local_worker_gone(&work).await {
+            let still_inactive = |store: &Items| {
+                store.get(&id).is_some_and(|item| {
+                    item.work.as_ref() == Some(&work)
+                        && !item_starts(self).contains_key(&id)
+                        && self.inactive_worker(&self.host.state(), item, &work, moving, None)
+                })
+            };
+            let rollback = paired_rollback_device(&work);
+            if let Some(device) = rollback {
+                // Earlier candidates may have waited on another host. Check
+                // again before asking this host to abort the exact effect.
+                {
+                    let Ok(_guard) = self.bot_moves.try_read() else {
+                        continue;
+                    };
+                    if !still_inactive(&self.items()) {
+                        continue;
+                    }
+                }
+                if !matches!(
+                    self.discard_paired_item_tree(device, &work.effect_key, None)
+                        .await,
+                    Ok(Some(_))
+                ) {
+                    continue;
+                }
+            } else if work.device.is_none() && !self.local_worker_gone(&work).await {
                 continue;
             }
             // OpeningItem registers its flight under bot_moves after saving
@@ -2678,14 +2722,16 @@ impl AgentControl {
                 continue;
             };
             let mut store = self.items();
-            let Some(item) = store.get(&id) else { continue };
-            if item.work.as_ref() != Some(&work)
-                || item_starts(self).contains_key(&id)
-                || !self.inactive_worker(&self.host.state(), item, &work, moving, None)
-            {
+            if !still_inactive(&store) {
                 continue;
             }
-            changed |= Self::release_assignment(&mut store, &id, work);
+            let discarded = rollback.is_some();
+            if Self::release_assignment(&mut store, &id, work) {
+                changed = true;
+                if discarded && let Err(error) = self.artifacts.relock().observe(&id, None) {
+                    eprintln!("[items] cannot settle paired rollback: {}", error.message());
+                }
+            }
         }
         if changed {
             self.items_changed(true);
@@ -2720,7 +2766,9 @@ impl AgentControl {
         };
         let mut store = self.items();
         let remote = store.held_workers().filter(|(item, work)| {
-            work.device.is_some() && moving.is_none_or(|bots| bots.contains(&item.bot))
+            work.device.is_some()
+                && paired_rollback_device(work).is_none()
+                && moving.is_none_or(|bots| bots.contains(&item.bot))
         });
         let changes = self.inactive_assignments(remote, moving.is_some(), closing);
         let mut changed = false;
@@ -3911,9 +3959,12 @@ fn settle_status(
         // Revocation stops the entire worker. Release just this receipt if
         // another open item still needs the session.
         work.revoked = !shared;
-        // An unaccepted reservation has never run a process. accept_item_open rechecks this row.
+        // A paired host can already have a receipt before local acceptance.
         if shared
-            || work.accepted_tab.is_none() && work.session.is_none() && work.process_tag.is_none()
+            || work.device.is_none()
+                && work.accepted_tab.is_none()
+                && work.session.is_none()
+                && work.process_tag.is_none()
         {
             work.released = true;
         }

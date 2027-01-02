@@ -2594,6 +2594,11 @@ async fn paired_item_retries_an_unconfirmed_rollback_only_for_the_same_open() {
 }
 
 #[tokio::test]
+async fn paired_item_sweep_needs_host_confirmation_after_lost_rollback() {
+    paired_item_launch(PairedCase::SweepLostRollback).await;
+}
+
+#[tokio::test]
 async fn paired_item_keeps_the_first_delivery_when_the_host_does_not_answer() {
     paired_item_launch(PairedCase::LostDelivery).await;
 }
@@ -2612,6 +2617,7 @@ async fn paired_item_redelivery_after_offline_bind_links_the_session_before_repo
 enum PairedCase {
     Normal,
     LostRollback,
+    SweepLostRollback,
     LostDelivery,
     Expired,
     OfflineBind,
@@ -2651,6 +2657,10 @@ async fn paired_item_launch(case: PairedCase) {
     let service = receiver.clone();
     let worker_world = world.clone();
     let lost = std::sync::atomic::AtomicBool::new(lose_rollback);
+    let unconfirmed = Arc::new(std::sync::atomic::AtomicBool::new(
+        case == PairedCase::SweepLostRollback,
+    ));
+    let pending = unconfirmed.clone();
     let prompt_links = Arc::new(Mutex::new(Vec::new()));
     let observed = prompt_links.clone();
     let (control, asked) = rig_files(
@@ -2679,7 +2689,7 @@ async fn paired_item_launch(case: PairedCase) {
                     .find_map(|item| item.work.as_ref().and_then(|w| w.accepted_tab.clone()))
                     .unwrap();
                 assert_eq!(args["params"]["itemTab"], held);
-                if lost.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                if pending.load(Ordering::SeqCst) || lost.swap(false, Ordering::Relaxed) {
                     return Some(Value::Null);
                 }
                 Some(json!(true))
@@ -2791,6 +2801,29 @@ async fn paired_item_launch(case: PairedCase) {
             })
             .count()
     };
+    if case == PairedCase::SweepLostRollback {
+        assert!(launch("failed", false).await.is_error);
+        let receipt = || control.items().get(&item).unwrap().work.clone().unwrap();
+        let held = receipt();
+        assert!(held.session.is_none() && !held.released);
+        assert_eq!(rollbacks(), 1);
+        world["summaries"] = json!({"d1":[]});
+        crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+        settled_pass(&control).await;
+        let attempts = rollbacks();
+        assert!(attempts > 1);
+        assert_eq!(receipt(), held);
+        unconfirmed.store(false, Ordering::SeqCst);
+        settled_pass(&control).await;
+        assert!(rollbacks() > attempts);
+        let released = receipt();
+        assert!(released.revoked && released.released);
+        assert_eq!(released.generation, held.generation);
+        assert_eq!(count(&asked, "spawn", None), 1);
+        receiver.lock().unwrap().take();
+        control.host.port().close();
+        return;
+    }
     if case == PairedCase::Expired {
         let result = launch("expired", false).await;
         assert!(result.is_error, "{}", result.text);

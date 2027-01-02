@@ -1570,6 +1570,8 @@ fn stale_assignment(fixture: &Move, status: &str, remote: bool, reserved: bool) 
             }
             if reserved {
                 work.session = None;
+            }
+            if remote || reserved {
                 work.accepted_tab = Some("item-private-effect".into());
             }
         })
@@ -1628,6 +1630,37 @@ async fn transfer_1449_abandoned_reservations_release_snoozed_items() {
             paired_state(&fixture, json!([]));
         }
         check_repaired_move(&fixture, &id).await;
+    }
+}
+
+#[tokio::test]
+async fn transfer_1449_empty_summaries_cannot_confirm_a_paired_rollback() {
+    for (cut, status, reserved) in [
+        ("rollback-blocked", "waiting", true),
+        ("rollback-kept", "canceled", false),
+    ] {
+        let fixture = Move::new(cut).await;
+        let source = &fixture.pair.win.control;
+        let id = stale_assignment(&fixture, status, true, reserved);
+        let before = source.items().committed_get(&id).unwrap();
+        paired_state(&fixture, json!([]));
+        source.recover_released_workers().unwrap();
+        assert_eq!(source.items().committed_get(&id).unwrap(), before);
+        let blocked = source.room_transfer(fixture.request.clone()).await.unwrap();
+        assert_eq!(blocked["roomTransfer"]["token"], "", "{blocked}");
+        assert_eq!(source.items().committed_get(&id).unwrap(), before);
+        assert!(
+            fixture
+                .pair
+                .win
+                .asked
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(method, args)| {
+                    method == "peerRequestOverride" && args["method"] == "host.item.worktree"
+                })
+        );
     }
 }
 
@@ -1792,7 +1825,7 @@ async fn transfer_1449_exit_confirmation_cannot_release_a_new_generation() {
             ..Default::default()
         })
         .unwrap();
-    control.reconcile_local_workers(None).await;
+    control.reconcile_worker_exits(None).await;
     let work = control.items().committed_get("task").unwrap().work.unwrap();
     assert_eq!(work.generation, 2);
     assert!(work.authorized());

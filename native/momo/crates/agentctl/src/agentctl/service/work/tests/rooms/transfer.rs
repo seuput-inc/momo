@@ -255,6 +255,19 @@ impl Pair {
         let link = self.link.clone();
         let chats = Chats::default();
         let away = move |method: &str, args: &Value| -> Option<Away> {
+            if method == "peerRequestOverride" && args["method"] == "host.item.worktree" {
+                assert_eq!(args["device"], "mini");
+                assert_eq!(
+                    args["params"],
+                    json!({"itemTab":"item-private-effect","discard":true})
+                );
+                let result = match cut.as_str() {
+                    "rollback-blocked" => Err("[remote_blocked] still open".into()),
+                    "rollback-kept" => Ok(json!("kept")),
+                    _ => Ok(json!("branch-kept")),
+                };
+                return Some(Box::pin(async move { result }));
+            }
             if method != "botsCommand" {
                 return None;
             }
