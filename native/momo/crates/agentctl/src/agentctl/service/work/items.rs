@@ -2801,6 +2801,7 @@ impl AgentControl {
                 continue;
             };
             if !row.recovery_enabled(&bots, now)
+                || row.transfer_handoff(work)
                 || worker_tab(&state, work).is_some()
                 || has_active_session(&state, row)
             {

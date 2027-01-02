@@ -1945,3 +1945,152 @@ async fn transfer_1449_close_reconciles_before_the_next_bot_pass() {
     }
     source.mem().bot_ticking = false;
 }
+
+impl Move {
+    async fn agent_move(&self, input: Value) -> Result<Value, String> {
+        let caller =
+            serde_json::from_value(tab("main0001", json!({"sessionPath":"/s/boss.jsonl"})))
+                .unwrap();
+        let args = serde_json::from_value(input).unwrap();
+        let output = self
+            .pair
+            .win
+            .control
+            .room_tool(&caller, args)
+            .await
+            .map_err(|e| e.message())?;
+        Ok(serde_json::from_str(&output).unwrap())
+    }
+
+    async fn offer_move(&self, worker: bool) -> Value {
+        let team = &self.pair.win;
+        let mut state = world(&team.chats);
+        state["fullEnabled"] = json!(true);
+        if worker {
+            state["tabs"].as_array_mut().unwrap().push(tab("live-worker",json!({
+                "status":"running","busy":true,"agentWorker":true,"sessionPath":"original-worker","webEdits":"clean"
+            })));
+        }
+        crate::ports::apply_state(
+            team.control.host.port(),
+            team.version.fetch_add(1, Ordering::Relaxed),
+            &state.to_string(),
+        )
+        .unwrap();
+        let preview = self
+            .agent_move(json!({"action":"preview","room":self.original.id,
+            "target":"to","moveBots":self.request["moveBots"],"leader":self.request["leader"]}))
+            .await
+            .unwrap();
+        assert_eq!(preview["blockers"], json!([]), "{preview}");
+        assert_eq!(preview["moving"].as_array().unwrap().len(), 5);
+        assert_eq!(preview["remoteMembers"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            preview["workers"].as_array().unwrap().len(),
+            usize::from(worker)
+        );
+        assert!(!preview.to_string().contains("original-worker"));
+        assert!(!preview.to_string().contains("original answer"));
+        let token = &preview["token"];
+        let apply = json!({"action":"apply","room":self.original.id,"token":token});
+        let requested = self.agent_move(apply.clone()).await.unwrap();
+        assert_eq!(requested["phase"], "awaitingOwner");
+        assert!(self.agent_move(apply).await.is_err());
+        if !worker {
+            self.assert_owner(false);
+        }
+        let control = &self.pair.win.control;
+        assert!(
+            control
+                .room_transfer(json!({"step":"approve","token":token}))
+                .await
+                .is_err()
+        );
+        let response = control
+            .room_transfer(json!({"step":"approval"}))
+            .await
+            .unwrap();
+        let approval = &response["roomApproval"];
+        assert_eq!(approval["ready"], true, "{approval}");
+        assert_ne!(approval["token"], *token);
+        json!({"step":"approve","token":approval["token"]})
+    }
+}
+
+#[tokio::test]
+async fn transfer_1448_only_native_owner_can_consume_the_exact_offer_once() {
+    let fixture = Move::new("").await;
+    let ctl = &fixture.pair.win.control;
+    let request = fixture.offer_move(false).await;
+    ctl.room_transfer(json!({"step":"deny","token":request["token"]}))
+        .await
+        .unwrap();
+    assert!(ctl.room_transfer(request).await.is_err());
+    fixture.assert_owner(false);
+    let request = fixture.offer_move(false).await;
+    let moved = ctl.room_transfer(request.clone()).await.unwrap();
+    assert_eq!(moved["roomTransfer"]["phase"], "moved", "{moved}");
+    assert!(ctl.room_transfer(request).await.is_err());
+    fixture.assert_owner(true);
+}
+
+#[tokio::test]
+async fn transfer_1448_a_changed_snapshot_invalidates_approval() {
+    let fixture = Move::new("").await;
+    let request = fixture.offer_move(false).await;
+    let ctl = &fixture.pair.win.control;
+    let file = Path::new(&fixture.bots[0].folder).join("MEMORY.md");
+    fs::write(&file, "updated after preview").unwrap();
+    assert!(ctl.room_transfer(request).await.is_err());
+    assert_eq!(fs::read_to_string(file).unwrap(), "updated after preview");
+    assert!(ctl.rooms().find(&fixture.original.id).is_some());
+}
+
+#[tokio::test]
+async fn transfer_1448_moves_a_live_assignment_and_wakes_only_its_new_home() {
+    let fixture = Move::new("active-worker").await;
+    let source = &fixture.pair.win.control;
+    let target = &fixture.pair.mac.control;
+    source.mem().bot_ticking = true;
+    target.mem().bot_ticking = true;
+    let bot = &fixture.bots[0];
+    let item = format!("task-{}", bot.id);
+    source
+        .items()
+        .change(&item, |i| {
+            i.closed = None;
+            i.status = "working".into();
+            i.work = Some(
+                serde_json::from_value(json!({
+                    "generation":7,"requestedBy":bot.home,"acceptedTab":"live-worker",
+                    "session":"original-worker","effectKey":"local-active"
+                }))
+                .unwrap(),
+            );
+        })
+        .unwrap()
+        .unwrap();
+    let request = fixture.offer_move(true).await;
+    assert_eq!(source.items().get(&item).unwrap().status, "working");
+    let result = source.room_transfer(request).await.unwrap();
+    assert_eq!(result["roomTransfer"]["phase"], "moved", "{result}");
+    let home = target.bot_by_id(&bot.id).unwrap().home.unwrap();
+    let items = target.items();
+    let row = items.get(&item).unwrap();
+    assert!(row.work.is_none() && row.snoozed_until.is_none());
+    assert_eq!(row.status, "working");
+    assert!(
+        row.links
+            .iter()
+            .any(|link| link.target == "original-worker" && link.device.as_deref() == Some("from"))
+    );
+    assert!(items.mail_wakes_session(&home).unwrap());
+    drop(items);
+    assert!(source.items().get(&item).is_none());
+    assert_eq!(
+        source.items().committed_get(&item).unwrap().status,
+        "waiting"
+    );
+    source.mem().bot_ticking = false;
+    target.mem().bot_ticking = false;
+}

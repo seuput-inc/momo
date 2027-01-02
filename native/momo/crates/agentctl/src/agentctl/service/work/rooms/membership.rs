@@ -4,6 +4,7 @@
 use futures_util::future::try_join_all;
 use serde_json::{Value, json};
 
+use super::super::super::host::HostState;
 use super::super::bots::BotConsent;
 use super::super::bots_share::Kind;
 use super::super::capabilities::current;
@@ -58,24 +59,32 @@ impl Selection {
 }
 
 impl AgentControl {
-    pub(super) fn room_author(&self, caller: &ControlTab, bot: &Member) -> R<()> {
-        let state = self.host.state();
-        if bot.device.is_some()
-            || !current(&state, caller)
-            || !state.tabs.iter().any(|tab| {
+    pub(super) fn current_room_author(
+        &self,
+        state: &HostState,
+        caller: &ControlTab,
+        bot: Option<&str>,
+    ) -> bool {
+        current(state, caller)
+            && state.tabs.iter().any(|tab| {
                 tab.tab_id == caller.tab_id
                     && tab.status.is_up()
                     && !tab.agent_worker
                     && tab.session_generation == caller.session_generation
-                    && tab.bot_chat_id.as_ref().is_none_or(|id| id == &bot.id)
+                    && tab.bot_chat_id.as_deref().is_none_or(|id| Some(id) == bot)
             })
-            || !self.item_assigner(caller, &bot.id)
-            || caller
+            && caller
                 .session_path
                 .as_deref()
-                .is_some_and(|path| state.deleted_at_path(path, None).is_some())
-            || self.worker_revoked(caller)
-            || self.native_worker(caller)
+                .is_none_or(|path| state.deleted_at_path(path, None).is_none())
+            && !self.worker_revoked(caller)
+            && !self.native_worker(caller)
+    }
+
+    pub(super) fn room_author(&self, caller: &ControlTab, bot: &Member) -> R<()> {
+        if bot.device.is_some()
+            || !self.current_room_author(&self.host.state(), caller, Some(&bot.id))
+            || !self.item_assigner(caller, &bot.id)
         {
             return fail(
                 "Only a current bot chat can create a group, invite a member or read a group board.",

@@ -216,6 +216,36 @@ fn capture_inner(profile: &Path, items: &Items, ids: &BTreeSet<String>) -> io::R
 }
 
 fn source_history(profile: &Path, items: &Items, ids: &BTreeSet<String>) -> io::Result<Snapshot> {
+    review_history(profile, items, ids, &BTreeSet::new())
+}
+
+// A local fingerprint, never a transferable board. The affected rows have
+// their own generation, version and pause receipt checks in the service.
+pub fn pause_fingerprint(
+    profile: &Path,
+    items: &Items,
+    ids: &BTreeSet<String>,
+    pausing: &BTreeSet<&str>,
+) -> io::Result<Value> {
+    let mut history = review_history(profile, items, ids, pausing)?;
+    let attachments = files::Files::capture(profile, &history)?;
+    for board in history.boards.values_mut() {
+        board
+            .items
+            .retain(|row| !pausing.contains(row.item.id.as_str()));
+    }
+    Ok(Value::String(crate::sha256_hex(&serde_json::to_vec(&(
+        history,
+        attachments,
+    ))?)))
+}
+
+fn review_history(
+    profile: &Path,
+    items: &Items,
+    ids: &BTreeSet<String>,
+    pausing: &BTreeSet<&str>,
+) -> io::Result<Snapshot> {
     let access = items.access();
     if ids.iter().any(|id| access.blocked(id)) || items.profile().is_some_and(|p| p != profile) {
         return Err(invalid());
@@ -229,7 +259,7 @@ fn source_history(profile: &Path, items: &Items, ids: &BTreeSet<String>) -> io::
             ..Default::default()
         })
         .collect();
-    let mut history = super::read(items, &bots, ids, |_, _| Err(invalid()))?;
+    let mut history = super::read_review(items, &bots, ids, pausing, |_, _| Err(invalid()))?;
     for board in history.boards.values_mut() {
         for row in &mut board.items {
             row.deliveries.clear();
@@ -326,6 +356,8 @@ fn shift(id: &mut u64, base: u64) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) const FROZEN: &str = "9999-12-31T23:59:59.000Z";
+
 fn freeze(item: &mut ItemRecord, base: u64) -> io::Result<()> {
     for event in &mut item.events {
         shift(&mut event.id, base)?;
@@ -337,8 +369,9 @@ fn freeze(item: &mut ItemRecord, base: u64) -> io::Result<()> {
         shift(&mut q.id, base)?;
     }
     if item.is_open() {
-        // Existing owner unsnooze is the explicit way back into the ready queue.
-        item.snoozed_until = Some("9999-12-31T23:59:59.000Z".into());
+        // Keep all work inert through staging. Only an owner unsnooze or a verified
+        // transfer pause after publication may admit it back to the ready queue.
+        item.snoozed_until = Some(FROZEN.into());
     }
     Ok(())
 }

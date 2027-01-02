@@ -105,8 +105,19 @@ impl AgentControl {
                 .as_ref()
                 .map(|p| p.join("prefs.json").display().to_string());
         }
-        let (conversations, mut blockers) =
+        let (conversations, blockers) =
             conversations::inventory(ctx, &mut bots, &state, &room).await;
+        self.inspect_move(plan, &room.name, conversations, blockers)
+            .await
+    }
+
+    pub(super) async fn inspect_move(
+        &self,
+        plan: &Plan,
+        name: &str,
+        conversations: Vec<Value>,
+        mut blockers: Vec<String>,
+    ) -> R<Value> {
         let registrations = match self.registrations(plan).await? {
             Ok(rows) => rows,
             Err(issues) => {
@@ -116,6 +127,7 @@ impl AgentControl {
                 );
             }
         };
+        let signature = super::super::rooms::version(&registrations);
         let mut needs = BTreeMap::new();
         let mut schedules = Vec::new();
         for (id, bot) in registrations {
@@ -146,11 +158,8 @@ impl AgentControl {
             .values()
             .flat_map(Needs::paths)
             .collect::<BTreeSet<_>>();
-        let payload = json!({"plan":plan,"name":room.name,"needs":needs});
-        let mut entropy = [0; 32];
-        crate::sys::random(&mut entropy)
-            .map_err(|_| Fail::other("Could not create a transfer id."))?;
-        let token = momo_base::hex(&entropy);
+        let payload = json!({"plan":plan,"name":name,"needs":needs});
+        let token = agent::nonce()?;
         *self.transfers.inspecting.relock() = Some(Inspection {
             peer: plan.target.clone(),
             token: token.clone(),
@@ -167,7 +176,7 @@ impl AgentControl {
         let blockers: Vec<String> = decode(result["blockers"].clone())?;
         let warnings: Vec<String> = decode(result["warnings"].clone())?;
         Ok(
-            json!({"phase":"preview","token":"","warnings":warnings,"blockers":blockers,"projects":paths,"schedules":schedules,"conversations":conversations}),
+            json!({"phase":"preview","token":"","warnings":warnings,"blockers":blockers,"registration":signature,"expected":result["expected"],"workerResume":result["workerResume"],"projects":paths,"schedules":schedules,"conversations":conversations}),
         )
     }
 
@@ -196,7 +205,7 @@ impl AgentControl {
         {
             return fail("Refresh the moving bots and project bindings.");
         }
-        let (_, mut warnings) = self.destination(peer, &plan, name)?;
+        let (expected, mut warnings) = self.destination(peer, &plan, name)?;
         let shown = listed();
         let mut blockers = Vec::new();
         for (id, need) in needs {
@@ -238,7 +247,7 @@ impl AgentControl {
                 warnings.push(format!("{label} will skip MCP server {missing}. It is unavailable on the destination computer."));
             }
         }
-        Ok(json!({"blockers":blockers,"warnings":warnings}))
+        Ok(json!({"blockers":blockers,"warnings":warnings,"expected":expected,"workerResume":true}))
     }
 }
 

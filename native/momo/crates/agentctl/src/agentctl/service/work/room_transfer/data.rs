@@ -137,6 +137,26 @@ impl AgentControl {
     }
 
     pub(super) async fn capture(&self, ctx: &IpcContext, plan: &Plan) -> R<Vec<u8>> {
+        self.capture_inner(ctx, plan, &[]).await
+    }
+
+    pub(super) async fn review_digest(
+        &self,
+        ctx: &IpcContext,
+        plan: &Plan,
+        workers: &[workers::Worker],
+    ) -> R<String> {
+        Ok(momo_base::sha256_hex(
+            &self.capture_inner(ctx, plan, workers).await?,
+        ))
+    }
+
+    async fn capture_inner(
+        &self,
+        ctx: &IpcContext,
+        plan: &Plan,
+        workers: &[workers::Worker],
+    ) -> R<Vec<u8>> {
         if !plan.move_bots.is_empty() {
             self.reconcile_worker_exits(Some(&plan.move_bots)).await;
             self.reconcile_remote_workers(None, Some(&plan.move_bots));
@@ -202,7 +222,13 @@ impl AgentControl {
             let profile = self.ownership_profile()?;
             let boards = {
                 let items = self.items();
-                boards::capture_for_move(&profile, &items, &plan.move_bots).map_err(|error| {
+                let captured = if workers.is_empty() {
+                    boards::capture_for_move(&profile, &items, &plan.move_bots)
+                } else {
+                    let pausing = workers.iter().map(|w| w.item.as_str()).collect();
+                    boards::pause_fingerprint(&profile, &items, &plan.move_bots, &pausing)
+                };
+                captured.map_err(|error| {
                     // Resolve labels only against source records, never against a peer payload.
                     if let Some(work) = error.get_ref().and_then(|e| {
                         e.downcast_ref::<crate::agentctl::journal::items::transfer::HeldWorker>()

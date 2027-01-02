@@ -910,3 +910,117 @@ it.each([
 		expect(command.mock.calls.at(-1)?.[0]).toMatchObject({ step: "commit", token: "fresh" });
 	},
 );
+
+const approval = () => ({
+	...saved,
+	source: "local",
+	mapping: { a: "a", b: "b", c: "c", d: "d" },
+	leader: "a",
+	paused: ["c"],
+	release: [],
+	moveBots: ["a", "b", "c"],
+	projects: { "/project": "/new-project" },
+	moving: bots.slice(0, 3).map(({ id, name }) => ({ id, name })),
+	remoteMembers: [{ id: "d", name: "Sky", device: "studio" }],
+	workers: [{ item: "task", number: 36, bot: "b", generation: 3, version: 5, review: false, device: null }],
+	schedules: [{ bot: "a", id: "daily", nextMs: null }],
+	warnings: ["Check model"],
+	blockers: [],
+	ready: true,
+	expiresAt: Date.now() + 60_000,
+});
+
+async function ownerWindow() {
+	await import("./TransferApproval");
+	const { BotDialogs } = await import("../BotDialogs");
+	let notify: (change: { device: string | null; reseed: boolean }) => void = () => {};
+	Reflect.set(window, "omp", {
+		bots: {
+			command,
+			onItemsV2Changed: (listener: typeof notify) => {
+				notify = listener;
+				return () => {};
+			},
+		},
+	});
+	await mountWithI18n(root, <BotDialogs />);
+	return async (device: string | null) => act(async () => notify({ device, reseed: false }));
+}
+
+it("shows the native owner exactly which bots and workers move and submits only the reviewed token once", async () => {
+	command.mockResolvedValueOnce({});
+	const notify = await ownerWindow();
+	await notify("studio");
+	expect(command).toHaveBeenCalledExactlyOnceWith({ action: "roomTransfer", step: "approval" });
+	command.mockResolvedValueOnce({ roomApproval: approval() });
+	await notify(null);
+	const body = document.body.textContent;
+	for (const word of ["Crew", "Studio", "Forest", "Sky", "Cloud", "#36", "daily", "Check model", "/new-project"])
+		expect(body).toContain(word);
+	const pending = Promise.withResolvers<ReturnType<typeof reply>>();
+	command.mockReturnValueOnce(pending.promise);
+	await click("Approve move");
+	expect(command.mock.calls[2][0]).toEqual({ action: "roomTransfer", step: "approve", token: "one" });
+	await notify(null);
+	expect(command).toHaveBeenCalledTimes(3);
+	await act(async () => pending.resolve(reply("moved")));
+	expect(button("Approve move")).toBeUndefined();
+});
+
+it("does not approve an in-flight conversation and rechecks the final plan before a decision", async () => {
+	command.mockResolvedValueOnce({});
+	const notify = await ownerWindow();
+	vi.useFakeTimers();
+	try {
+		command.mockResolvedValueOnce({ roomApproval: { ...approval(), ready: false } });
+		await notify(null);
+		expect(button("Approve move")).toBeUndefined();
+		command.mockResolvedValueOnce({ roomApproval: { ...approval(), token: "final" } });
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(2000);
+		});
+		expect(button("Approve move")).toBeTruthy();
+		command.mockResolvedValueOnce({});
+		await click("Deny");
+		expect(command.mock.calls[3][0]).toEqual({ action: "roomTransfer", step: "deny", token: "final" });
+		expect(button("Approve move")).toBeUndefined();
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it("never shows an owner decision on the phone or sends a decision for blocked or expired plans", async () => {
+	document.documentElement.dataset.platform = "web";
+	await ownerWindow();
+	expect(command).not.toHaveBeenCalled();
+	await mountWithI18n(root, null);
+	document.documentElement.dataset.platform = "darwin";
+	command.mockResolvedValueOnce({ roomApproval: { ...approval(), blockers: ["Changed assignment"] } });
+	const notify = await ownerWindow();
+	expect(document.body.textContent).toContain("Changed assignment");
+	expect(button("Approve move")).toBeUndefined();
+	command.mockResolvedValueOnce({ roomApproval: { ...approval(), expiresAt: Date.now() - 1 } });
+	await notify(null);
+	expect(button("Approve move")).toBeUndefined();
+	command.mockResolvedValueOnce({ roomApproval: { ...approval(), source: "studio" } });
+	await notify(null);
+	expect(button("Approve move")).toBeUndefined();
+	expect(command.mock.calls.every(([input]) => input.step === "approval")).toBe(true);
+});
+
+it("discards an in-flight owner read when the owner denies and never presents an incomplete worker list", async () => {
+	command.mockResolvedValueOnce({ roomApproval: approval() });
+	const notify = await ownerWindow();
+	const late = Promise.withResolvers<{ roomApproval: ReturnType<typeof approval> }>();
+	command.mockReturnValueOnce(late.promise);
+	await notify(null);
+	command.mockResolvedValueOnce({});
+	await click("Deny");
+	await act(async () => late.resolve({ roomApproval: approval() }));
+	expect(button("Approve move")).toBeUndefined();
+	command.mockResolvedValueOnce({
+		roomApproval: { ...approval(), workers: [{ ...approval().workers[0], bot: "d" }] },
+	});
+	await notify(null);
+	expect(button("Approve move")).toBeUndefined();
+});

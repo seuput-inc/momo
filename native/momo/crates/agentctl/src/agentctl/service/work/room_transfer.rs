@@ -3,6 +3,7 @@
 //! activation request. A lost answer is not permission to re-enable the source. Only
 //! a durable refusal from the same peer permits rollback. No background retry starts bots.
 
+mod agent;
 mod conversations;
 mod data;
 mod link;
@@ -10,6 +11,7 @@ mod plan;
 mod preflight;
 mod registration;
 mod store;
+mod workers;
 
 use crate::relock::Relock;
 use std::collections::HashMap;
@@ -36,6 +38,7 @@ pub(in crate::agentctl::service) struct Transfers {
     #[cfg(all(test, unix))]
     pub(super) fail_sync: std::sync::Mutex<Option<&'static str>>,
     owner: Mutex<Option<Attempt>>,
+    proposal: Mutex<Option<agent::Proposal>>,
     inspecting: std::sync::Mutex<Option<preflight::Inspection>>,
     preparing: std::sync::Mutex<Option<Attempt>>,
     incoming: Mutex<HashMap<String, Offer>>,
@@ -60,6 +63,7 @@ impl Transfers {
             #[cfg(all(test, unix))]
             fail_sync: Default::default(),
             owner: Mutex::default(),
+            proposal: Mutex::default(),
             inspecting: Default::default(),
             preparing: Default::default(),
             incoming: Mutex::default(),
@@ -86,6 +90,10 @@ struct Attempt {
     expected: String,
     phase: Phase,
     fenced: bool,
+    #[serde(default)]
+    pausing: bool,
+    #[serde(default)]
+    workers: Vec<workers::Worker>,
 }
 
 impl Attempt {
@@ -149,6 +157,12 @@ impl AgentControl {
         if ctx.caller.desktop_window().is_none() {
             return fail("Open this computer’s desktop window.");
         }
+        if matches!(
+            request["step"].as_str(),
+            Some("approval" | "approve" | "deny")
+        ) {
+            return Box::pin(self.owner_offer(ctx, &request)).await;
+        }
         if request["step"] == "archive" {
             return self.transfer_archive(request["id"].as_str().unwrap_or_default());
         }
@@ -192,11 +206,14 @@ impl AgentControl {
             *preview = None;
         }
         let plan: Plan = decode(request)?;
-        if let Some(attempt) = saved {
+        if let Some(mut attempt) = saved {
             if token == attempt.token
                 && plan == attempt.plan
                 && matches!(step.as_str(), Some("commit" | "resume" | "abort"))
             {
+                if attempt.pausing {
+                    self.cancel_pause(&mut attempt).await?;
+                }
                 if attempt.phase == Phase::Pending && step != "abort" && !attempt.fenced {
                     if self.rooms().all().iter().any(|r| r.id == plan.id) {
                         // The source still exists. Revalidate the whole approved snapshot.
@@ -277,7 +294,15 @@ impl AgentControl {
         if momo_base::sha256_hex(&bytes) != attempt.digest {
             return fail("The source changed. Preview the group again.");
         }
-        self.send_snapshot(&plan.target, &attempt.token, &bytes)
+        self.stage_snapshot(ctx, attempt, &bytes).await?;
+        let attempt = preview.take().expect("checked preview");
+        store.save(OUTGOING, &attempt)?;
+        self.continue_transfer(attempt, false).await
+    }
+
+    async fn stage_snapshot(&self, ctx: &IpcContext, attempt: &Attempt, bytes: &[u8]) -> R<()> {
+        let plan = &attempt.plan;
+        self.send_snapshot(&plan.target, &attempt.token, bytes)
             .await?;
         let ack = self
             .transfer_rpc(
@@ -288,32 +313,46 @@ impl AgentControl {
                 }),
             )
             .await?;
-        if ack["staged"] != attempt.digest {
+        if ack["staged"] != attempt.digest
+            || (!attempt.workers.is_empty()
+                && ack["workerReceipt"] != super::rooms::version(&attempt.workers))
+        {
             return fail("The destination did not verify the group snapshot.");
         }
         // No await between the final comparison, the recovery record and the source fence.
-        if self.capture(ctx, &plan).await? != bytes {
+        if self.capture(ctx, plan).await? != bytes {
             return fail("The source changed during transfer. Preview the group again.");
         }
-        store.archive(&bytes)?;
-        let attempt = preview.take().expect("checked preview");
-        store.save(OUTGOING, &attempt)?;
-        self.continue_transfer(attempt, false).await
+        self.transfers.store.archive(bytes)?;
+        Ok(())
     }
 
     async fn preview_transfer(&self, ctx: &IpcContext, plan: Plan) -> R<(Attempt, Vec<String>)> {
         let room = self.transfer_source(&plan)?;
         let digest = momo_base::sha256_hex(&self.capture(ctx, &plan).await?);
-        let mut entropy = [0; 32];
-        crate::sys::random(&mut entropy)
-            .map_err(|_| Fail::other("Could not create a transfer id."))?;
-        let token = momo_base::hex(&entropy);
+        let mut attempt = Attempt {
+            plan,
+            digest,
+            token: agent::nonce()?,
+            name: room.name,
+            expected: String::new(),
+            phase: Phase::Pending,
+            fenced: false,
+            pausing: false,
+            workers: vec![],
+        };
+        let (expected, warnings) = self.offer_snapshot(&attempt).await?;
+        attempt.expected = expected;
+        Ok((attempt, warnings))
+    }
+
+    async fn offer_snapshot(&self, attempt: &Attempt) -> R<(String, Vec<String>)> {
         let response = self
             .transfer_rpc(
-                &plan.target,
-                &token,
+                &attempt.plan.target,
+                &attempt.token,
                 json!({
-                    "step":"preview","plan":plan,"name":room.name,"digest":digest
+                    "step":"preview","plan":attempt.plan,"name":attempt.name,"digest":attempt.digest
                 }),
             )
             .await?;
@@ -322,19 +361,10 @@ impl AgentControl {
             .filter(|hash| link::digest(hash))
             .ok_or_else(|| Fail::other("The destination did not confirm the preview."))?
             .to_owned();
-        let warnings: Vec<String> = decode(response["warnings"].clone())?;
-        Ok((
-            Attempt {
-                plan,
-                token,
-                name: room.name,
-                digest,
-                expected,
-                phase: Phase::Pending,
-                fenced: false,
-            },
-            warnings,
-        ))
+        if !attempt.workers.is_empty() && response["workerResume"] != true {
+            return fail("Update Momo on the destination before moving active workers.");
+        }
+        Ok((expected, decode(response["warnings"].clone())?))
     }
 
     async fn continue_transfer(&self, mut attempt: Attempt, abort: bool) -> R<Value> {
@@ -405,6 +435,7 @@ impl AgentControl {
                     #[cfg(test)]
                     self.transfers.checkpoint("restored")?;
                 }
+                self.resume_transfer_workers(&attempt.workers, &attempt.token, None)?;
                 self.bots_changed();
                 Ok(Phase::Aborted)
             }
@@ -415,6 +446,8 @@ impl AgentControl {
 
 #[derive(Serialize, Deserialize)]
 struct Receipt {
+    #[serde(default)]
+    workers: Vec<workers::Worker>,
     // Local records produced by the receiving stores, never supplied by a peer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     registry: Option<registration::Pending>,
@@ -459,6 +492,7 @@ impl AgentControl {
                 return fail("Start the preview on the original computer.");
             }
         }
+        let mut workers = vec![];
         if request["step"] == "stage" {
             let proof = self
                 .transfer_rpc(
@@ -471,6 +505,9 @@ impl AgentControl {
                 .await?;
             if proof["confirmed"] != true {
                 return fail("Only the owner can stage the approved group.");
+            }
+            if let Some(list) = proof.get("workers") {
+                workers = decode(list.clone())?;
             }
         }
         if request["step"] == "activate" {
@@ -489,12 +526,12 @@ impl AgentControl {
         }
         let control = self.clone();
         let peer = peer.to_owned();
-        tokio::task::spawn_blocking(move || control.receive_part(request, &peer))
+        tokio::task::spawn_blocking(move || control.receive_part(request, &peer, workers))
             .await
             .map_err(|_| Fail::other("Group transfer interrupted."))?
     }
 
-    fn receive_part(&self, request: Value, peer: &str) -> R<Value> {
+    fn receive_part(&self, request: Value, peer: &str, workers: Vec<workers::Worker>) -> R<Value> {
         let token = link::check(&request, peer)?;
         if request["step"] == "checking" {
             let checking = self
@@ -508,12 +545,17 @@ impl AgentControl {
         if request["step"] == "confirmed" {
             let approved = self.transfers.preparing.relock();
             let confirmed = approved.as_ref().is_some_and(|a| {
-                a.plan.target == peer
+                !a.pausing
+                    && a.plan.target == peer
                     && a.token == token
                     && request["digest"] == a.digest
                     && request["expected"] == a.expected
             });
-            return Ok(link::reply(&token, json!({"confirmed":confirmed})));
+            let mut result = json!({"confirmed":confirmed});
+            if let Some(a) = approved.as_ref().filter(|_| confirmed) {
+                result["workers"] = json!(a.workers);
+            }
+            return Ok(link::reply(&token, result));
         }
         if request["step"] == "attest" {
             let approved: Attempt = self
@@ -521,7 +563,8 @@ impl AgentControl {
                 .store
                 .load::<Attempt>(OUTGOING)?
                 .filter(|a| {
-                    a.fenced
+                    !a.pausing
+                        && a.fenced
                         && a.phase == Phase::Pending
                         && a.plan.target == peer
                         && a.token == token
@@ -574,7 +617,7 @@ impl AgentControl {
                         upload: None,
                     },
                 );
-                json!({"expected":expected,"warnings":warnings})
+                json!({"expected":expected,"warnings":warnings,"workerResume":true})
             }
             "begin" => {
                 let held = uploads
@@ -616,10 +659,19 @@ impl AgentControl {
                 let (binding, registry) = self.stage_records(&directory, peer, &token, &bytes)?;
                 #[cfg(all(test, unix))]
                 self.before_transfer_write("staged");
+                if !workers.is_empty()
+                    && !registry
+                        .as_ref()
+                        .is_some_and(|r| workers.iter().all(|w| r.claim.bots.contains(&w.bot)))
+                {
+                    return fail("Worker recovery does not match the moving bots.");
+                }
+                let worker_receipt = super::rooms::version(&workers);
                 match store.load::<Receipt>(&key)? {
                     None => store.save(
                         &key,
                         &Receipt {
+                            workers,
                             registry,
                             binding,
                             digest: digest.clone(),
@@ -628,12 +680,13 @@ impl AgentControl {
                         },
                     )?,
                     Some(old)
-                        if old.digest == digest
+                        if old.workers == workers
+                            && old.digest == digest
                             && old.expected == expected
                             && old.phase == Decision::Staged => {}
                     Some(_) => return fail("The transfer was already decided."),
                 }
-                json!({"staged":digest})
+                json!({"staged":digest, "workerReceipt":worker_receipt})
             }
             "activate" | "abort" | "published" => {
                 let mut receipt: Receipt = store
@@ -647,6 +700,7 @@ impl AgentControl {
                 match (&receipt.phase, applied) {
                     (Decision::Publishing, true) => {
                         self.finish_registration(&receipt, peer, &token, &staged)?;
+                        self.resume_transfer_workers(&receipt.workers, &token, Some(peer))?;
                         receipt.phase = Decision::Moved;
                         store.save(&key, &receipt)?;
                         self.bots_changed();
@@ -727,6 +781,7 @@ impl AgentControl {
                         #[cfg(test)]
                         self.transfers.checkpoint("published")?;
                         self.finish_registration(&receipt, peer, &token, &staged)?;
+                        self.resume_transfer_workers(&receipt.workers, &token, Some(peer))?;
                         #[cfg(test)]
                         self.transfers.checkpoint("registered")?;
                         receipt.phase = Decision::Moved;

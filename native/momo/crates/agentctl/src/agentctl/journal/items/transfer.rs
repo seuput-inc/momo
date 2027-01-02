@@ -250,6 +250,18 @@ fn read(
     store: &Items,
     bots: &[BotRecord],
     ids: &BTreeSet<String>,
+    transcript: impl FnMut(&BotRecord, &str) -> io::Result<Vec<Value>>,
+) -> io::Result<Snapshot> {
+    read_review(store, bots, ids, &BTreeSet::new(), transcript)
+}
+
+// Only a local comparison may account for assignments that the owner
+// will be asked to pause. Export and import still validate every hold.
+fn read_review(
+    store: &Items,
+    bots: &[BotRecord],
+    ids: &BTreeSet<String>,
+    pausing: &BTreeSet<&str>,
     mut transcript: impl FnMut(&BotRecord, &str) -> io::Result<Vec<Value>>,
 ) -> io::Result<Snapshot> {
     if !store.unsaved_questions.is_empty() || ids.is_empty() {
@@ -323,7 +335,7 @@ fn read(
         questions,
     };
     view::protect(&mut snapshot);
-    snapshot.validate()?;
+    snapshot.validate_review(pausing)?;
     Ok(snapshot)
 }
 
@@ -368,6 +380,10 @@ fn belongs(
 
 impl Snapshot {
     pub fn validate(&self) -> io::Result<()> {
+        self.validate_review(&BTreeSet::new())
+    }
+
+    fn validate_review(&self, pausing: &BTreeSet<&str>) -> io::Result<()> {
         let paths = session_index(&self.boards)?;
         let ids = item_index(&self.boards);
         let mut events = HashSet::new();
@@ -376,7 +392,9 @@ impl Snapshot {
             for h in &board.items {
                 // A reservation, including a revoked worker still stopping,
                 // blocks preview on the source and validation on the peer.
-                if let Some(work) = h.assignment.as_ref().filter(|work| !work.released) {
+                if let Some(work) = h.assignment.as_ref().filter(|work| !work.released)
+                    && !pausing.contains(h.item.id.as_str())
+                {
                     return Err(io::Error::new(
                         io::ErrorKind::WouldBlock,
                         HeldWorker {

@@ -1919,7 +1919,7 @@ pub struct AskArg {
 /// `momo_room`'s arguments. Member selectors are resolved to bot ids on the host.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct RoomArgs {
-    /// `list`, `read`, `post`, `create` or `invite`.
+    /// `list`, `read`, `post`, `create`, `invite`, `preview` or `apply`.
     pub action: String,
     #[serde(default)]
     pub name: Option<String>,
@@ -1932,6 +1932,14 @@ pub struct RoomArgs {
     /// Its id or name.
     #[serde(default)]
     pub room: Option<String>,
+    #[serde(default)]
+    pub target: Option<String>,
+    #[serde(default, rename = "moveBots")]
+    pub move_bots: Option<Vec<String>>,
+    #[serde(default)]
+    pub projects: Option<std::collections::BTreeMap<String, Option<String>>>,
+    #[serde(default)]
+    pub token: Option<String>,
     #[serde(default)]
     pub text: Option<String>,
     #[serde(default)]
