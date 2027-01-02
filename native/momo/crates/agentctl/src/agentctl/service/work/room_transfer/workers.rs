@@ -462,6 +462,18 @@ impl AgentControl {
             })
             .await?;
         }
+        self.settle_transfer_workers(workers, token).await;
+        self.verify_paused_workers(workers, token)
+    }
+
+    // A failed stop can follow successful closes. Reconcile those exact
+    // holds on rollback too, including after a restart during the pause.
+    pub(super) async fn rollback_transfer_workers(&self, workers: &[Worker], token: &str) -> R<()> {
+        self.settle_transfer_workers(workers, token).await;
+        self.resume_transfer_workers(workers, token, None)
+    }
+
+    async fn settle_transfer_workers(&self, workers: &[Worker], token: &str) {
         if !workers.is_empty() {
             let moving = workers.iter().map(|w| w.bot.clone()).collect();
             self.reconcile_worker_exits(Some(&moving)).await;
@@ -487,9 +499,7 @@ impl AgentControl {
                     })
                     .await;
             }
-            self.verify_paused_workers(workers, token)?;
         }
-        Ok(())
     }
 
     pub(super) fn verify_paused_workers(&self, workers: &[Worker], token: &str) -> R<()> {
@@ -518,37 +528,48 @@ impl AgentControl {
         let mut rows = vec![];
         let mut mails = vec![];
         for worker in workers {
-            let Some(item) = items.get(&worker.item).filter(|i| {
-                worker.paused(i, token, incoming.is_some()) && waits_for(&items, i).is_none()
-            }) else {
+            // Items::access also hides a board while its attachments cannot
+            // publish. Keep the durable receipt pending until we can read it.
+            let item = items.get(&worker.item).ok_or_else(|| worker.changed())?;
+            if !worker.paused(item, token, incoming.is_some()) || waits_for(&items, item).is_some()
+            {
                 continue;
-            };
-            let Some(home) = bots
+            }
+            let bot = bots
                 .all()
                 .iter()
-                .find(|b| b.id == worker.bot && !b.paused && b.moving.is_none())
-                .and_then(|b| b.home.clone())
-            else {
+                .find(|b| b.id == worker.bot)
+                .ok_or_else(|| worker.changed())?;
+            if bot.paused {
                 continue;
-            };
+            }
+            let home = bot
+                .home
+                .clone()
+                .filter(|_| bot.moving.is_none())
+                .ok_or_else(|| worker.changed())?;
             let mut row = item.clone();
             let mail = worker.resume(&mut row, token, incoming, self.now());
             // If abort was refused, the original turn can still own this
             // assignment. Restore its board state without dispatching a retry.
-            if incoming.is_some()
-                || item.work.as_ref().is_some_and(|work| {
-                    work.released
-                        || work_tab(&self.host.state(), work).is_some_and(|tab| {
-                            tab.status == TabStatus::Ready
-                                && !tab.busy
-                                && safe_tab(tab)
-                                && tab
-                                    .last_run
-                                    .as_ref()
-                                    .is_some_and(|r| r.stop_reason == "aborted")
-                        })
-                })
-            {
+            let wake = if let Some(work) = item.work.as_ref().filter(|w| !w.released) {
+                // Absence by itself cannot prove the old worker stopped. A
+                // missing exit receipt must leave the rollback retryable.
+                let state = self.host.state();
+                let tab = work_tab(&state, work)
+                    .filter(|t| t.session_path == work.session && t.status.is_up())
+                    .ok_or_else(|| worker.changed())?;
+                tab.status == TabStatus::Ready
+                    && !tab.busy
+                    && safe_tab(tab)
+                    && tab
+                        .last_run
+                        .as_ref()
+                        .is_some_and(|r| r.stop_reason == "aborted")
+            } else {
+                true
+            };
+            if wake {
                 mails.push((home, mail));
             }
             rows.push(row);

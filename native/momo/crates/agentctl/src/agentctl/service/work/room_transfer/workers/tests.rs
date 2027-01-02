@@ -38,28 +38,39 @@ fn tab() -> Value {
         "busy":true,"busySince":1,"sessionGeneration":3,"webEdits":"clean"})
 }
 
-#[tokio::test]
-async fn transfer_1448_abort_and_close_preserve_work_then_wake_home_only_once() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (port, lines) = port_for(json!({"enabled":true, "tabs":[tab()]}));
+fn pause_fixture(
+    root: &std::path::Path,
+    refuse_second: bool,
+) -> (
+    AgentControl,
+    crate::agentctl::service::tests::Asked,
+    Vec<Worker>,
+) {
+    let state = move |first: Option<Value>| {
+        let mut tabs = first.into_iter().collect::<Vec<_>>();
+        if refuse_second {
+            let mut second = tab();
+            second["tabId"] = json!("second");
+            second["sessionPath"] = json!("second-session");
+            tabs.push(second);
+        }
+        json!({"enabled": true, "tabs": tabs})
+    };
+    let (port, lines) = port_for(state(Some(tab())));
     let host = port.clone();
     let asked = play_main(port.clone(), lines, move |method, args| match method {
+        "command" if args["tabId"] == "second" => Ok(json!({"success":false})),
         "command" if args["command"]["type"] == "abort" => {
             let mut ready = tab();
             ready["busy"] = json!(false);
             ready["status"] = json!("ready");
             ready["closeTurn"] = json!({"pool":1,"entry":1,"turn":4});
             ready["lastRun"] = json!({"id":4,"stopReason":"aborted"});
-            crate::ports::apply_state(
-                &host,
-                10,
-                &json!({"enabled":true,"tabs":[ready]}).to_string(),
-            )
-            .unwrap();
+            crate::ports::apply_state(&host, 10, &state(Some(ready)).to_string()).unwrap();
             Ok(json!({"success":true}))
         }
         "release" => {
-            crate::ports::apply_state(&host, 11, r#"{"enabled":true,"tabs":[]}"#).unwrap();
+            crate::ports::apply_state(&host, 11, &state(None).to_string()).unwrap();
             Ok(json!(true))
         }
         _ => Ok(Value::Null),
@@ -68,7 +79,7 @@ async fn transfer_1448_abort_and_close_preserve_work_then_wake_home_only_once() 
         port.clone(),
         Caps::default(),
         &Files {
-            items: Some(tmp.path().join("items.json")),
+            items: Some(root.join("items.json")),
             ..Default::default()
         },
         Tuning::default(),
@@ -81,13 +92,66 @@ async fn transfer_1448_abort_and_close_preserve_work_then_wake_home_only_once() 
         home: Some("home".into()),
         ..Default::default()
     });
-    ctl.items().add(item()).unwrap();
+    let mut first = item();
+    first.work.as_mut().unwrap().review = refuse_second;
+    ctl.items().add(first).unwrap();
+    if refuse_second {
+        let mut second = item();
+        second.id = "task-2".into();
+        second.number = 3;
+        let work = second.work.as_mut().unwrap();
+        work.session = Some("second-session".into());
+        work.accepted_tab = Some("second".into());
+        work.effect_key = "second-effect".into();
+        ctl.items().add(second).unwrap();
+    }
     let plan: Plan = serde_json::from_value(json!({
         "id":"room","target":"target","leader":"a","mapping":{"a":"a"},
         "moveBots":["a"],"paused":[],"release":[]
     }))
     .unwrap();
     let approved = ctl.transfer_workers(&plan).unwrap();
+    (ctl, asked, approved)
+}
+
+#[tokio::test]
+async fn transfer_1448_second_refusal_recovers_the_closed_reviewer_before_rollback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (ctl, _, workers) = pause_fixture(tmp.path(), true);
+    assert_eq!(workers.len(), 2);
+    assert!(ctl.pause_transfer_workers(&workers, "proof").await.is_err());
+    // Neither a lost tab nor a refusal on a different assignment proves exit.
+    assert!(
+        ctl.resume_transfer_workers(&workers, "proof", None)
+            .is_err()
+    );
+    assert_eq!(ctl.items().get("task").unwrap().status, "waiting");
+    assert_eq!(ctl.items().get("task-2").unwrap().status, "waiting");
+    ctl.rollback_transfer_workers(&workers, "proof")
+        .await
+        .unwrap();
+    let rows = ctl.items();
+    let reviewer = rows.get("task").unwrap();
+    assert!(
+        reviewer
+            .work
+            .as_ref()
+            .is_some_and(|w| w.review && w.released)
+    );
+    assert_eq!(reviewer.status, "working");
+    let second = rows.get("task-2").unwrap();
+    assert!(second.work.as_ref().unwrap().authorized());
+    assert_eq!(second.status, "working");
+    let mail = rows.first_mail("home").unwrap().unwrap();
+    assert!(mail.text.contains("reviewer"));
+    drop(rows);
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn transfer_1448_abort_and_close_preserve_work_then_wake_home_only_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (ctl, asked, approved) = pause_fixture(tmp.path(), false);
     assert_eq!(approved.len(), 1);
     assert!(!json!(approved).to_string().contains("private-"));
     let mut stale = approved.clone();
@@ -131,7 +195,7 @@ async fn transfer_1448_abort_and_close_preserve_work_then_wake_home_only_once() 
         digest: "b".repeat(64),
         peer: "source".into(),
         room: "room".into(),
-        bots: plan.move_bots,
+        bots: BTreeSet::from(["a".to_owned()]),
     };
     let data = boards::capture_for_move(tmp.path(), &ctl.items(), &claim.bots).unwrap();
     let mut imported = Items::new(Some(target.path().join("items.json"))).unwrap();
@@ -140,6 +204,15 @@ async fn transfer_1448_abort_and_close_preserve_work_then_wake_home_only_once() 
     assert!(imported.get("task").is_none());
     Ledger::decide(target.path(), &claim, Phase::Active).unwrap();
     assert!(approved[0].paused(imported.get("task").unwrap(), "proof", true));
+    // Publication may temporarily hide a board while its attachments are
+    // unavailable. Never mark this receipt complete or commit a partial wake.
+    let mut batch = approved.clone();
+    let mut hidden = approved[0].clone();
+    hidden.item = "unavailable".into();
+    batch.push(hidden);
+    assert!(ctl.resume_transfer_workers(&batch, "proof", None).is_err());
+    assert_eq!(ctl.items().get("task").unwrap(), &paused);
+    assert!(!ctl.items().mail_wakes_session("home").unwrap());
     // A refusal before publication rolls back only the approved item.
     for _ in 0..2 {
         ctl.resume_transfer_workers(&approved, "proof", None)
@@ -153,7 +226,7 @@ async fn transfer_1448_abort_and_close_preserve_work_then_wake_home_only_once() 
     assert_eq!(resumed.work, paused.work);
     assert!(rows.mail_wakes_session("home").unwrap());
     drop(rows);
-    port.close();
+    ctl.host.port().close();
 }
 
 #[test]

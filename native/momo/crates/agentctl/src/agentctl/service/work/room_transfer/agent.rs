@@ -375,7 +375,7 @@ impl AgentControl {
         }
         if let Err(error) = self.stage_approved(ctx, &mut attempt).await {
             if attempt.pausing {
-                self.cancel_pause(&mut attempt)?;
+                self.cancel_pause(&mut attempt).await?;
             }
             return Err(error);
         }
@@ -415,8 +415,8 @@ impl AgentControl {
         self.transfers.store.save(OUTGOING, a)
     }
 
-    pub(super) fn cancel_pause(&self, a: &mut Attempt) -> R<()> {
-        self.resume_transfer_workers(&a.workers, &a.token, None)?;
+    pub(super) async fn cancel_pause(&self, a: &mut Attempt) -> R<()> {
+        self.rollback_transfer_workers(&a.workers, &a.token).await?;
         a.pausing = false;
         a.phase = Phase::Aborted;
         self.transfers.store.save(OUTGOING, a)?;

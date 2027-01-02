@@ -212,7 +212,7 @@ impl AgentControl {
                 && matches!(step.as_str(), Some("commit" | "resume" | "abort"))
             {
                 if attempt.pausing {
-                    self.cancel_pause(&mut attempt)?;
+                    self.cancel_pause(&mut attempt).await?;
                 }
                 if attempt.phase == Phase::Pending && step != "abort" && !attempt.fenced {
                     if self.rooms().all().iter().any(|r| r.id == plan.id) {
