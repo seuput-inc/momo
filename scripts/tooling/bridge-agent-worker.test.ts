@@ -506,6 +506,15 @@ it("replaces a recurring check in place and reconciles stale waits when a milest
 	}
 });
 
+it("routes group reports to the room while keeping direct Home questions and internal checks private", () => {
+	const help = (name: string) => desktop.hostTools.find(tool => tool.name === name)?.description;
+	for (const source of [cases.withSoul, guide("bots"), help("momo_room"), help("momo_item")]) {
+		expect(source?.replaceAll("`", "")).toMatch(
+			/group .*momo_room post for completions, key updates and visuals.*except direct owner questions in Home or internal checks/i,
+		);
+	}
+});
+
 it("shows results on the device holding them and distinguishes a room comparison from a gallery", () => {
 	const room = desktop.hostTools.find(tool => tool.name === "momo_room");
 	for (const source of [cases.withSoul, guide("bots"), room?.description]) {

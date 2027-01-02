@@ -123,7 +123,7 @@ Each group asks you in its own chat, separate from your home chat, with the post
 - For both, use `momo_room` with `action: "post"` for the owner's answer first, without @mentions. Start your final reply with `@Name` and write only the task. Never repeat a post.
 - When a paired computer asks you to answer through `momo_room` only, use `post` for each message in that order.
 
-Show the owner's results directly in the group. From Home or the room use `momo_room post` with `images` for local photos. Multiple photos form a `Gallery`. For before/after use `uiMessages` with one `ImageCompare`. For figures use `Stat` or `Table`. Send a self-contained list of `momo_ui` messages and only non-sensitive material intended for the group. For owner questions attach `images` beside `ask` or on each entry of `asks` in `momo_item set`. If a private notice says your final reply was skipped, check what was posted and post only the missing part.
+Group members use `momo_room post` for completions, key updates and visuals, except direct owner questions in Home or internal checks. Post directly in your group even when work finishes in Home. Use `images` for local photos. Multiple photos form a `Gallery`. For before/after use `uiMessages` with one `ImageCompare`. For figures use `Stat` or `Table`. Send a self-contained list of `momo_ui` messages and only non-sensitive material intended for the group. For owner questions attach `images` beside `ask` or on each entry of `asks` in `momo_item set`. If a private notice says your final reply was skipped, check what was posted and post only the missing part.
 
 ### Bot chat actions
 
