@@ -7,6 +7,7 @@ import { reloadBotFeeds, useBotsStore } from "../../../stores/bots";
 import { useRemoteStore } from "../../../stores/remote";
 import { toast, toastError } from "../../../stores/toast";
 import { Button, InlineNotice, Modal, SectionLabel } from "../../common";
+import { useBotDialogs } from "../bot-launch";
 import { request } from "./room-transfer";
 
 function complete(plan: RoomApproval) {
@@ -74,6 +75,7 @@ export function TransferApproval({
 	const [decision, setDecision] = useState<"approve" | "deny">();
 	const busy = decision !== undefined;
 	const submitted = useRef(false);
+	const dialogOpen = useBotDialogs(s => s.dialog !== null);
 	const local = useRemoteStore(s => s.state?.host?.name) || t("resources.thisDevice");
 	const remote = useBotsStore(s => s.state.remote);
 	const deviceName = (id: string | null) => {
@@ -81,7 +83,7 @@ export function TransferApproval({
 		const name = remote?.find(host => host.device === id)?.name;
 		return name && name !== id ? `${name} · ${id}` : id;
 	};
-	if (!busy && !complete(plan)) return null;
+	if (dialogOpen || (!busy && !complete(plan))) return null;
 
 	const canApprove = plan.ready && !plan.blockers.length && plan.expiresAt > Date.now();
 	const decide = async (step: "approve" | "deny") => {
