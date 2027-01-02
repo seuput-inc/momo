@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.18.79] - 2027-01-02
+
+그룹에서 맡긴 작업의 결과가 봇의 개인 Home에만 남던 문제를 고쳤어요.
+
+- **그룹 후속 대화** — 작업자가 질문하거나 결과를 보고할 때, 예약 작업이 끝날 때, 중단된 작업을 복구할 때 봇이 원래 그룹에서 대화를 이어 가요. 개인 Home이 닫혀 있어도 작동하고, Home에서 따로 맡긴 일은 비공개로 유지해요.
+- **일시정지와 재개** — 봇을 일시정지하면 그룹에 전달할 후속 메시지를 보관해요. Momo를 다시 시작해도 봇을 재개할 때까지 기다리고, 이미 게시한 답변과 카드는 중복으로 올리지 않아요.
+- **반복 점검** — 정기 점검이나 배포 후 확인 작업을 추가할 때 같은 보드에 비슷한 작업이 열려 있으면 재사용 후보를 알려 줘요. 새 작업은 그대로 만들고, 두 작업을 자동으로 합치지 않아요.
+- **봇 작업 지침** — 모든 봇의 작업 보드 관리, 작업자 배정, 결과 보고 지침을 도구 설명과 일치시켰어요. 그룹에서 요청한 결과와 `momo_ui` 카드는 해당 그룹에 공유하고, Home에서 직접 받은 질문에는 비공개로 답하도록 안내해요.
+
+<!-- en -->
+
+Results from work assigned in a group now return to that group even when the bot’s private Home is closed.
+
+- **Group follow-ups** — Bots continue the conversation in the original group when a worker asks a question or reports back, a scheduled task finishes, or interrupted work resumes. Work assigned separately in Home stays private.
+- **Pause and resume** — Momo holds group follow-ups until you resume the bot, even across restarts. It skips replies and cards the bot has already posted.
+- **Recurring checks** — When you add a recurring or post-release check, Momo suggests a similar open item on the same board for reuse if it finds one. It still creates the new item and leaves the two items separate.
+- **Bot instructions** — Guidance for all bots now matches the tool descriptions for managing the board, assigning workers and reporting results. Bots are instructed to share results and `momo_ui` cards in the group that requested them and answer direct questions in Home privately.
+
 ## [0.18.78] - 2027-01-02
 
 이미 종료된 작업자 때문에 그룹을 다른 기기로 옮길 수 없던 문제를 고쳤어요.
