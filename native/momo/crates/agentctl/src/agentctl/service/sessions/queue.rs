@@ -16,6 +16,7 @@ use momo_checks::heavy::MemoryPressure;
 
 use crate::agentctl::journal::items::{ItemRecord, Items, OpenRequest};
 use crate::agentctl::journal::mail_outbox::MAIL_OUTBOX_TTL_MS;
+use crate::agentctl::journal::rooms::GroupOrigin;
 use crate::agentctl::resources::{HostWorkerBudget, WorkerKind};
 use crate::agentctl::rules::mail::{Mail, MailKind};
 use crate::agentctl::service::js::one_line;
@@ -81,6 +82,8 @@ pub fn kick() {
 /// popping a request and recording the worker on its item.
 #[derive(Clone, Serialize, Deserialize)]
 struct Receipt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<GroupOrigin>,
     bot: Option<String>,
     session: Option<String>,
     item: Option<String>,
@@ -94,6 +97,8 @@ struct Receipt {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Absence {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    event: Option<String>,
     generation: u64,
     since: f64,
     // Old passive reminders are not recovery attempts.
@@ -653,6 +658,7 @@ impl AgentControl {
                 };
             }
             let receipt = Receipt {
+                origin: open.group_origin.clone(),
                 bot: bot.clone(),
                 session: caller.session_path.clone(),
                 item: open.item.clone(),
@@ -771,22 +777,25 @@ impl AgentControl {
             .all()
             .iter()
             .filter(|bot| !bot.paused && bot.moving.is_none())
-            .filter_map(|bot| Some((bot.id.clone(), bot.home.clone()?)))
+            .map(|bot| (bot.id.clone(), bot.home.clone()))
             .collect();
         let mut budget = None;
         for (bot, home) in homes {
-            let held = state.tabs.iter().any(|tab| {
-                tab.device.is_none()
-                    && tab.session_path.as_deref() == Some(&home)
-                    && (tab.busy
-                        || tab.recovering()
-                        || !tab.asks.is_empty()
-                        || tab.drafting
-                        || !matches!(tab.status, TabStatus::Ready | TabStatus::Asleep)
-                        || tab.last_run.as_ref().is_some_and(|run| {
-                            matches!(run.stop_reason.as_str(), "aborted" | "error")
-                        }))
-            });
+            let private = home.is_some();
+            let home = home.unwrap_or_else(|| format!("group:{bot}"));
+            let held = !private
+                || state.tabs.iter().any(|tab| {
+                    tab.device.is_none()
+                        && tab.session_path.as_deref() == Some(&home)
+                        && (tab.busy
+                            || tab.recovering()
+                            || !tab.asks.is_empty()
+                            || tab.drafting
+                            || !matches!(tab.status, TabStatus::Ready | TabStatus::Asleep)
+                            || tab.last_run.as_ref().is_some_and(|run| {
+                                matches!(run.stop_reason.as_str(), "aborted" | "error")
+                            }))
+                });
             self.nudge_work(&bot, &home, held).await;
             let ready = self.ready_plan(&bot);
             if ready.ids.is_empty() {
@@ -796,7 +805,7 @@ impl AgentControl {
                 }
                 continue;
             }
-            if held || ledger.relock().announced.get(&bot) == Some(&ready.ids) {
+            if ledger.relock().announced.get(&bot) == Some(&ready.ids) {
                 continue;
             }
             let budget = budget.get_or_insert_with(|| self.host_budget());
@@ -806,7 +815,7 @@ impl AgentControl {
             {
                 continue;
             }
-            self.mail_ready(&home, &ready.ids, budget).await;
+            self.mail_ready_inner(&home, &ready.ids, budget, held).await;
         }
     }
 
@@ -821,6 +830,59 @@ impl AgentControl {
             .iter()
             .find(|tab| tab.device.is_none() && tab.session_path.as_deref() == Some(home))
             .and_then(|tab| tab.last_run.as_ref()?.id);
+        // Take no room or bot lock while the item journal is held. An unrelated
+        // Home turn cannot consume a group's absence receipt.
+        let prior = ledger
+            .relock()
+            .absences
+            .get(bot)
+            .cloned()
+            .unwrap_or_default();
+        let events: Vec<_> = self
+            .items()
+            .bot_open(bot)
+            .filter_map(|row| {
+                Some((
+                    row.group_origin()?.clone(),
+                    prior.get(&row.id)?.event.clone()?,
+                ))
+            })
+            .collect();
+        let completed: HashSet<_> = events
+            .into_iter()
+            .filter(|(origin, event)| self.group_completed(origin, event))
+            .map(|(_, event)| event)
+            .collect();
+        let origins: HashSet<_> = self
+            .items()
+            .bot_open(bot)
+            .filter_map(|item| item.group_origin().cloned())
+            .collect();
+        let turns: BTreeMap<_, _> = origins
+            .into_iter()
+            .filter(|origin| self.group_valid(origin))
+            .map(|origin| {
+                let chat = self.group_chat(&origin);
+                let tab = state
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.device.is_none() && chat.is_some() && tab.session_path == chat);
+                let held = tab.is_some_and(|tab| {
+                    tab.busy
+                        || tab.recovering()
+                        || tab.drafting
+                        || !tab.asks.is_empty()
+                        || !matches!(tab.status, TabStatus::Ready | TabStatus::Asleep)
+                        || tab.last_run.as_ref().is_some_and(|run| {
+                            matches!(run.stop_reason.as_str(), "aborted" | "error")
+                        })
+                });
+                (
+                    origin,
+                    (held, tab.and_then(|tab| tab.last_run.as_ref()?.id)),
+                )
+            })
+            .collect();
         let mut notices = Vec::new();
         let mut recovery = Vec::new();
         let mut changes = Vec::new();
@@ -836,8 +898,13 @@ impl AgentControl {
             let mut pending = BTreeMap::new();
             let previous = book.absences.get(bot);
             let mut absences = BTreeMap::new();
-            let mut missing = Vec::new();
+            let mut missing = BTreeMap::<Option<GroupOrigin>, (String, Vec<String>)>::new();
             for row in store.bot_open(bot) {
+                let origin = row.group_origin().filter(|o| turns.contains_key(*o));
+                let (held, home_turn) = origin
+                    .and_then(|o| turns.get(o))
+                    .copied()
+                    .unwrap_or((held, home_turn));
                 let id = format!("finish-{}-{}", row.id, row.evidence_generation());
                 live.insert(id.clone());
                 let activity = if starts.contains_key(&row.id) {
@@ -854,15 +921,10 @@ impl AgentControl {
                 if let Some(text) = row.finish_notice(&state, now) {
                     if !held && !announced.contains(&id) {
                         announced.push(id.clone());
-                        notices.push(Mail::new(
-                            &id,
-                            "momo",
-                            "Momo",
-                            "",
-                            MailKind::Note,
-                            &text,
-                            now,
-                        ));
+                        let mut notice =
+                            Mail::new(&id, "momo", "Momo", "", MailKind::Note, &text, now);
+                        notice.group_origin = origin.cloned();
+                        notices.push(notice);
                     }
                     continue;
                 }
@@ -909,7 +971,10 @@ impl AgentControl {
                         if !held
                             && activity == Some(false)
                             && !receipt.resumed
-                            && home_turn > receipt.wake
+                            && receipt
+                                .event
+                                .as_ref()
+                                .map_or(home_turn > receipt.wake, |event| completed.contains(event))
                             && row.touched <= receipt.since
                         {
                             let mut item = row.clone();
@@ -922,35 +987,30 @@ impl AgentControl {
                     }
                 }
                 if !held && activity == Some(false) {
+                    let (event, numbers) = missing
+                        .entry(origin.cloned())
+                        .or_insert_with(|| (Self::queue_notice_id("missing-worker"), Vec::new()));
+                    numbers.push(format!("#{}", row.number));
                     absences.insert(
                         row.id.clone(),
                         Absence {
+                            event: origin.map(|_| event.clone()),
                             generation,
                             since: now,
                             wake: Some(home_turn.unwrap_or_default()),
                             resumed: false,
                         },
                     );
-                    missing.push(format!("#{}", row.number));
                 }
             }
-            if !missing.is_empty() {
+            for (origin, (event, missing)) in missing {
                 let text = format!(
                     "Resume interrupted work now: {}. Read each item again with momo_item show. Skip paused, snoozed, waiting, needs_you, changed or already active work. For working items, check the saved result and resume the assigned worker with momo_session_send, or dispatch once if unassigned. Before yielding, verify it is running or set review, merge, waiting with the blocker, or done as appropriate.",
                     missing.join(", ")
                 );
-                recovery.push((
-                    home.to_owned(),
-                    Mail::new(
-                        &Self::queue_notice_id("missing-worker"),
-                        "momo",
-                        "Momo",
-                        "",
-                        MailKind::Blocked,
-                        &text,
-                        now,
-                    ),
-                ));
+                let mut mail = Mail::new(&event, "momo", "Momo", "", MailKind::Blocked, &text, now);
+                mail.group_origin = origin;
+                recovery.push((home.to_owned(), mail));
             }
             refresh = !changes.is_empty();
             // The item outbox survives a missing Home or a failed delivery.
@@ -1013,9 +1073,28 @@ impl AgentControl {
 
     /// The mail that wakes a bot for its ready items, the ones still ready (open, unassigned, waiting on nothing).
     async fn mail_ready(&self, session: &str, items: &[String], budget: &HostWorkerBudget) {
-        let Some(bot) = self.bots().of_session(session).cloned() else {
-            return;
+        self.mail_ready_inner(session, items, budget, false).await;
+    }
+
+    async fn mail_ready_inner(
+        &self,
+        session: &str,
+        items: &[String],
+        budget: &HostWorkerBudget,
+        held: bool,
+    ) {
+        let bot = {
+            let bots = self.bots();
+            bots.of_session(session)
+                .or_else(|| {
+                    let id = session.strip_prefix("group:")?;
+                    bots.all()
+                        .iter()
+                        .find(|bot| bot.id == id && bot.home.is_none())
+                })
+                .cloned()
         };
+        let Some(bot) = bot else { return };
         if bot.paused
             || bot.moving.is_some()
             || self.host.port().is_closed()
@@ -1037,8 +1116,8 @@ impl AgentControl {
         });
         let plan = self.ready_plan(&bot.id);
         let planned = items.iter().any(|id| plan.ids.contains(id));
-        let mut dependencies = Vec::new();
-        let mut lines = Vec::new();
+        let mut batches = BTreeMap::<Option<GroupOrigin>, (Vec<String>, Vec<String>)>::new();
+        let mut ready_ids = Vec::new();
         {
             let store = self.items();
             // Preserve the existing notice for non-planned successors too.
@@ -1070,7 +1149,20 @@ impl AgentControl {
                 {
                     continue;
                 }
-                if let Some(first) = item.after.as_deref().and_then(|first| store.get(first)) {
+                let origin = item.group_origin().cloned();
+                if origin.is_none() && (held || bot.home.is_none() && bot.is_room_chat(session)) {
+                    continue;
+                }
+                if item.status == "planned" {
+                    ready_ids.push(id.clone());
+                }
+                let (dependencies, lines) = batches.entry(origin.clone()).or_default();
+                if let Some(first) = item
+                    .after
+                    .as_deref()
+                    .and_then(|first| store.get(first))
+                    .filter(|first| first.group_origin() == origin.as_ref())
+                {
                     dependencies.push(format!("{}-{}", item.id, first.id));
                     lines.push(format!(
                         "- #{} “{}” (after #{} “{}”, done)",
@@ -1081,7 +1173,7 @@ impl AgentControl {
                 }
             }
         }
-        if lines.is_empty() {
+        if batches.is_empty() {
             return;
         }
         if planned {
@@ -1095,26 +1187,37 @@ impl AgentControl {
             {
                 return;
             }
-            book.announced.insert(bot.id, plan.ids);
+            if book.announced.get(&bot.id) == Some(&ready_ids) {
+                return;
+            }
+            book.announced.insert(bot.id.clone(), ready_ids);
             book.save();
         }
-        let text = format!(
-            "{} can start now:\n{}\nHost: {}.",
-            if lines.len() == 1 { "An item" } else { "Items" },
-            lines.join("\n"),
-            slots_text(budget)
-        );
-        // Preserve the original successor mail identity. An independent item
-        // can become ready again (e.g. after a snooze), with a new mail id.
-        let id = if dependencies.len() == lines.len() {
-            dependencies.sort_unstable();
-            format!("item-ready-{}", dependencies.join("-"))
-        } else {
-            Self::queue_notice_id("planned")
-        };
-        let mut mail = Mail::new(&id, "momo", "Momo", "", MailKind::Note, &text, self.now());
-        mail.instruction = Some(format!("{START} {BACKLOG}"));
-        self.mail_session(session, mail, true).await;
+        for (origin, (mut dependencies, lines)) in batches {
+            let text = format!(
+                "{} can start now:\n{}\nHost: {}.",
+                if lines.len() == 1 { "An item" } else { "Items" },
+                lines.join("\n"),
+                slots_text(budget)
+            );
+            // Preserve the original successor mail identity. An independent item
+            // can become ready again (e.g. after a snooze), with a new mail id.
+            let id = if dependencies.len() == lines.len() {
+                dependencies.sort_unstable();
+                format!("item-ready-{}", dependencies.join("-"))
+            } else {
+                Self::queue_notice_id("planned")
+            };
+            let mut mail = Mail::new(&id, "momo", "Momo", "", MailKind::Note, &text, self.now());
+            mail.instruction = Some(format!("{START} {BACKLOG}"));
+            mail.group_origin = origin;
+            let recipient = if bot.is_room_chat(session) {
+                bot.home.as_deref().unwrap_or(session)
+            } else {
+                session
+            };
+            self.mail_session(recipient, mail, true).await;
+        }
     }
 
     /// The bot pass is serialized, including at startup. After a restart
@@ -1183,7 +1286,9 @@ impl AgentControl {
                 }),
             _ => original.cloned(),
         };
-        let Some(session) = session else {
+        let Some(session) =
+            session.or_else(|| receipt.origin.as_ref().map(|o| format!("group:{}", o.bot)))
+        else {
             eprintln!("[host-queue] {key}: {reason}, no saved recipient");
             return;
         };
@@ -1213,7 +1318,8 @@ impl AgentControl {
         let text = format!(
             "Queued open{label} stopped because {reason}. Check the current work and retry with momo_session_open if still needed."
         );
-        let mail = Mail::new(key, "momo", "Momo", "", MailKind::Note, &text, self.now());
+        let mut mail = Mail::new(key, "momo", "Momo", "", MailKind::Note, &text, self.now());
+        mail.group_origin = receipt.origin.clone();
         self.mail_session(&session, mail, receipt.bot.is_some())
             .await;
     }
@@ -1357,6 +1463,7 @@ impl AgentControl {
         mail.instruction = Some(
             "Nothing to do unless it failed: the worker reports back with momo_report.".to_owned(),
         );
+        mail.group_origin = queued.receipt.origin.clone();
         self.mail_session(session, mail, wake).await;
     }
 }

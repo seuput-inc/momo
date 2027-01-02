@@ -1193,6 +1193,7 @@ impl AgentControl {
                         .commit_work(
                             id,
                             ItemWork {
+                                origin: args.group_origin.clone(),
                                 review: specialist == Some("review"),
                                 device: device.clone().flatten(),
                                 released: false,
@@ -1438,6 +1439,17 @@ impl AgentControl {
                     self.bot_caller_holds(caller, id)
                 };
                 let recorded = if owned {
+                    // A retry of the original reservation must follow that
+                    // generation even if it arrived during a later question.
+                    let origin = match &opening_item {
+                        Some(open) => self
+                            .items()
+                            .get(open.id)
+                            .and_then(|row| row.work.as_ref())
+                            .filter(|work| work.effect_key == open.effect.effect_key)
+                            .and_then(|work| work.origin.clone()),
+                        None => args.group_origin.clone(),
+                    };
                     Some((
                         id,
                         self.record_bot_spawn(
@@ -1453,6 +1465,7 @@ impl AgentControl {
                                 .map(|tree| tree.path.as_str())
                                 .or(args.folder.as_deref())
                                 .unwrap_or(&caller.cwd),
+                            origin,
                         )?,
                     ))
                 } else {
@@ -2225,8 +2238,16 @@ impl AgentControl {
                     &crate::accounts::AccountRegistry::load_orchestration_readonly(profile),
                 )
             });
+        // Capture once for the whole batch. Looking up the active turn again
+        // when the host queue drains could attach a different question.
+        let origin = bot
+            .as_ref()
+            .and_then(|bot| self.item_origin(caller, &bot.id));
         let mut addressed = std::collections::HashSet::new();
         for item in &mut items {
+            if item.reopen.is_none() {
+                item.group_origin.clone_from(&origin);
+            }
             if (!item.skills.is_empty() || !item.mcp.is_empty())
                 && (item.message.as_deref().is_none_or(|s| s.trim().is_empty())
                     || item.reopen.is_some()
@@ -2840,6 +2861,18 @@ fn bot_worktree(bot_folder: &str, one: &OpenOne) -> bool {
 mod bot_worktree_tests {
     use super::{bot_worktree, spelled_inside};
     use crate::agentctl::service::types::{OpenOne, WorktreeArg};
+
+    #[test]
+    fn a_worker_open_cannot_supply_or_export_the_server_captured_group() {
+        let origin = serde_json::json!({"bot":"a","room":"team","seq":7});
+        let mut open: OpenOne = serde_json::from_value(serde_json::json!({
+            "group_origin":origin, "groupOrigin":origin
+        }))
+        .unwrap();
+        assert!(open.group_origin.is_none());
+        open.group_origin = Some(serde_json::from_value(origin).unwrap());
+        assert_eq!(serde_json::json!(open), serde_json::json!({}));
+    }
 
     #[test]
     fn another_computer_s_folder_is_inside_a_checkout_by_its_spelling_alone() {

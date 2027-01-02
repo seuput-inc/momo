@@ -812,6 +812,10 @@ pub struct AskedTurn {
     pub restored: bool,
     pub retried: bool,
     pub collect_posts: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<crate::agentctl::journal::rooms::GroupOrigin>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub followup: bool,
     /// The room owner may have missed the one-way post event. Return the same ids on its status read.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub posts: Vec<Value>,
@@ -934,6 +938,7 @@ pub struct Across {
     pub copies: Copies,
     /// Routes and receipts, never the remote room or the question's contents.
     pub asked: Vec<AskedRoom>,
+    pub(super) followups: Vec<super::room_followup::Pending>,
     asked_file: Option<PathBuf>,
     clock: Clock,
 }
@@ -945,12 +950,21 @@ impl Across {
             .as_ref()
             .map(|path| path.with_file_name("room-asks.json"));
         let now = clock();
+        let mut followups = Vec::new();
         let asked = asked_file
             .as_deref()
             .map(read_array)
             .unwrap_or_default()
             .into_iter()
             .filter_map(|row| {
+                if row.get("followupId").is_some() {
+                    if let Ok(input) = serde_json::from_value::<super::room_followup::Pending>(row)
+                        && recent_request(input.at, now)
+                    {
+                        followups.push(input);
+                    }
+                    return None;
+                }
                 let mut room: AskedRoom = serde_json::from_value(row).ok()?;
                 room.turns.retain_mut(|turn| {
                     turn.restored = true;
@@ -964,6 +978,7 @@ impl Across {
             share: Share::new(super::bots::new_id("bots")),
             copies: Copies::load(file),
             asked,
+            followups,
             asked_file,
             clock,
         }
@@ -976,7 +991,14 @@ impl Across {
             room.turns.retain(|turn| turn.room_chat && turn.recent(now));
             !room.turns.is_empty()
         });
-        serde_json::to_string(&rooms).map_err(|e| e.to_string())
+        let mut rows: Vec<_> = rooms.iter().map(|room| json!(room)).collect();
+        rows.extend(
+            self.followups
+                .iter()
+                .filter(|input| recent_request(input.at, now))
+                .map(|input| json!(input)),
+        );
+        serde_json::to_string(&rows).map_err(|e| e.to_string())
     }
 
     pub(super) fn save_asked(&self) {

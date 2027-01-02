@@ -896,6 +896,7 @@ fn blocked_worker_mail(
     now: f64,
 ) -> Mail {
     let mut mail = Mail::new(report, "momo", "Momo", "", MailKind::Blocked, text, now);
+    mail.group_origin = item.group_origin().cloned();
     mail.instruction = Some(
         "Check the worker and its saved work before retrying or reassigning this item.".into(),
     );
@@ -1603,6 +1604,17 @@ fn edited(
 }
 
 impl AgentControl {
+    pub(in crate::agentctl::service) fn item_origin(
+        &self,
+        caller: &ControlTab,
+        bot: &str,
+    ) -> Option<crate::agentctl::journal::rooms::GroupOrigin> {
+        if !self.item_assigner(caller, bot) {
+            return None;
+        }
+        self.group_origin(caller.session_path.as_deref()?, bot)
+    }
+
     pub(in crate::agentctl::service) fn item_assigner(
         &self,
         caller: &ControlTab,
@@ -1945,6 +1957,13 @@ impl AgentControl {
         let now = self.now();
         let at = iso(now.max(0.0) as u64);
         let requested = args.status.as_deref().map(parse_bot_status).transpose()?;
+        let starts =
+            args.action == "set" && matches!(requested, Some(("planned" | "working", None)));
+        let origin = if args.action == "add" || starts {
+            self.item_origin(caller, &bot.id)
+        } else {
+            None
+        };
         if args.action == "add" {
             let title = args.title.as_deref().unwrap_or("").trim().to_owned();
             if title.is_empty() {
@@ -1970,6 +1989,7 @@ impl AgentControl {
             };
             let mut item = ItemRecord {
                 after,
+                origin,
                 id: new_id("item"),
                 bot: bot.id.clone(),
                 session,
@@ -2430,6 +2450,14 @@ impl AgentControl {
                             }
                         }
                         if let Some((status, stage)) = requested {
+                            // A new start in Home must not inherit an old group
+                            // destination. A still-bound worker keeps its generation.
+                            if starts
+                                && (status != before || origin.is_none())
+                                && item.work.as_ref().is_none_or(|w| w.released)
+                            {
+                                item.origin = origin;
+                            }
                             item.status = status.to_owned();
                             item.stage = stage;
                         }
@@ -3081,7 +3109,7 @@ impl AgentControl {
         // Cancellation leaves the dependency intact. Tell the coordinator
         // which links need a decision, including after an owner batch commits.
         let mut ready: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-        let mut blocked: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        let mut blocked = std::collections::BTreeMap::<_, Vec<String>>::new();
         {
             let bots = self.bots();
             let store = self.items();
@@ -3094,13 +3122,15 @@ impl AgentControl {
                 else {
                     continue;
                 };
-                let home = bots
-                    .find(&item.bot)
+                let bot = bots.find(&item.bot);
+                let home = bot
                     .and_then(|bot| bot.home.as_ref())
                     .unwrap_or(&item.session);
                 match first.status.as_str() {
                     "done" => {
-                        let chat = if item.status == "planned" {
+                        let chat = if item.status == "planned"
+                            || bot.is_some_and(|bot| bot.is_room_chat(&item.session))
+                        {
                             home
                         } else {
                             &item.session
@@ -3108,21 +3138,29 @@ impl AgentControl {
                         ready.entry(chat.clone()).or_default().push(item.id.clone());
                     }
                     "canceled" => {
-                        blocked.entry(home.clone()).or_default().push(format!(
-                            "#{} was canceled. #{} is still blocked.",
-                            first.number, item.number
-                        ));
+                        let line = if first.group_origin() == item.group_origin() {
+                            format!(
+                                "#{} was canceled. #{} is still blocked.",
+                                first.number, item.number
+                            )
+                        } else {
+                            format!("#{} is still blocked by a canceled item.", item.number)
+                        };
+                        blocked
+                            .entry((home.clone(), item.group_origin().cloned()))
+                            .or_default()
+                            .push(line);
                     }
                     _ => {}
                 }
             }
         }
-        for (session, lines) in blocked {
+        for ((session, origin), lines) in blocked {
             let text = format!(
                 "{}\nUse momo_item set with after: \"\" to start the blocked work, or cancel it too.",
                 lines.join("\n")
             );
-            let mail = Mail::new(
+            let mut mail = Mail::new(
                 &new_id("item-blocked"),
                 "momo",
                 "Momo",
@@ -3131,6 +3169,7 @@ impl AgentControl {
                 &text,
                 self.now(),
             );
+            mail.group_origin = origin;
             self.mail_session(&session, mail, true).await;
         }
         for (session, items) in ready {
@@ -4057,6 +4096,7 @@ fn settle_status(
                 && work.process_tag.is_none()
         {
             work.released = true;
+            item.origin.clone_from(&work.origin);
         }
     }
     if item.status != "working" {

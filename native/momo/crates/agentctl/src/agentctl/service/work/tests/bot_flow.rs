@@ -707,6 +707,7 @@ async fn non_omp_workers_retire_on_item_done_and_merge_across_all_backends() {
                 .commit_work(
                     &item,
                     crate::agentctl::journal::items::ItemWork {
+                        origin: None,
                         review: false,
                         generation: 1,
                         requested_by: "/s/bot.jsonl".into(),
@@ -1004,6 +1005,7 @@ async fn worktree_false_pending_promoted_and_restored_native_workers_preserve_jo
                 .commit_work(
                     &item,
                     crate::agentctl::journal::items::ItemWork {
+                        origin: None,
                         review: false,
                         generation: 1,
                         requested_by: "/s/bot.jsonl".into(),

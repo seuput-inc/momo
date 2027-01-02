@@ -1220,6 +1220,8 @@ pub struct ScheduleRow {
     /// A wake-up of a session on this computer (`target: "self"`), not a fresh run.
     #[serde(default, skip_serializing_if = "is_false")]
     pub wakes: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_origin: Option<crate::agentctl::journal::rooms::GroupOrigin>,
 }
 
 /// One kept run of a schedule (`ScheduleRun`).
@@ -1294,6 +1296,13 @@ pub const NORMAL_ROUTINE: &str = "normal";
 /// `ScheduleDraft.routine`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScheduleRoutine {
+    /// Bound by the local agent service when an active room chat creates a routine.
+    #[serde(
+        default,
+        rename = "groupOrigin",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub group_origin: Option<crate::agentctl::journal::rooms::GroupOrigin>,
     #[serde(default, rename = "followUp", skip_serializing_if = "Option::is_none")]
     pub follow_up: Option<crate::schedules::FollowUp>,
     pub kind: String,
@@ -1467,6 +1476,10 @@ pub enum WorktreeArg {
 /// One session of `momo_session_open` (`OpenOne`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OpenOne {
+    /// Captured by the service before admission. A queued worker may outlive
+    /// the question. Neither the tool nor a peer can supply its destination.
+    #[serde(skip)]
+    pub group_origin: Option<crate::agentctl::journal::rooms::GroupOrigin>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

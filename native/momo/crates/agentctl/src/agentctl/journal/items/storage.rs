@@ -468,6 +468,11 @@ impl Items {
             }
         }
         self.persist_row(id, |item| {
+            // A released assignment can leave a task waiting to be picked up,
+            // including after a transfer that discards the worker reservation.
+            if work.released {
+                item.origin.clone_from(&work.origin);
+            }
             item.work = Some(work);
         })
     }

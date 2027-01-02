@@ -8,6 +8,7 @@
 //! What an item does not hold is read when the state is listed (`service/work/items.rs`): `stale`, `limitUntil` and
 //! each linked session's `state`.
 
+use super::rooms::GroupOrigin;
 use crate::relock::RelockRw;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
@@ -235,6 +236,9 @@ impl RevokedWorker {
 pub struct ItemWork {
     pub generation: u64,
     pub requested_by: String,
+    /// Bound when this generation is reserved, before the worker or its tab exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<GroupOrigin>,
     /// A review can itself hold an unassigned item. Keep its role across restarts.
     #[serde(default, skip_serializing_if = "is_false")]
     pub review: bool,
@@ -376,6 +380,9 @@ pub struct ItemRecord {
     pub number: u32,
     /// The bot chat it belongs to: the owner's changes are mailed there.
     pub session: String,
+    /// Origin for unassigned work, including work resumed after a worker release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<GroupOrigin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<ItemWork>,
     /// Acceptance records stay on the authority, never in a shared board snapshot.
@@ -429,6 +436,15 @@ pub struct ItemRecord {
 }
 
 impl ItemRecord {
+    /// A Home assignment supersedes even a group-created item. An aborted reservation
+    /// restores the previous origin together with its generation in `undo_work`.
+    pub fn group_origin(&self) -> Option<&GroupOrigin> {
+        match &self.work {
+            Some(work) if !work.released => work.origin.as_ref(),
+            _ => self.origin.as_ref(),
+        }
+    }
+
     pub fn bot_status(&self) -> &str {
         match self.stage {
             Some(ItemStage::Review) => "review",
@@ -527,6 +543,7 @@ impl ItemRecord {
             bot: self.bot.clone(),
             number: self.number,
             session: self.session.clone(),
+            origin: None,
             work: None,
             mail: BTreeMap::new(),
             title: self.title.clone(),

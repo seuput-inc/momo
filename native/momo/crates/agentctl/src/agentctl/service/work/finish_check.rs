@@ -1283,7 +1283,7 @@ mod tests {
                     assert!(!defer);
                     assert_eq!(sent.len(), expected);
                     assert!(
-                        ctl.auto_done(g.caller, &state.tabs, g.tab, &facts(), ANSWER, true)
+                        ctl.auto_done(Some(g.caller), &state.tabs, g.tab, &facts(), ANSWER, true)
                             .await
                             .unwrap()
                     );
@@ -1296,7 +1296,7 @@ mod tests {
                         _ => "no progress after replanning",
                     }));
                     assert!(
-                        !ctl.auto_done(g.caller, &state.tabs, g.tab, &facts(), ANSWER, true)
+                        !ctl.auto_done(Some(g.caller), &state.tabs, g.tab, &facts(), ANSWER, true)
                             .await
                             .unwrap()
                     );

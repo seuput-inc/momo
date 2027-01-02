@@ -351,7 +351,11 @@ pub(super) fn ask_text(
         "In the group “{}” (room {}), {}\n\n",
         room.name,
         room.id,
-        line_of(post, place)
+        if post.turns.iter().any(|turn| turn.followup.is_some()) {
+            "follow up on earlier work.".to_owned()
+        } else {
+            line_of(post, place)
+        }
     );
     let start = text.len();
     text.push_str(&roster(room, bot, members));
@@ -946,7 +950,10 @@ impl AgentControl {
                         } else {
                             names.join(", ")
                         },
-                        room.messages.len()
+                        room.messages
+                            .iter()
+                            .filter(|post| RoomUi::show_post(post))
+                            .count()
                     )
                 })
                 .collect();
@@ -1015,8 +1022,8 @@ impl AgentControl {
                     .iter()
                     .rev()
                     .filter(|post| post.relay.is_none())
-                    .take(limit)
                     .filter(|post| RoomUi::show_post(post))
+                    .take(limit)
                     .map(|message| format!("#{} {}", message.seq, line_of(message, &place)))
                     .collect();
                 shown.reverse();

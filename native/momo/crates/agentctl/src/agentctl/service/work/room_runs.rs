@@ -559,6 +559,21 @@ impl AgentControl {
         (!on_its_way).then(|| (RoomAsk::new(room_id, message.seq, turn), member))
     }
 
+    /// A fast tool call can arrive before the mail acknowledgement. Never
+    /// attribute a turn to a question still waiting to be sent.
+    pub(super) fn active_question(&self, room: &RoomRecord, bot: &str) -> Option<u64> {
+        let mem = self.mem();
+        room.open_turns(Some(bot)).find_map(|(post, turn)| {
+            (turn.delivered
+                || mem
+                    .room_runs
+                    .runs
+                    .get(&RoomAsk::new(&room.id, post.seq, turn))
+                    .is_some_and(|run| run.sent))
+            .then_some(post.seq)
+        })
+    }
+
     /// The open question of `bot` that is with it or on its way, else the one it is asked next.
     pub(super) fn room_current(&self, room: &RoomRecord, bot: &str) -> Option<(RoomAsk, bool)> {
         let open: Vec<(RoomAsk, bool)> = room
@@ -881,12 +896,17 @@ impl AgentControl {
                 "id": bot.id,
                 "room": room.id,
                 "roomName": room.name,
+                "roomCreatedAt": room.created_at,
+                "roomSeq": ask.seq,
                 "mailId": ask.mail_id(),
                 "text": prompt.text,
                 "roomRoster": prompt.roster,
                 "chat": room.threads.get(&bot.id),
                 "whole": !room.seen.contains_key(&bot.id),
             });
+            if let Some(id) = &turn.followup {
+                question["followupId"] = json!(id);
+            }
             if let Some(marker) = &folders {
                 // A legacy host checks every element of files as an upload path.
                 // It must refuse this question even if it ignores the new fields.
@@ -1211,7 +1231,12 @@ impl AgentControl {
         }
         // The final replay also covers a card-only turn and later updates to a post already received.
         let unposted = answer["unposted"] == true;
-        if answer["state"] == "passed" && (unposted || answer["uiMessages"].is_array()) {
+        let final_text = answer["followupText"]
+            .as_str()
+            .filter(|_| turn.followup.is_some() && !turn.posted);
+        if answer["state"] == "passed"
+            && (unposted || answer["uiMessages"].is_array() || final_text.is_some())
+        {
             let room = self.rooms().find(&ask.room).cloned();
             if let Some(room) = room
                 && let Some(member) = self
@@ -1223,6 +1248,8 @@ impl AgentControl {
                     let why = serde_json::from_value(answer["unpostedReason"].clone())
                         .unwrap_or(Omission::Paired);
                     RoomReply::Withheld(why)
+                } else if let Some(text) = final_text {
+                    Self::last_words(text, None, &[], &ask.mail_id())
                 } else {
                     RoomReply::Quiet
                 };
@@ -1313,6 +1340,15 @@ impl AgentControl {
         let Some(mut prompt) = ask_text(&room, ask.seq, member, &members, &place) else {
             return fail("Its question is no longer kept.");
         };
+        if let Some(id) = self.room_turn(ask).and_then(|turn| turn.followup) {
+            prompt.text.push_str(&self.followup_input(
+                &id,
+                &room.id,
+                &member.id,
+                None,
+                &ask.mail_id(),
+            )?);
+        }
         if let Some(files) = self.member_files_for(&room, ask.seq, member)? {
             prompt
                 .text
@@ -1912,6 +1948,13 @@ impl AgentControl {
                 return;
             }
             let duplicate = duplicate.is_some();
+            if matches!(said, Said::Final(_))
+                && base
+                    .as_ref()
+                    .is_some_and(|base| base.turn.posted && base.turn.followup.is_some())
+            {
+                return;
+            }
             // A repeated id can bring cards that a text-only notice missed. Keep the original
             // owner's answer even if the bot subsequently posted a separate hand-off (#1055).
             if !ui.direct
@@ -2404,6 +2447,23 @@ impl AgentControl {
                 Some(outcome),
             )
             .await;
+        if turn.followup.is_some() {
+            if !tab
+                .session_path
+                .as_deref()
+                .is_some_and(|chat| self.still_asked_in(&ask.bot, chat, true))
+            {
+                return end("failed", Some(INTERRUPTED.into()));
+            }
+            if matches!(reply, RoomReply::Quiet)
+                && outcome
+                    .reply
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+            {
+                return self.finish_reply(member, ask, reply, RoomUi::default());
+            }
+        }
         self.finish_reply(member, ask, reply, ui);
     }
 
@@ -2426,6 +2486,16 @@ impl AgentControl {
             self.room_end_with_notice(ask, state, failed.then(|| UNPOSTED.into()), omission);
             self.bots_changed();
         };
+        if turn.followup.is_some() {
+            // An explicit post is the entire public answer. Never append private closing
+            // notes, even when they name a member or were written beside a card.
+            if turn.posted {
+                return end(None);
+            }
+            if matches!(reply, RoomReply::Quiet) {
+                ui.layout = Default::default();
+            }
+        }
         let words = match &reply {
             RoomReply::Text(text) => text.as_str(),
             RoomReply::Quiet => "",
@@ -2637,7 +2707,7 @@ impl AgentControl {
         self.stop_matching(room, bot, |_, _| true).await;
     }
 
-    async fn stop_matching(
+    pub(super) async fn stop_matching(
         &self,
         room: &RoomRecord,
         bot: Option<&str>,

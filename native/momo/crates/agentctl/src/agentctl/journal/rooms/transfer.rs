@@ -18,6 +18,8 @@ pub(super) struct Transfers {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Parked {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    forward: Option<String>,
     position: usize,
     room: RoomRecord,
 }
@@ -301,6 +303,21 @@ impl Rooms {
     /// its files outside rooms.json and room-files. A downgrade to v0.18.47
     /// can lose this private row on write and sweep the files on next load.
     pub fn park_source(&mut self, expected: &RoomRecord) -> Result<(), String> {
+        self.park_for(expected, None)
+    }
+
+    pub(crate) fn forwarded_to(&self, origin: &GroupOrigin) -> Option<&str> {
+        let parked = self.transfers.parked_rooms.get(&origin.room)?;
+        (parked.room.created_at == origin.created_at && parked.room.members.contains(&origin.bot))
+            .then_some(parked.forward.as_deref())
+            .flatten()
+    }
+
+    pub(crate) fn park_for(
+        &mut self,
+        expected: &RoomRecord,
+        target: Option<&str>,
+    ) -> Result<(), String> {
         validate(expected)?;
         let rows = self.transfer_rows()?;
         if let Some(parked) = self.transfers.parked_rooms.get(&expected.id) {
@@ -318,6 +335,7 @@ impl Rooms {
         transfers.parked_rooms.insert(
             expected.id.clone(),
             Parked {
+                forward: target.map(str::to_owned),
                 position,
                 room: expected.clone(),
             },

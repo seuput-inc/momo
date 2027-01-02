@@ -90,6 +90,9 @@ pub struct Mail {
     /// Sender-only fingerprint of an explicit done call, before Momo adds git and pace.
     #[serde(skip)]
     pub(crate) report_key: Option<String>,
+    /// The durable destination of a worker event. Never sourced from tool arguments or exposed by mail_details.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_origin: Option<crate::agentctl::journal::rooms::GroupOrigin>,
     pub files: Option<Vec<String>>,
     pub checks: Option<Vec<MailCheck>>,
     /// The dispatch the sender worked on (the opener's message it answers).
@@ -138,6 +141,7 @@ impl Mail {
             kind,
             text: text.to_owned(),
             report_key: None,
+            group_origin: None,
             files: None,
             checks: None,
             dispatch: None,

@@ -3324,3 +3324,52 @@ fn messenger_routine_keeps_a_private_thread_without_slack_mirroring() {
         }
     }
 }
+
+#[test]
+fn only_a_local_agent_binding_can_route_a_run_to_its_room_across_restart() {
+    use crate::agentctl::journal::rooms::GroupOrigin;
+    use serde_json::json;
+    for host in [None, Some("peer".to_owned())] {
+        let origin = GroupOrigin {
+            host,
+            bot: "bot-a".into(),
+            room: "room-a".into(),
+            seq: 9,
+            created_at: "2026-12-12".into(),
+        };
+        for wake in [false, true] {
+            let mut play = Play::new(0);
+            let mut made = draft(json!({"kind":"interval","minutes":60}));
+            made["routine"] = json!({"kind":"normal","groupOrigin":origin});
+            if wake {
+                made["wakeSession"] = json!("/s/thread");
+            } else {
+                made["resultsTo"] =
+                    json!({"kind":"session","session":"/s/thread","groupOrigin":origin});
+            }
+            // The same untrusted draft sent by Settings cannot stamp a destination.
+            let mut unbound = Play::new(0);
+            unbound.engine.create(&made, None, 0).unwrap();
+            let state = unbound.engine.state();
+            let row = &state["schedules"][0];
+            assert!(row["routine"]["groupOrigin"].is_null());
+            assert!(row["resultsTo"]["groupOrigin"].is_null());
+            let id = play
+                .engine
+                .create_bound(&made, None, 0, Some(&origin))
+                .unwrap();
+            play.relaunch(0);
+            play.run(json!({"action":"runNow","id":id})).unwrap();
+            assert_eq!(play.told[0]["routine"]["groupOrigin"], json!(origin));
+            play.end_last(Some(0), None);
+            if wake {
+                assert!(play.results.is_empty());
+            } else {
+                assert_eq!(play.results[0].1["groupOrigin"], json!(origin));
+                play.run(json!({"action":"runNow","id":id})).unwrap();
+                play.end_last(Some(1), Some("private diagnostic"));
+                assert_eq!(play.results[1].1["groupOrigin"], json!(origin));
+            }
+        }
+    }
+}

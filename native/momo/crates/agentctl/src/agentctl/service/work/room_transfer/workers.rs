@@ -217,6 +217,7 @@ impl Worker {
             &text,
             now,
         );
+        mail.group_origin = item.group_origin().cloned();
         mail.instruction = Some("Recheck the item before continuing. If still working and not paused, inspect the linked saved session and existing checkout on its host. Continue this assignment now with the same role, scope and permissions. Reuse its checkout and preserve edits and commits. Never duplicate a running worker or undo a later owner decision. If access or identity is uncertain, leave the work waiting and report the blocker.".into());
         mail
     }

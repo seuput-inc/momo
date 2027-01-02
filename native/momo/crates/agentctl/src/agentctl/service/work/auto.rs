@@ -846,7 +846,7 @@ impl AgentControl {
             }
             let (mut facts, answer, saved_done, receipt) = self
                 .auto_close_facts(
-                    caller,
+                    Some(caller),
                     tab,
                     opener_idle,
                     cleanup.is_some(),
@@ -941,7 +941,7 @@ impl AgentControl {
             if (bot || !(collected || restoring)) && !saved_done {
                 let reported = match self
                     .auto_done(
-                        caller,
+                        Some(caller),
                         tabs,
                         tab,
                         &facts,
@@ -1113,6 +1113,53 @@ impl AgentControl {
         })
     }
 
+    /// A restored worker can finish before any tab holds its room. Apply the same transcript,
+    /// dispatch and turn checks as the normal sweep, without authorizing retirement or opening Home.
+    pub(super) async fn report_group_orphans(&self) {
+        let state = self.host.state();
+        if !state.enabled {
+            return;
+        }
+        let mut receipts = Receipts::new();
+        for tab in &state.tabs {
+            if !tab.agent_worker
+                || tab.busy
+                || tab.user_touched
+                || tab.hidden
+                || tab.session_moved
+                || tab.viewing
+                || tab.setup_pending
+                || tab.cut_off.is_some()
+                || tab.recovering()
+                || waits(tab)
+                || super::worker_opener::has_live_opener(&state, &tab.tab_id)
+                || !matches!(tab.status, TabStatus::Ready | TabStatus::Asleep)
+                || self.worker_group(tab).is_none()
+                || self.owed(tab)
+            {
+                continue;
+            }
+            // A lost opener also clears the pool's restored bit. Without a current outcome,
+            // only the saved ending can prove that a worker turn went unanswered.
+            let mut worker = tab.clone();
+            worker.restored = true;
+            let (facts, answer, delivered, _) = self
+                .auto_close_facts(None, &worker, false, false, false, &mut receipts)
+                .await;
+            if !delivered
+                && let Err(error) = self
+                    .auto_done(None, &state.tabs, &worker, &facts, &answer, true)
+                    .await
+            {
+                eprintln!(
+                    "[groups] could not report {}: {}",
+                    tab.tab_id,
+                    error.message()
+                );
+            }
+        }
+    }
+
     /// `#autoDone`: a child whose turn ended well and sent its opener no finishing/decision report on
     /// the current dispatch wakes its opener once:
     /// - When it ended with a verdict line (`Result: ok` / `Result: problem — <reason>`) or is
@@ -1127,7 +1174,7 @@ impl AgentControl {
     /// or a dispatch already reported is left alone. Resolves true when it sent the wakeup mail.
     async fn auto_done(
         &self,
-        caller: &ControlTab,
+        caller: Option<&ControlTab>,
         tabs: &[ControlTab],
         tab: &ControlTab,
         facts: &AutoCloseFacts,
@@ -1137,11 +1184,18 @@ impl AgentControl {
         if !facts.opened_by_agent
             || !facts.idle
             || !facts.settled
-            || self.host.state().parent_of(&tab.tab_id) != Some(caller.tab_id.as_str())
+            || match caller {
+                Some(parent) => {
+                    self.host.state().parent_of(&tab.tab_id) != Some(parent.tab_id.as_str())
+                }
+                None => super::worker_opener::has_live_opener(&self.host.state(), &tab.tab_id),
+            }
         {
             return Ok(false);
         }
-        if self.settle_wake(caller, tab).await? {
+        if let Some(caller) = caller
+            && self.settle_wake(caller, tab).await?
+        {
             return Ok(true);
         }
         // A restored worker can finish a live turn without an attribution
@@ -1176,7 +1230,22 @@ impl AgentControl {
             }
         }
         let dispatch = self.mailbox.current(&tab.tab_id);
-        let state = self.mailbox.state(&tab.tab_id, &caller.tab_id);
+        let orphan = caller.is_none().then(|| self.worker_group(tab)).flatten();
+        let receiver = match (caller, &orphan) {
+            (Some(parent), _) => parent.tab_id.clone(),
+            (None, Some(group)) => group.report_receiver(),
+            (None, None) => return Ok(false),
+        };
+        let moved = || {
+            if caller.is_some() {
+                self.moved(tab)
+            } else {
+                self.moved_from(tab, |now| {
+                    now.agent_worker && now.auto_closable == tab.auto_closable
+                }) || self.worker_group(tab) != orphan
+            }
+        };
+        let state = self.mailbox.state(&tab.tab_id, &receiver);
         // An ordinary idle edge leaves a question open. A final worker verdict is itself
         // the done report, even when the worker raised a blocker earlier in the turn.
         let verdict = parse_worker_result(Some(answer)).is_some();
@@ -1192,12 +1261,12 @@ impl AgentControl {
             // The outbox accepted the report. Retry a failed delivery with its original id, kind and
             // attachments: an item's worker too, whose report stood unseen, its opener never woken and its worker slot
             // held for good (#626).
-            if !self.mailbox.dispatch_finished(&tab.tab_id, &caller.tab_id) {
+            if !self.mailbox.dispatch_finished(&tab.tab_id, &receiver) {
                 self.mailbox
                     .post_during(state.last.clone(), state.busy_since)
                     .await
                     .map_err(Fail::other)?;
-                self.arrive(&caller.tab_id);
+                self.arrive(&receiver);
                 return Ok(true);
             }
             return Ok(false);
@@ -1229,13 +1298,14 @@ impl AgentControl {
                 return Ok(false);
             }
         }
-        if self.moved(tab) {
+        if moved() {
             return Ok(false);
         }
         if self.continuations().pending(&tab.tab_id) {
             return Ok(true);
         }
-        if let Some(id) = dispatch.as_deref()
+        if let Some(caller) = caller
+            && let Some(id) = dispatch.as_deref()
             && finish_check::ambiguous(tab, facts, answer)
             && self.start_finish(caller, tab, id, &dispatch_key, answer)
         {
@@ -1249,9 +1319,14 @@ impl AgentControl {
             .get(&tab.tab_id)
             .and_then(|plans| plans.get(dispatch.as_deref()?))
             .and_then(|plan| plan.halted(turn));
-        if facts.throwaway || verdict || report_answer || halted.is_some() {
+        if facts.throwaway
+            || verdict
+            || report_answer
+            || halted.is_some()
+            || self.worker_group(tab).is_some()
+        {
             let messages = self.transcript(tab, tab.status == TabStatus::Asleep).await;
-            if self.moved(tab) {
+            if moved() {
                 return Ok(false);
             }
             let checks = turn_checks(&messages);
@@ -1277,6 +1352,9 @@ impl AgentControl {
                 .insert(tab.tab_id.clone(), dispatch_key);
             return Ok(true);
         }
+        let Some(caller) = caller else {
+            return Ok(false);
+        };
         let custody_future = async {
             match &tab.worktree {
                 Some(worktree) => self
@@ -1548,7 +1626,7 @@ impl AgentControl {
     /// `#autoCloseFacts`.
     async fn auto_close_facts(
         &self,
-        caller: &ControlTab,
+        caller: Option<&ControlTab>,
         tab: &ControlTab,
         opener_idle: bool,
         disposable: bool,
@@ -1657,28 +1735,29 @@ impl AgentControl {
                 .to_owned()
         };
         let dispatch = self.mailbox.current(&tab.tab_id);
-        let mailbox_done = self
-            .mailbox
-            .state(&tab.tab_id, &caller.tab_id)
+        let mailbox_done = caller
+            .and_then(|caller| self.mailbox.state(&tab.tab_id, &caller.tab_id))
             .is_some_and(|s| {
                 s.last.dispatch == dispatch
                     && matches!(s.last.kind, MailKind::Done | MailKind::Review)
             });
-        let receipt = (tab.restored
-            && !self.mailbox.knows(&tab.tab_id)
-            && tab.last_run.is_none()
-            && transcript.as_ref().is_some_and(|saved| {
-                self.restored_delivery(caller, tab, saved, &answer, saved_done, receipts)
-            }))
-        .then(|| RestoredReport {
-            worker: tab.pin(),
-            opener: caller.pin(),
-            turn: tab.close_turn.clone(),
+        let receipt = caller.and_then(|caller| {
+            (tab.restored
+                && !self.mailbox.knows(&tab.tab_id)
+                && tab.last_run.is_none()
+                && transcript.as_ref().is_some_and(|saved| {
+                    self.restored_delivery(caller, tab, saved, &answer, saved_done, receipts)
+                }))
+            .then(|| RestoredReport {
+                worker: tab.pin(),
+                opener: caller.pin(),
+                turn: tab.close_turn.clone(),
+            })
         });
         let collected = opener_idle || self.mem().collected.contains(&tab.tab_id);
         (
             AutoCloseFacts {
-                opened_by_agent: tab.auto_closable,
+                opened_by_agent: tab.auto_closable || (caller.is_none() && tab.agent_worker),
                 stored: tab.session_path.is_some(),
                 // A lane that took the messages its opener sent during the turn that ended starts its next turn with
                 // them; between the two the pool shows the tab idle on the ended turn. That ending is no answer to them

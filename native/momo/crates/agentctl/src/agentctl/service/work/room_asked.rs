@@ -22,7 +22,7 @@ use super::room_runs::{
 use super::rooms::{Roster, room_mail};
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::mail_outbox::{MailAnswer, OutboxMail};
-use crate::agentctl::journal::rooms::Omission;
+use crate::agentctl::journal::rooms::{GroupOrigin, Omission};
 use crate::agentctl::rules::mail::mail_text;
 
 /// The field of a question's mail that names its place (`AwayAsk`).
@@ -104,6 +104,20 @@ impl AgentControl {
                 .await?
         };
         let own = request.get("chat").is_some();
+        let input = if let Some(id) = request.get("followupId") {
+            if !own || request["collectPosts"] != true {
+                return fail("A group follow-up needs its own room chat.");
+            }
+            Some(self.followup_input(
+                id.as_str().unwrap_or_default(),
+                room,
+                &bot.id,
+                Some(device),
+                text("mailId"),
+            )?)
+        } else {
+            None
+        };
         let (chat, handle) = if own {
             match self.away_chat(&bot, request).await? {
                 Some(found) => found,
@@ -135,6 +149,20 @@ impl AgentControl {
             own,
             request["collectPosts"] == true,
         );
+        if own && let Some(seq) = request["roomSeq"].as_u64().filter(|seq| *seq > 0) {
+            let mut across = self.across();
+            if let Some(turn) = across.turn(&bot.id, room, text("mailId")) {
+                turn.origin = Some(GroupOrigin {
+                    host: Some(device.into()),
+                    bot: bot.id.clone(),
+                    room: room.into(),
+                    seq,
+                    created_at: text("roomCreatedAt").into(),
+                });
+                turn.followup = input.is_some();
+                across.save_asked();
+            }
+        }
         // Keep a blocked request on this host under its original quota receipt. A later authenticated
         // status request can open the same conversation when the account becomes available.
         let fresh = handle.is_some();
@@ -168,7 +196,12 @@ impl AgentControl {
         let chat = chat.as_str();
         let media = self.room_media(&files, chat).await;
         let from = format!("the group {name} on {device_name}");
-        let words = format!("{}{folders}{}", text("text"), media.note);
+        let words = format!(
+            "{}{folders}{}{}",
+            text("text"),
+            media.note,
+            input.as_deref().unwrap_or_default()
+        );
         let mut mail = room_mail(text("mailId"), &from, &words, self.now());
         mail.attachments.clone_from(&media.set);
         mail.instruction = Some(format!(
@@ -176,6 +209,11 @@ impl AgentControl {
              Never mix an owner reply and a task. For both, post twice in order. First post the owner's answer \
              without @names, then a separate task starting with @Name. {QUIET_INSTRUCTION}"
         ));
+        if input.is_some() {
+            mail.instruction = Some(format!(
+                "Momo posts your final reply in this room. {QUIET_INSTRUCTION}"
+            ));
+        }
         let asked = AwayAsk {
             room: room.to_owned(),
             bot: bot.id.clone(),
@@ -428,7 +466,10 @@ impl AgentControl {
         let was = {
             let mut across = self.across();
             let turn = across.turn(&asked.bot, &asked.room, &mail.id)?;
-            if !wanted(turn) || (confirmed && (busy || turn.sent && before.is_some())) {
+            if !wanted(turn)
+                || (turn.followup && busy && !turn.sent && !turn.taken)
+                || (confirmed && (busy || turn.sent && before.is_some()))
+            {
                 return None;
             }
             if confirmed {
@@ -727,44 +768,77 @@ impl AgentControl {
             && known.sent
             && self.still_asked_in(&bot.id, chat, true)
         {
-            let ui = match tab {
-                Some(tab) => {
-                    let (reply, mut ui) = self
-                        .room_result(
-                            &tab,
-                            &known.mail,
-                            &known.pending_ui,
-                            &known.pending_layout,
-                            tab.last_run.as_ref().filter(|_| fate == Fate::Over),
-                        )
-                        .await;
-                    // Only the room knows who asked. A paired bot must explicitly post
-                    // its text. Keep its private words here even after another post succeeded.
-                    let skipped = match reply {
-                        RoomReply::Withheld(why) => {
-                            ui.layout = Default::default();
-                            Some(why)
+            let ui =
+                match tab {
+                    Some(tab) => {
+                        let (reply, mut ui) = self
+                            .room_result(
+                                &tab,
+                                &known.mail,
+                                &known.pending_ui,
+                                &known.pending_layout,
+                                tab.last_run.as_ref().filter(|_| fate == Fate::Over),
+                            )
+                            .await;
+                        if known.followup {
+                            // The room host can collect a public answer only for an event this
+                            // computer originated. Receipt and chat must both still match.
+                            if known.posted
+                                || !self.still_asked_in(&bot.id, chat, true)
+                                || !self.across().turn(&bot.id, room, &known.mail).is_some_and(
+                                    |t| t.followup && !t.posted && !t.stopped && t.chat == *chat,
+                                )
+                            {
+                                return result;
+                            }
+                            match reply {
+                                RoomReply::Text(text) => result["followupText"] = json!(text),
+                                RoomReply::Quiet
+                                    if tab
+                                        .last_run
+                                        .as_ref()
+                                        .and_then(|run| run.reply.as_deref())
+                                        .is_some_and(|s| !s.trim().is_empty()) =>
+                                {
+                                    return result;
+                                }
+                                RoomReply::Quiet => ui.layout = Default::default(),
+                                RoomReply::Withheld(why) => {
+                                    result["unposted"] = json!(true);
+                                    result["unpostedReason"] = json!(why);
+                                    return result;
+                                }
+                            }
+                            ui.put(&mut result);
+                            return result;
                         }
-                        RoomReply::Text(text)
-                            if (known.posted || !ui.visible)
-                                && ui.layout.is_empty()
-                                && !known.posts.iter().any(|post| post["text"] == text) =>
-                        {
-                            Some(Omission::Paired)
+                        // Only the room knows who asked. A paired bot must explicitly post
+                        // its text. Keep its private words here even after another post succeeded.
+                        let skipped = match reply {
+                            RoomReply::Withheld(why) => {
+                                ui.layout = Default::default();
+                                Some(why)
+                            }
+                            RoomReply::Text(text)
+                                if (known.posted || !ui.visible)
+                                    && ui.layout.is_empty()
+                                    && !known.posts.iter().any(|post| post["text"] == text) =>
+                            {
+                                Some(Omission::Paired)
+                            }
+                            _ => None,
+                        };
+                        if let Some(why) = skipped {
+                            result["unposted"] = json!(true);
+                            result["unpostedReason"] = json!(why);
                         }
-                        _ => None,
-                    };
-                    if let Some(why) = skipped {
-                        result["unposted"] = json!(true);
-                        result["unpostedReason"] = json!(why);
+                        ui
                     }
-                    ui
-                }
-                None => super::room_ui::RoomUi::saved(
-                    known.pending_ui.clone(),
-                    known.pending_layout.clone(),
-                ),
-            };
+                    None => super::room_ui::RoomUi::saved(
+                        known.pending_ui.clone(),
+                        known.pending_layout.clone(),
+                    ),
+                };
             ui.put(&mut result);
         }
         result

@@ -70,6 +70,20 @@ pub enum Omission {
     Interrupted,
 }
 
+/// Captured from a group's own chat, never inferred from bot membership or a tool argument.
+/// The host is relative to the computer running the bot. None means this computer.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupOrigin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    pub room: String,
+    pub bot: String,
+    pub seq: u64,
+    #[serde(default)]
+    pub created_at: String,
+}
+
 /// One member asked to reply to a post.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -89,6 +103,9 @@ pub struct RoomTurn {
     /// It posted with `momo_room` in this turn, so its final words are not posted again.
     #[serde(skip_serializing_if = "is_false")]
     pub posted: bool,
+    /// An internal question, carrying only a receipt. Its input stays on the bot's computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub followup: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub omission: Option<Omission>,
     /// A successful call can precede the answer, or a restart. Never sent in a group snapshot.
@@ -741,7 +758,7 @@ impl RoomRecord {
             .iter()
             .filter(move |message| message.root == root && message.author != "owner")
             .flat_map(|message| {
-                let turns = message.turns.iter();
+                let turns = message.turns.iter().filter(|turn| turn.followup.is_none());
                 turns.map(|turn| (message.author.as_str(), turn.bot.as_str()))
             })
     }

@@ -174,6 +174,7 @@ fn read_board(
             "SELECT event_json FROM item_event WHERE item=?1 ORDER BY position",
             &item.id,
         )?;
+        item.origin = item.group_origin().cloned();
         let assignment = item.work.take().map(|work| Assignment {
             generation: work.generation,
             review: work.review,

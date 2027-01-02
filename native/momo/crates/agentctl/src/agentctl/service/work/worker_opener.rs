@@ -9,8 +9,12 @@
 use std::collections::HashMap;
 
 use super::super::AgentControl;
+use super::super::fail::{Fail, R};
 use super::super::host::HostState;
 use super::super::types::ControlTab;
+use crate::agentctl::journal::bots::WorkerOrigin;
+use crate::agentctl::journal::rooms::GroupOrigin;
+use crate::agentctl::rules::mail::{Mail, delivery_for, mail_details, mail_text};
 
 /// A bot worker's opener as the bot's records place it.
 #[derive(Clone, Debug, PartialEq)]
@@ -41,7 +45,146 @@ fn holder<'a>(state: &'a HostState, tab: &ControlTab, session: &str) -> Option<&
     })
 }
 
+impl GroupOrigin {
+    /// A stable mailbox key while the group's chat has no tab. Never passed to a host as a real tab.
+    pub(in crate::agentctl::service) fn report_receiver(&self) -> String {
+        format!("group-{}-{}-{}", self.room, self.created_at, self.bot)
+    }
+}
+
 impl AgentControl {
+    /// A worker's current assignment wins even when it carries no group. Neither an item link
+    /// nor the chat that happens to be holding the worker today proves how it was started.
+    pub(in crate::agentctl::service) fn worker_group(
+        &self,
+        tab: &ControlTab,
+    ) -> Option<GroupOrigin> {
+        if tab.viewing || tab.session_moved || tab.user_touched {
+            return None;
+        }
+        let session = tab.session_path.as_deref().filter(|path| !path.is_empty());
+        let name = session.unwrap_or(&tab.tab_id);
+        {
+            let store = self.items();
+            if let Some(item) = store.session_owner(tab.device.as_deref(), name)
+                && let Some(work) = &item.work
+            {
+                return work
+                    .origin
+                    .as_ref()
+                    .filter(|origin| {
+                        work.authorized()
+                            && work.device == tab.device
+                            && work.names(name)
+                            && origin.bot == item.bot
+                    })
+                    .cloned();
+            }
+        }
+        self.bots().all().iter().find_map(|bot| {
+            bot.workers
+                .iter()
+                .find(|worker| {
+                    worker.device == tab.device
+                        && worker.session == name
+                        && worker.origin == Some(WorkerOrigin::Opened)
+                })?
+                .group_origin
+                .as_ref()
+                .filter(|origin| origin.bot == bot.id)
+                .cloned()
+        })
+    }
+
+    /// Only a *numbered* dispatch by the current Home can supersede a previous
+    /// room assignment. Fence publication before the private prompt can enter
+    /// the outbox, including across a quit before the dispatch is acknowledged.
+    pub(in crate::agentctl::service) fn home_dispatch(
+        &self,
+        caller: &ControlTab,
+        target: &ControlTab,
+    ) -> R<()> {
+        let Some(home) = caller
+            .session_path
+            .as_deref()
+            .filter(|_| caller.device.is_none())
+        else {
+            return Ok(());
+        };
+        let Some(origin) = self.worker_group(target) else {
+            return Ok(());
+        };
+        let mut bots = self.bots();
+        let Some(bot) = bots
+            .all()
+            .iter()
+            .find(|bot| bot.id == origin.bot && bot.is_home(home))
+        else {
+            return Ok(());
+        };
+        let session = target.session_path.as_deref().unwrap_or(&target.tab_id);
+        let matches = |worker: &crate::agentctl::journal::bots::BotWorker| {
+            worker.session == session
+                && worker.device == target.device
+                && worker.group_origin.as_ref() == Some(&origin)
+        };
+        if bot.workers.iter().any(matches) {
+            bots.change_checked(&origin.bot, |record| {
+                for worker in record.workers.iter_mut().filter(|worker| matches(worker)) {
+                    worker.group_origin = None;
+                    worker.opened_by_session = Some(home.to_owned());
+                }
+            })
+            .map_err(Fail::Tool)?;
+        }
+        let mut store = self.items();
+        if let Some(row) = store.session_owner(target.device.as_deref(), session)
+            && row.bot == origin.bot
+            && row.work.as_ref().is_some_and(|work| {
+                work.authorized()
+                    && work.names(session)
+                    && work.device == target.device
+                    && work.origin.as_ref() == Some(&origin)
+            })
+        {
+            let id = row.id.clone();
+            store
+                .change(&id, |item| {
+                    item.origin = None;
+                    if let Some(work) = &mut item.work {
+                        work.origin = None;
+                        work.requested_by = home.to_owned();
+                    }
+                })
+                .map_err(super::items::item_store_error)?;
+        }
+        Ok(())
+    }
+
+    /// Worker cards and terminal watch alerts bypass the report mailbox. They
+    /// still belong to the same public turn queue as a question or a blocker.
+    pub(in crate::agentctl::service) async fn worker_alert(
+        &self,
+        tab: &ControlTab,
+        mut mail: Mail,
+    ) -> R<()> {
+        let delivery = delivery_for(mail.kind);
+        if delivery.trigger_turn
+            && let Some(origin) = self.worker_group(tab)
+        {
+            mail.group_origin = Some(origin);
+            let Some(home) = self.group_mail_home(&mail).await? else {
+                return Ok(());
+            };
+            mail.group_origin = None;
+            self.mail_session(&home, mail, true).await;
+            return Ok(());
+        }
+        self.host
+            .mail(&mail.to, &mail_text(&mail), &mail_details(&mail), delivery)
+            .await
+    }
+
     /// `tab`'s opener as its bot's records place it, when main names no live one (`has_live_opener`): None for a tab
     /// that has one, a paired or viewed tab, one with no saved session, or a session no bot's record links.
     pub(in crate::agentctl::service) fn worker_opener(
@@ -94,15 +237,25 @@ impl AgentControl {
             let bot = bots.find(&bot_id)?;
             (bot.name.clone(), bot.home.clone())
         };
-        let tab_id = [
-            linked.and_then(|(_, opener)| opener),
-            item.map(|(_, requested_by)| requested_by),
-            home,
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|session| !session.is_empty() && session != path)
-        .find_map(|session| holder(state, tab, &session).map(|open| open.tab_id.clone()));
+        let tab_id = if let Some(origin) = self.worker_group(tab) {
+            // Never pin a surviving group to Home, or a departed member to its old thread.
+            let session = if self.group_valid(&origin) {
+                self.group_chat(&origin)
+            } else {
+                home
+            };
+            session.and_then(|path| holder(state, tab, &path).map(|open| open.tab_id.clone()))
+        } else {
+            [
+                linked.and_then(|(_, opener)| opener),
+                item.map(|(_, requested_by)| requested_by),
+                home,
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|session| !session.is_empty() && session != path)
+            .find_map(|session| holder(state, tab, &session).map(|open| open.tab_id.clone()))
+        };
         Some(WorkerOpener {
             bot: name,
             tab: tab_id,

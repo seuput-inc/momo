@@ -113,6 +113,11 @@ fn row_of(state: &SchedulesState, schedule: &Schedule) -> ScheduleRow {
             .find(|run| run.schedule_id == schedule.id)
             .map(|run| run.status.clone()),
         wakes: schedule.draft.wake_session.is_some(),
+        group_origin: schedule
+            .draft
+            .routine
+            .as_ref()
+            .and_then(|mark| mark.group_origin.clone()),
     }
 }
 

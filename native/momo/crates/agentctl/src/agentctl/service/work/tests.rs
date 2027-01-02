@@ -3117,6 +3117,7 @@ async fn managed_item_open_recovers_only_a_tab_accepted_by_the_assigner() {
         .id
         .clone();
     let reservation = ItemWork {
+        origin: None,
         review: false,
         generation: 1,
         device: None,
