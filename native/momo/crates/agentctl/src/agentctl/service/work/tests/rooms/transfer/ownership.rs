@@ -1572,7 +1572,8 @@ fn stale_assignment(fixture: &Move, status: &str, remote: bool, reserved: bool) 
                 work.session = None;
             }
             if remote || reserved {
-                work.accepted_tab = Some("item-private-effect".into());
+                work.effect_key = PAIRED_EFFECT.into();
+                work.accepted_tab = Some(format!("item-{PAIRED_EFFECT}"));
             }
         })
         .unwrap()
@@ -1633,15 +1634,113 @@ async fn transfer_1449_abandoned_reservations_release_snoozed_items() {
     }
 }
 
+fn requested_rollback(fixture: &Move) -> bool {
+    fixture
+        .pair
+        .win
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(method, args)| {
+            method == "peerRequestOverride" && args["method"] == "host.item.worktree"
+        })
+}
+
+#[tokio::test]
+async fn transfer_1449_canceled_submitted_worker_never_requests_rollback() {
+    use crate::agentctl::service::types::ItemOpen;
+    let fixture = Move::new("").await;
+    let source = &fixture.pair.win.control;
+    let id = stale_assignment(&fixture, "waiting", true, false);
+    let tab = format!("item-{PAIRED_EFFECT}");
+    let fingerprint = "f".repeat(64);
+    for step in [
+        PeerStep::Accept {
+            effect: ItemOpen {
+                item: id.clone(),
+                generation: 7,
+                effect_key: PAIRED_EFFECT.into(),
+            },
+            backend: BackendId::Omp,
+        },
+        PeerStep::Open { session: None },
+        PeerStep::Bind {
+            session: "private-session".into(),
+        },
+        PeerStep::First {
+            session: "private-session".into(),
+            fingerprint: fingerprint.clone(),
+        },
+        PeerStep::Confirm { fingerprint },
+    ] {
+        fixture
+            .pair
+            .mac
+            .control
+            .peer_receipt("from", &tab, step)
+            .unwrap();
+    }
+    source
+        .owner_item(&json!({"id":id,"status":"canceled"}), false)
+        .await
+        .unwrap();
+    let work = source.items().committed_get(&id).unwrap().work.unwrap();
+    assert!(work.revoked && !work.rollback_pending && !work.released);
+    paired_state(&fixture, json!([]));
+    check_repaired_move(&fixture, &id).await;
+    assert!(!requested_rollback(&fixture));
+}
+
+#[tokio::test]
+async fn transfer_1449_host_confirms_absence_before_accept() {
+    for cut in ["", "legacy-missing"] {
+        let fixture = Move::new(cut).await;
+        let source = &fixture.pair.win.control;
+        let id = stale_assignment(&fixture, "waiting", true, true);
+        source
+            .items()
+            .change(&id, |row| row.work.as_mut().unwrap().accepted_tab = None)
+            .unwrap()
+            .unwrap();
+        source
+            .owner_item(&json!({"id":id,"status":"canceled"}), false)
+            .await
+            .unwrap();
+        assert!(
+            !source
+                .items()
+                .committed_get(&id)
+                .unwrap()
+                .work
+                .unwrap()
+                .released
+        );
+        paired_state(&fixture, json!([]));
+        check_repaired_move(&fixture, &id).await;
+        assert!(requested_rollback(&fixture));
+    }
+}
+
 #[tokio::test]
 async fn transfer_1449_empty_summaries_cannot_confirm_a_paired_rollback() {
     for (cut, status, reserved) in [
         ("rollback-blocked", "waiting", true),
         ("rollback-kept", "canceled", false),
+        ("legacy-missing", "waiting", true),
     ] {
         let fixture = Move::new(cut).await;
         let source = &fixture.pair.win.control;
         let id = stale_assignment(&fixture, status, true, reserved);
+        if !reserved {
+            source
+                .items()
+                .change(&id, |row| {
+                    row.work.as_mut().unwrap().rollback_pending = true
+                })
+                .unwrap()
+                .unwrap();
+        }
         let before = source.items().committed_get(&id).unwrap();
         paired_state(&fixture, json!([]));
         source.recover_released_workers().unwrap();
@@ -1649,18 +1748,7 @@ async fn transfer_1449_empty_summaries_cannot_confirm_a_paired_rollback() {
         let blocked = source.room_transfer(fixture.request.clone()).await.unwrap();
         assert_eq!(blocked["roomTransfer"]["token"], "", "{blocked}");
         assert_eq!(source.items().committed_get(&id).unwrap(), before);
-        assert!(
-            fixture
-                .pair
-                .win
-                .asked
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|(method, args)| {
-                    method == "peerRequestOverride" && args["method"] == "host.item.worktree"
-                })
-        );
+        assert!(requested_rollback(&fixture));
     }
 }
 
@@ -1673,12 +1761,9 @@ async fn transfer_1449_active_assignments_and_opens_still_block() {
         for reserved in [false, true] {
             let id = stale_assignment(&fixture, "done", remote, reserved);
             let before = source.items().committed_get(&id).unwrap();
+            let accepted = format!("item-{PAIRED_EFFECT}");
             let worker = tab(
-                if reserved {
-                    "item-private-effect"
-                } else {
-                    "restored"
-                },
+                if reserved { &accepted } else { "restored" },
                 json!({
                     "sessionPath":"private-session","status":"running","busy":true,"agentWorker":true
                 }),

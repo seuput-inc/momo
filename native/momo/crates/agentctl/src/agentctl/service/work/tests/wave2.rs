@@ -2805,7 +2805,8 @@ async fn paired_item_launch(case: PairedCase) {
         assert!(launch("failed", false).await.is_error);
         let receipt = || control.items().get(&item).unwrap().work.clone().unwrap();
         let held = receipt();
-        assert!(held.session.is_none() && !held.released);
+        assert!(held.session.is_none() && held.rollback_pending && !held.released);
+        assert!(!held.authorized());
         assert_eq!(rollbacks(), 1);
         world["summaries"] = json!({"d1":[]});
         crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
@@ -2817,7 +2818,7 @@ async fn paired_item_launch(case: PairedCase) {
         settled_pass(&control).await;
         assert!(rollbacks() > attempts);
         let released = receipt();
-        assert!(released.revoked && released.released);
+        assert!(released.revoked && released.released && !released.rollback_pending);
         assert_eq!(released.generation, held.generation);
         assert_eq!(count(&asked, "spawn", None), 1);
         receiver.lock().unwrap().take();
@@ -2829,7 +2830,7 @@ async fn paired_item_launch(case: PairedCase) {
         assert!(result.is_error, "{}", result.text);
         let held = control.items().get(&item).unwrap().work.clone().unwrap();
         assert_eq!(held.session.as_deref(), Some("/s/peer.jsonl"));
-        assert!(held.revoked && !held.released);
+        assert!(held.revoked && held.rollback_pending && !held.released);
         assert_eq!(count(&asked, "release", None), 1);
         assert!(control.send_outbox.as_ref().unwrap().pending().is_empty());
         assert_eq!(rollbacks(), 1);
@@ -2842,7 +2843,11 @@ async fn paired_item_launch(case: PairedCase) {
         crate::ports::apply_state(control.host.port(), 5, &world.to_string()).unwrap();
         let result = launch("expired", true).await;
         let released = control.items().get(&item).unwrap().work.clone().unwrap();
-        assert!(released.released, "{}", result.text);
+        assert!(
+            released.released && !released.rollback_pending,
+            "{}",
+            result.text
+        );
         assert_eq!(released.generation, held.generation);
         assert_eq!(rollbacks(), 2);
         assert_eq!(count(&asked, "spawn", None), 1);

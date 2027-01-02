@@ -115,9 +115,12 @@ impl OpeningItem<'_> {
             && work.effect_key == self.effect.effect_key
             && work.device.as_deref() == Some(device)
             && !work.released
-            && (released || work.session.is_some() && !work.revoked)
+            && (released || !work.rollback_pending)
         {
-            work.revoked = true;
+            // An unbound reservation still reports "held" to a different
+            // request. Pending rollback itself prevents a late bind.
+            work.revoked |= released || work.session.is_some();
+            work.rollback_pending = !released;
             work.released = released;
             store.commit_work(self.id, work).map_err(Fail::Tool)?;
             if released {
@@ -1123,7 +1126,7 @@ impl AgentControl {
                         && match work.session.as_deref() {
                             None => !work.revoked,
                             Some(path) => {
-                                work.revoked
+                                work.rollback_pending
                                     && state
                                         .deleted_at_path(path, work.device.as_deref())
                                         .is_none()
@@ -1142,7 +1145,9 @@ impl AgentControl {
                     if work.revoked && !retry_rollback {
                         return fail(held_receipt(&state, work, id));
                     }
-                    if retry && (work.accepted_tab.is_none() || retry_rollback) {
+                    if retry
+                        && (work.accepted_tab.is_none() && !work.rollback_pending || retry_rollback)
+                    {
                         Some((
                             ItemOpen {
                                 item: id.clone(),
@@ -1192,6 +1197,7 @@ impl AgentControl {
                                 device: device.clone().flatten(),
                                 released: false,
                                 revoked: false,
+                                rollback_pending: false,
                                 process_tag: None,
                                 retired,
                                 revoked_workers,

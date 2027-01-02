@@ -436,18 +436,12 @@ fn identifies_worker(tab: &ControlTab, work: &ItemWork) -> bool {
                 .is_some_and(|path| same_worker_session(tab, path)))
 }
 
-// A failed paired open can leave a host receipt even without a listed
-// tab. Bound opens awaiting rollback were revoked by OpeningItem.
+// A revoked bound worker may already have received its first prompt.
+// Only failed setups and unbound reservations need a host abort.
 fn paired_rollback_device(work: &ItemWork) -> Option<&str> {
-    work.device.as_deref().filter(|_| {
-        work.session.is_none()
-            || work.revoked
-                && work
-                    .accepted_tab
-                    .as_deref()
-                    .and_then(|id| id.strip_prefix("item-"))
-                    == Some(work.effect_key.as_str())
-    })
+    work.device
+        .as_deref()
+        .filter(|_| work.session.is_none() || work.rollback_pending)
 }
 
 fn worker_still_present(
@@ -2594,8 +2588,7 @@ impl AgentControl {
         }
         // A paired open always accepts item-<effect>. An unbound receipt
         // with a different tab cannot be checked against the host reliably.
-        if device.is_some()
-            && path.is_none()
+        if paired_rollback_device(work).is_some()
             && accepted.is_some_and(|id| id.strip_prefix("item-") != Some(work.effect_key.as_str()))
         {
             return false;
@@ -2706,12 +2699,18 @@ impl AgentControl {
                         continue;
                     }
                 }
-                if !matches!(
-                    self.discard_paired_item_tree(device, &work.effect_key, None)
-                        .await,
-                    Ok(Some(_))
-                ) {
-                    continue;
+                match self
+                    .discard_paired_item_tree(device, &work.effect_key, None)
+                    .await
+                {
+                    Ok(Some(_)) => {}
+                    // Older hosts reported a missing receipt as a tool error.
+                    // Only an unaccepted reservation can rely on that reply.
+                    Err(error)
+                        if work.accepted_tab.is_none()
+                            && work.session.is_none()
+                            && super::super::paired_item::missing_receipt(&error) => {}
+                    _ => continue,
                 }
             } else if work.device.is_none() && !self.local_worker_gone(&work).await {
                 continue;
@@ -2746,6 +2745,7 @@ impl AgentControl {
         {
             work.revoked = true;
         }
+        work.rollback_pending = false;
         work.released = true;
         match store.commit_work(id, work) {
             Ok(()) => true,
