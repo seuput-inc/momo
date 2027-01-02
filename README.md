@@ -35,7 +35,7 @@ Run **Claude Code**, **Codex**, **Antigravity**, **Direct API** and the optional
 
 - **Work Card** — Follow each step on a Manus-style vertical timeline. A single-line pill pairs the tool with its action. Expand an edit to review the diff in an inline drawer. By default, the collapsed card shows the latest three steps and a faded half-row of the previous step, updating as work progresses.
 - **Inline visuals** — Agents can combine 34 [`momo_ui` components](resources/gui-bridge/modes/a2ui-catalog.json) directly in a reply, including `Diagram` (Mermaid or SVG), `Media`, `File`, `Diff`, `Chart`, `Table`, `Stat`, `Model3D` and `ImageCompare`, a before/after slider. Each visual sits in the conversation without an extra frame around the group.
-- **Questions and bot cards** — Pick an option or type an answer in chat. In group chats, answer questions from local and paired bots above the message box. Bot notes, handoffs and automation results share the same layout. Permission requests use a separate approval card.
+- **Questions and bot cards** — Pick an option or type an answer in chat. In group chats, answer questions from local and paired bots above the message box. Bot notes, handoffs and automation results share the same layout. Permission requests use a separate approval card. When a bot requests a group move, the card appears on the original computer even if the bot manager is closed.
 - **Attachments** — Pick, paste or drop a file to add a removable filename chip. Long paths stay out of the draft unless you type them. You can send a file on its own.
 
 ## Arrange your workspace
@@ -130,7 +130,7 @@ The release workflow builds the Windows `agentctl` test executable once. Ten par
 ## Docs
 
 - [Mobile web](docs/mobile-web.md) · [Remote devices](docs/remote-devices.md) · [Updates](docs/updates.md) · [Troubleshooting](docs/troubleshooting.md) · [Windows development](docs/windows-dev.md)
-- [Work Board](docs/work-board-design.md) · [Work Card](docs/work-card-design.md) · [Inline visuals](docs/design/a2ui.md) · [Development rules](AGENTS.md) · [Changelog](CHANGELOG.md) · [v0.18.79](CHANGELOG.md#01879---2027-01-02)
+- [Work Board](docs/work-board-design.md) · [Work Card](docs/work-card-design.md) · [Inline visuals](docs/design/a2ui.md) · [Development rules](AGENTS.md) · [Changelog](CHANGELOG.md) · [v0.18.80](CHANGELOG.md#01880---2027-01-02)
 
 ## Contributing · Security · License
 

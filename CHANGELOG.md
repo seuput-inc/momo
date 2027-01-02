@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.18.80] - 2027-01-02
+
+봇이 그룹 이전을 요청해도 데스크톱에 승인 카드가 나타나지 않던 문제를 고쳤어요.
+
+이제 봇 관리 창을 열지 않아도 원래 컴퓨터에서 이전 요청을 검토할 수 있어요. Momo를 시작하거나 연결이 복구되면 대기 중인 요청을 확인하고, 요청을 불러오지 못하면 자동으로 다시 시도해요.
+
+<!-- en -->
+
+Fixed a bug that could hide the approval card on the desktop when a bot requested a group move.
+
+You can now review the move on the original computer without opening the bot manager. Momo checks for pending requests at startup and after reconnecting, and retries automatically if a request fails to load.
+
 ## [0.18.79] - 2027-01-02
 
 그룹에서 맡긴 작업의 결과가 봇의 개인 Home에만 남던 문제를 고쳤어요.
