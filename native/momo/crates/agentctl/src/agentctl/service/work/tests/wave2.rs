@@ -699,11 +699,10 @@ async fn a_legacy_worker_close_without_a_tag_releases_after_the_host_confirms_ex
     let root = Scratch::new();
     let (control, asked, id) = prior_worker(&root, None).await;
     let release = serde_json::from_value(json!({"path":"/s/old.jsonl"})).unwrap();
-    control
-        .released("old-worker", Some(&release))
-        .unwrap()
-        .await
-        .unwrap();
+    let closed = control.released("old-worker", Some(&release)).unwrap();
+    // A bot pass can run before the spawned close task even starts.
+    control.reconcile_worker_exits(None).await;
+    closed.await.unwrap();
     assert!(
         control
             .items()
@@ -715,6 +714,9 @@ async fn a_legacy_worker_close_without_a_tag_releases_after_the_host_confirms_ex
             .released
     );
     assert_eq!(count(&asked, "exited", None), 1);
+    assert!(asked.lock().unwrap().iter().any(|(method, args)| {
+        method == "exited" && args["tabId"] == "old-worker" && args["session"] == "/s/old.jsonl"
+    }));
     assert_reassigned(&control, &asked, &id).await;
     control.host.port().close();
 }
