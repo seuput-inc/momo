@@ -1597,3 +1597,31 @@ fn a_store_from_before_the_history_gains_it_once_and_keeps_its_owner_id() {
     assert_eq!(history(&mut items).len(), 1);
     assert_ne!(Items::new(None).unwrap().question_owner().unwrap(), owner);
 }
+
+#[test]
+fn transfer_1449_deleting_a_board_removes_held_and_reserved_work_on_disk() {
+    let root = tempdir().unwrap();
+    let file = root.path().join("items.json");
+    let mut store = Items::new(Some(file.clone())).unwrap();
+    for (bot, id, session) in [
+        ("gone", "held", Some("worker")),
+        ("gone", "reserved", None),
+        ("kept", "other", Some("other-worker")),
+    ] {
+        let mut row = item(id, bot, 0);
+        row.work = Some(
+            serde_json::from_value(json!({
+                "generation":2, "requestedBy":"home", "effectKey":id, "session":session
+            }))
+            .unwrap(),
+        );
+        store.add(row).unwrap();
+    }
+    assert_eq!(store.held_workers().count(), 3);
+    store.remove_bot("gone").unwrap();
+    assert_eq!(store.held_workers().count(), 1);
+    drop(store);
+    let store = Items::new(Some(file)).unwrap();
+    assert_eq!(store.committed_rows().len(), 1);
+    assert_eq!(store.held_workers().next().unwrap().0.id, "other");
+}
