@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.18.77] - 2027-01-02
+
+그룹 보드에서 멤버별로 실행 중인 작업자 수를 확인하고, Telegram과 Discord에서 봇에게 개인 메시지로 일을 맡길 수 있어요.
+
+- **그룹 보드** — 다른 기기의 멤버까지 한곳에서 보고 원하는 멤버의 작업만 골라 볼 수 있어요. 실행 중인 작업자가 0명이어도 경고를 띄우지 않아요. 기기가 오프라인일 때와 최신 작업자 수를 확인할 수 없을 때를 구분해서 표시해요.
+- **작업 기록과 복구** — 그룹에서 맡긴 일은 담당 봇의 보드에 기록해요. 보드가 연결되기 전의 채팅 활동도 반영해요. 중단된 작업을 복구할 때 같은 작업자를 연달아 깨우지 않아요. 결과가 도착하면 검토로 넘기고, 복구에 실패하면 이유와 함께 대기 상태로 남겨요.
+- **개인 메시지와 답장** — 허용한 사용자가 Telegram이나 지정한 Discord DM 채널로 메시지를 보내면 봇이 루틴을 시작할 수 있어요. 외부로 답장을 보낼 때마다 받는 사람과 내용을 보여 주고 승인을 요청해요. 승인한 답장은 원래 대화로 한 번만 보내요.
+- **채팅에서 설치하기** — 스킬과 MCP 서버를 설치하기 전에 출처와 적용 범위, 보안 검사 결과를 확인할 수 있어요. 서버에 검사 결과가 없을 때도 알려 줘요. `momo_ui` 카드에서 MCP 로그인과 연결 상태를 바로 확인할 수 있어요.
+- **스킬 학습** — 도구를 사용하지 않는 모델이 끝난 작업을 검토해 재사용할 절차를 찾아요. 같은 범위의 검토 사이에 간격을 두고 학습한 스킬을 범위별로 최대 16개까지 관리해요. 채팅에서 변경 내역을 확인하고 되돌릴 수 있어요.
+- **미리보기 로그인** — 여러 에이전트에서 직접 로그인, 내장 프레임, 통합 로그인(SSO)에 쓸 주소를 지정할 수 있어요. 매번 주소를 확인하고 승인하면 별도의 비공개 창에서 비밀번호를 채워요. 에이전트에게 비밀번호를 보여 주지 않고 사용자가 직접 제출해요.
+- **대화 요약과 도구 로딩** — 설정에서 Direct API 프로필의 컨텍스트 요약 모델을 따로 고를 수 있어요. MCP 도구는 필요할 때 찾고 확장 요청 화면도 요청이 들어올 때 불러와요.
+- **코드 작업** — Rust의 문자열, 주석, 수명 표기 때문에 괄호가 맞지 않는다고 잘못 알리던 문제를 고쳤어요. 에이전트가 여러 단계로 도구를 실행할 때 같은 세션 안에서만 중간 결과를 이어 쓰고 보관 시간과 메모리 사용량을 제한해요.
+- **봇과 작업자 안내** — 봇과 작업자가 문제의 원인을 찾아 고치고 재발 여부를 확인하도록 안내해요. 봇 도구 설명에 답장 승인 절차도 명시했어요.
+- **검증** — 지정한 창으로만 알림이 가는지, 요청 화면이 늦게 열려도 조작할 수 있는지, 복구에 실패한 작업자마다 대기 사유가 기록되는지 확인하는 테스트를 보강했어요. macOS에서 임시 파일 만료 테스트가 다른 테스트의 영향을 받지 않도록 분리했어요.
+
+<!-- en -->
+
+You can now see each member’s running worker count on the group board and give bots tasks in private Telegram and Discord messages.
+
+- **Group board** — View members across devices and filter tasks by member. A count of zero no longer triggers a warning. Separate labels tell you when a device is offline or its current count is unavailable.
+- **Task history and recovery** — Delegated work stays on the assigned bot’s board. Momo preserves local chat activity while the board connects and avoids repeatedly waking the same worker during recovery. Results go to review. If recovery fails, the task waits with the reason attached.
+- **Private messages and replies** — Messages from allowed users on Telegram or in a designated Discord DM channel can start a bot routine. Review the recipient and text before approving each outgoing reply. Momo sends it to the original conversation and prevents duplicate sends.
+- **Installing from chat** — Review the source, scope and available security findings before installing a skill or MCP server. Momo tells you when a server has no scan results. Follow MCP sign-in and connection status on a `momo_ui` card.
+- **Skill learning** — A model with no tools reviews completed work for reusable steps. Momo spaces out reviews and manages up to 16 learned skills per scope. You can inspect and undo changes in chat.
+- **Preview sign-in** — Across agent backends, you can specify addresses for direct sign-in, embedded forms and single sign-on (SSO). Review the addresses and approve each fill in a separate private window. The password stays hidden from the agent, and you submit the form yourself.
+- **Conversation summaries and tool loading** — Choose a separate context summary model for your Direct API profile in Settings. Momo discovers MCP tools on demand and loads extension dialogs when a request arrives.
+- **Coding** — Rust strings, comments and lifetimes no longer trigger false bracket warnings. Agents can reuse intermediate tool results within the same session, with limits on retention time and memory use.
+- **Bot and worker guidance** — Momo asks bots and workers to address the cause of a recurring problem and verify the fix. Bot tool descriptions also explain how to approve replies.
+- **Checks** — Tests now cover notifications reaching only the intended window, controls becoming available in deferred dialogs and recorded reasons for each failed worker recovery. Temporary file expiry tests on macOS run in isolation to avoid interference from other tests.
+
 ## [0.18.76] - 2027-01-02
 
 미리보기에서 화면 요소를 선택해 주석을 달고, 에이전트에게 맡긴 페이지 제어권을 즉시 되찾을 수 있습니다.
