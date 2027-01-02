@@ -443,7 +443,14 @@ impl Service {
                 serde_json::json!({ "session": session, "text": text }),
             ),
             Out::Precheck { ask, command, cwd } => self.precheck(ask, command, cwd, now),
-            Out::Result { run, name, to } => {
+            Out::Result { run, name, to, failed } => {
+                if failed {
+                    self.tell(
+                        "schedules.result",
+                        serde_json::json!({ "run":run, "name":name, "to":to, "failed":true }),
+                    );
+                    return;
+                }
                 let log = fs::read(self.log_file(&run))
                     .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                     .unwrap_or_default();
@@ -1056,12 +1063,26 @@ fn create(call: &Call) -> Result<Reply, Fault> {
         &params.draft,
         params.origin.as_deref(),
         now,
+        None,
     )?)
 }
 
-pub(crate) async fn local_create(user_data: &Path, draft: &Value) -> Result<Value, Fault> {
+pub(crate) async fn local_create(
+    user_data: &Path,
+    draft: &crate::agentctl::service::types::ScheduleDraft,
+) -> Result<Value, Fault> {
     let service = local_service(user_data).await?;
-    apply_create(&service, draft, None, service.at(None))
+    let group = draft
+        .routine
+        .as_ref()
+        .and_then(|mark| mark.group_origin.as_ref());
+    apply_create(
+        &service,
+        &serde_json::json!(draft),
+        None,
+        service.at(None),
+        group,
+    )
 }
 
 fn apply_create(
@@ -1069,9 +1090,13 @@ fn apply_create(
     draft: &Value,
     origin: Option<&str>,
     now: i64,
+    group: Option<&crate::agentctl::journal::rooms::GroupOrigin>,
 ) -> Result<Value, Fault> {
     service.with(|engine| {
-        let id = engine.create(draft, origin, now)?;
+        let id = match group {
+            Some(_) => engine.create_bound(draft, origin, now, group)?,
+            None => engine.create(draft, origin, now)?,
+        };
         Ok(serde_json::json!({ "id": id, "state": engine.state() }))
     })
 }

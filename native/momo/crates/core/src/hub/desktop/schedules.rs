@@ -560,7 +560,12 @@ impl Services {
             let session = chat.as_deref().or(saved).ok_or_else(|| {
                 Fault::new("wake_session", "This schedule has no saved session to wake")
             })?;
+            // A room's saved thread may have moved or disappeared. The agent
+            // runtime resolves the current thread on that bot's host before waking it.
+            let group_wake = schedule["routine"]["groupOrigin"].is_object()
+                && schedule["routine"]["followUp"].is_null();
             if !thread
+                && !group_wake
                 && !crate::schedules::rules::native_session_id(session)
                 && !tokio::fs::metadata(session)
                     .await
@@ -571,7 +576,11 @@ impl Services {
                     format!("The session to wake is gone ({session})"),
                 ));
             }
-            let session = crate::sessions::wake_session(&self.profile, session).await?;
+            let session = if group_wake {
+                session.to_owned()
+            } else {
+                crate::sessions::wake_session(&self.profile, session).await?
+            };
             let name = schedule["name"].as_str().unwrap_or_default();
             let title = name.strip_prefix("[agent] ").unwrap_or(name).trim();
             let params = json!({"port":control.host.port().id(),"runId":run,"sessionPath":session,
@@ -871,17 +880,36 @@ impl Services {
         let name = data["name"].as_str().unwrap_or_default();
         let text = data["text"].as_str().unwrap_or_default();
         let (session, note) = if let Some(session) = data["to"]["session"].as_str() {
-            (
-                session,
-                format!("The scheduled run \"{name}\" finished. Its answer:\n\n{text}"),
-            )
+            let note = if data["failed"] == true {
+                format!(
+                    "The scheduled run \"{name}\" failed. Check the run history before reporting to the group."
+                )
+            } else {
+                format!("The scheduled run \"{name}\" finished. Its answer:\n\n{text}")
+            };
+            (session, note)
         } else if let Some(session) = data["session"].as_str() {
             (session, text.to_owned())
         } else {
             return;
         };
         if let Some(control) = self.control() {
-            control.note_session(session, &note).await;
+            if let Some(group) = data["to"].get("groupOrigin") {
+                let (Some(run), Ok(origin)) =
+                    (data["run"].as_str(), serde_json::from_value(group.clone()))
+                else {
+                    eprintln!("momo-core: invalid group schedule receipt");
+                    return;
+                };
+                if let Err(error) = control.schedule_result(&origin, run, &note).await {
+                    eprintln!(
+                        "momo-core: group schedule delivery failed: {}",
+                        error.message()
+                    );
+                }
+            } else {
+                control.note_session(session, &note).await;
+            }
         } else {
             eprintln!("momo-core: schedule note not delivered: agent control unavailable");
         }

@@ -554,30 +554,8 @@ impl AgentControl {
             );
         }
         let deliver_host = host.clone();
-        let deliver: Deliver = Arc::new(move |mail: Mail| {
-            let host = deliver_host.clone();
-            Box::pin(async move {
-                let held = host
-                    .mail_held(
-                        &mail.to,
-                        &mail_text(&mail),
-                        &mail_details(&mail),
-                        delivery_for(mail.kind),
-                        mail.attachments.as_ref(),
-                        mail.report_key.as_deref(),
-                    )
-                    .await
-                    .map_err(|failure| DeliveryFailure {
-                        error: failure.error.message(),
-                        kept: failure.kept,
-                    })?;
-                host.review_changed(&mail.to);
-                Ok(held)
-            })
-        });
-        let mailbox =
-            Mailbox::with_coalesce(deliver, Duration::from_millis(tuning.mail_coalesce_ms));
-        let control = AgentControl(Arc::new(Inner {
+        let coalesce = Duration::from_millis(tuning.mail_coalesce_ms);
+        let control = AgentControl(Arc::new_cyclic(|service| Inner {
             native_tools: Default::default(),
             gui_tools: Default::default(),
             host,
@@ -595,7 +573,10 @@ impl AgentControl {
                 .send_outbox
                 .as_ref()
                 .map(|outbox| SendOutbox::with_clock(outbox.file.clone(), clock.clone())),
-            mailbox,
+            mailbox: Mailbox::with_coalesce(
+                Self::report_delivery(deliver_host, service.clone()),
+                coalesce,
+            ),
             bots: Mutex::new(Bots::new(files.bots.clone())),
             bot_moves: Default::default(),
             memory_queue: Mutex::new(()),
@@ -648,6 +629,73 @@ impl AgentControl {
         control.hold_paused();
         control.settle_moves();
         Ok(control)
+    }
+
+    /// Mailbox dispatch and duplicate checks must precede both ordinary and group delivery.
+    /// A pending coalescing timer must not keep a stopped service alive.
+    fn report_delivery(host: Host, service: std::sync::Weak<Inner>) -> Deliver {
+        Arc::new(move |mail: Mail| {
+            let host = host.clone();
+            let service = service.clone();
+            Box::pin(async move {
+                let (target, pin) = if let Some(origin) = &mail.group_origin {
+                    let control = service
+                        .upgrade()
+                        .map(AgentControl)
+                        .ok_or_else(|| "The reporting service stopped.".to_owned())?;
+                    if delivery_for(mail.kind).trigger_turn
+                        && let Some(duplicate) = control
+                            .hold_group_report(origin, &mail)
+                            .map_err(|e| e.message())?
+                    {
+                        return Ok(duplicate);
+                    }
+                    if !delivery_for(mail.kind).trigger_turn && control.group_valid(origin) {
+                        let chat = control
+                            .group_chat(origin)
+                            .ok_or_else(|| "The group chat is unavailable.".to_owned())?;
+                        control.mail_session(&chat, mail, false).await;
+                        return Ok(false);
+                    }
+                    let Some(home) = control
+                        .group_mail_home(&mail)
+                        .await
+                        .map_err(|e| e.message())?
+                    else {
+                        return Ok(false);
+                    };
+                    let target = host
+                        .reach(&home)
+                        .await
+                        .map_err(|e| e.message())?
+                        .ok_or_else(|| "The bot's home chat is unavailable.".to_owned())?;
+                    let pin = host.pin_at(&target, &home, None);
+                    (target, Some(pin))
+                } else {
+                    (mail.to.clone(), None)
+                };
+                let text = mail_text(&mail);
+                let details = mail_details(&mail);
+                let send = host.mail_held(
+                    &target,
+                    &text,
+                    &details,
+                    delivery_for(mail.kind),
+                    mail.attachments.as_ref(),
+                    mail.report_key.as_deref(),
+                );
+                let held = match pin {
+                    Some(pin) => host::for_session(pin, send).await,
+                    None => send.await,
+                }
+                .map_err(|failure| DeliveryFailure {
+                    error: failure.error.message(),
+                    kept: failure.kept,
+                })?;
+                host.review_changed(&target);
+                Ok(held)
+            })
+        })
     }
 
     /// Opt this service into in-memory diagnostics for its remaining lifetime.

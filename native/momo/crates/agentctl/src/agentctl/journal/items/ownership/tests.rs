@@ -96,6 +96,40 @@ fn hidden(items: &mut Items) {
 }
 
 #[test]
+fn a_moved_board_keeps_only_the_claimed_rooms_current_assignment_origin() {
+    use crate::agentctl::journal::rooms::GroupOrigin;
+
+    let (src, dst) = (tempdir().unwrap(), tempdir().unwrap());
+    let (mut from, _) = fixture(src.path());
+    let c = claim();
+    let origin = GroupOrigin {
+        room: c.room.clone(),
+        bot: "a".into(),
+        seq: 7,
+        ..Default::default()
+    };
+    let mut work = from.get("waiting").unwrap().work.clone().unwrap();
+    work.origin = Some(origin.clone());
+    from.commit_work("waiting", work).unwrap();
+    from.change("open", |row| {
+        row.origin = Some(GroupOrigin {
+            room: "elsewhere".into(),
+            ..origin.clone()
+        });
+    })
+    .unwrap();
+    let boards = capture_for_move(src.path(), &from, &c.bots).unwrap();
+    let mut to = open(dst.path());
+    Ledger::decide(dst.path(), &c, Phase::Reserved).unwrap();
+    install(dst.path(), &mut to, &c, &boards).unwrap();
+    Ledger::decide(dst.path(), &c, Phase::Active).unwrap();
+    let row = to.get("waiting").unwrap();
+    assert!(row.work.is_none());
+    assert_eq!(row.group_origin(), Some(&origin));
+    assert!(to.get("open").unwrap().group_origin().is_none());
+}
+
+#[test]
 fn five_real_boards_reopen_without_redelivery_approval_or_worker_recovery() {
     let (src, dst) = (tempdir().unwrap(), tempdir().unwrap());
     let (mut from, data) = fixture(src.path());

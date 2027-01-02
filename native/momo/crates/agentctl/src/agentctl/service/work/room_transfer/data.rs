@@ -596,14 +596,14 @@ impl AgentControl {
                 return fail("The source board changed. Cancel and preview the transfer again.");
             }
             self.rooms()
-                .park_source(&snapshot.room)
+                .park_for(&snapshot.room, Some(&attempt.plan.target))
                 .map_err(Fail::other)?;
             #[cfg(test)]
             self.transfers.checkpoint("parked")?;
             registration::seal(&mut bots, &attempt.ownership())?;
         } else {
             self.rooms()
-                .park_source(&snapshot.room)
+                .park_for(&snapshot.room, Some(&attempt.plan.target))
                 .map_err(Fail::other)?;
         }
         Ok(())

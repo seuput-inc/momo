@@ -27,10 +27,11 @@ impl AgentControl {
         tab_id: &str,
         device: Option<&str>,
         cwd: &str,
+        group_origin: Option<crate::agentctl::journal::rooms::GroupOrigin>,
     ) -> R<bool> {
         let state = self.host.state();
         let since = crate::aimemory::value::iso(self.now().max(0.0) as u64);
-        let worker = match state.tabs.iter().find(|tab| tab.tab_id == tab_id) {
+        let mut worker = match state.tabs.iter().find(|tab| tab.tab_id == tab_id) {
             Some(tab) if tab.device.as_deref() == device && tab.still_new_worker() => worker_seen(
                 tab,
                 caller.session_path.as_deref(),
@@ -50,6 +51,7 @@ impl AgentControl {
                 ..BotWorker::default()
             },
         };
+        worker.group_origin = group_origin;
         let pending = worker.session == tab_id;
         let changed = self.bots().observe_worker(Some(id), tab_id, worker);
         if changed {
@@ -96,6 +98,7 @@ impl AgentControl {
                 Some(WorkerOrigin::Opened),
             );
             worker.session = path.to_owned();
+            worker.group_origin = reservation.group_origin.clone();
             bots.observe_worker(Some(id), &tab.tab_id, worker)
         };
         if changed {

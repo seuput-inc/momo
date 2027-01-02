@@ -47,6 +47,7 @@ mod retire;
 mod review;
 mod room_asked;
 mod room_files;
+mod room_followup;
 mod room_model;
 mod room_relay;
 mod room_reviews;

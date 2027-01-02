@@ -37,8 +37,9 @@ use crate::agentctl::journal::bots::{
 };
 use crate::agentctl::journal::items::{Holders, ItemRecord, Items, STATUSES, parse_iso};
 use crate::agentctl::journal::mail_outbox::{
-    MailAnswer, OutboxMail, RedeliverDeps, redeliver_mail,
+    MailAnswer, OutboxMail, RedeliverDeps, Registration, redeliver_mail,
 };
+use crate::agentctl::journal::rooms::GroupOrigin;
 use crate::agentctl::journal::session_fates::FateState;
 use crate::agentctl::rules::child_watch::{Tell, WatchFacts};
 use crate::agentctl::rules::mail::{
@@ -194,6 +195,9 @@ pub(super) fn session_mail_details(mail: &Mail, session: &str) -> Value {
     details
 }
 
+// Outbox-only metadata. Never send this field to a chat or infer a destination from its path.
+const HELD_GROUP: &str = "heldGroupOrigin";
+
 impl RedeliverDeps for OutboxTabs<'_> {
     fn tab_of(&self, session_path: &str, device: Option<&str>) -> Option<String> {
         let state = self.control.host.state();
@@ -208,6 +212,22 @@ impl RedeliverDeps for OutboxTabs<'_> {
 
     fn held(&self, session_path: &str, device: Option<&str>) -> bool {
         self.control.host.holds(session_path, device)
+    }
+
+    async fn reroute(&self, mail: &OutboxMail) -> bool {
+        let Some(value) = mail.details.get(HELD_GROUP) else {
+            return false;
+        };
+        if let Ok(origin) = serde_json::from_value::<GroupOrigin>(value.clone())
+            && let Err(error) = self.control.resume_group_report(&origin, mail).await
+        {
+            eprintln!(
+                "[bots] group report {} still pending: {}",
+                mail.id,
+                error.message()
+            );
+        }
+        true
     }
 
     async fn send(&self, tab_id: &str, mail: &OutboxMail) -> Option<MailAnswer> {
@@ -1060,6 +1080,8 @@ impl AgentControl {
             {
                 self.deliver_item_mail(session).await;
             }
+            // Recovery can be queued before the bot has a Home.
+            self.deliver_item_mail(&format!("group:{id}")).await;
         }
         Ok(bot)
     }
@@ -1242,12 +1264,165 @@ impl AgentControl {
         self.mail_session(session_path, mail, false).await;
     }
 
+    pub(super) fn group_paused(&self, origin: &GroupOrigin) -> bool {
+        self.bots().find(&origin.bot).is_some_and(|bot| bot.paused)
+    }
+
+    /// Keep the original id and sender under the same TTL and conflict checks as
+    /// Host::mail_held. A missing parent tab cannot identify a group destination.
+    pub(in crate::agentctl::service) fn hold_group_report(
+        &self,
+        origin: &GroupOrigin,
+        mail: &Mail,
+    ) -> R<Option<bool>> {
+        if !self.group_paused(origin) {
+            return Ok(None);
+        }
+        let outbox = self
+            .host
+            .outbox()
+            .ok_or_else(|| Fail::other("Cannot hold the paused bot's report."))?;
+        let state = self.host.state();
+        let sender = state.tabs.iter().find(|tab| tab.tab_id == mail.from);
+        let mut details = mail_details(mail);
+        details[HELD_GROUP] = json!(origin);
+        let entry = OutboxMail {
+            id: mail.id.clone(),
+            session_path: self
+                .group_chat(origin)
+                .or_else(|| self.bot_by_id(&origin.bot).ok()?.home)
+                .unwrap_or_else(|| origin.report_receiver()),
+            device: None,
+            from: Some(
+                sender
+                    .and_then(|tab| tab.session_path.clone())
+                    .unwrap_or_else(|| mail.from.clone()),
+            ),
+            from_device: sender.and_then(|tab| tab.device.clone()),
+            content: mail_text(mail),
+            details,
+            delivery: delivery_for(mail.kind),
+            attachments: mail.attachments.clone(),
+            attachments_corrupt: false,
+            at: self.now(),
+        };
+        match outbox.register_report(
+            entry,
+            mail.report_key.as_deref(),
+            sender.map_or(&[], |tab| tab.former_ids.as_slice()),
+        ) {
+            Registration::Conflict => fail(REPORT_CONFLICT),
+            Registration::Settled => Ok(Some(true)),
+            Registration::New | Registration::Retry(_) => Ok(Some(false)),
+        }
+    }
+
+    async fn resume_group_report(&self, origin: &GroupOrigin, mail: &OutboxMail) -> R<()> {
+        let Some(outbox) = self.host.outbox() else {
+            return Ok(());
+        };
+        if self.group_paused(origin) || !outbox.holds(&mail.id) || mail.attachments_corrupt {
+            return Ok(());
+        }
+        if self.group_followup(origin, &mail.id, &mail.content).await? {
+            outbox.settle(&mail.id);
+            return Ok(());
+        }
+        // The bot left while paused. Pin the fallback to its current Home, never
+        // the former room thread or the tab that happened to replace it.
+        let home = self.group_home(origin)?;
+        let Some(tab) = self.host.reach(&home).await? else {
+            return Ok(());
+        };
+        let pin = self.host.pin_at(&tab, &home, None);
+        if self.host.holds(&home, None)
+            || !outbox.holds(&mail.id)
+            || self.group_home(origin)? != home
+        {
+            return Ok(());
+        }
+        let mut mail = mail.clone();
+        let Some(images) =
+            for_session(pin.clone(), self.host.prepare_redelivery(&tab, &mut mail)).await
+        else {
+            return Ok(());
+        };
+        if self.host.holds(&home, None)
+            || self.group_home(origin)? != home
+            || !outbox.holds(&mail.id)
+        {
+            return Ok(());
+        }
+        if let Some(fields) = mail.details.as_object_mut() {
+            fields.remove(HELD_GROUP);
+        }
+        let send =
+            self.host
+                .send_mail_with(&tab, &mail.content, &mail.details, mail.delivery, &images);
+        if for_session(pin, send)
+            .await?
+            .is_some_and(|answer| answer.journaled)
+        {
+            outbox.settle(&mail.id);
+        }
+        Ok(())
+    }
+
+    /// Watch alerts bypass both the report mailbox and SQLite.
+    pub(super) async fn group_alert_home(&self, mail: &Mail) -> R<Option<String>> {
+        if let Some(origin) = &mail.group_origin
+            && self.hold_group_report(origin, mail)?.is_some()
+        {
+            return Ok(None);
+        }
+        self.group_mail_home(mail).await
+    }
+
+    /// A durable room turn takes this mail, or a departed member gets its current Home.
+    /// A temporary failure must leave the entry in the outbox.
+    pub(in crate::agentctl::service) async fn group_mail_home(
+        &self,
+        mail: &Mail,
+    ) -> R<Option<String>> {
+        let origin = mail
+            .group_origin
+            .as_ref()
+            .ok_or_else(|| Fail::other("Missing group origin."))?;
+        if self
+            .group_followup(origin, &mail.id, &mail_text(mail))
+            .await?
+        {
+            return Ok(None);
+        }
+        self.group_home(origin).map(Some)
+    }
+
     /// Hands `mail` to the chat `session_path` on this computer. `wake`: like a routine's wake-up, the session is
     /// reached first (an asleep tab started, one no tab holds opened in the background) and the mail starts a turn,
     /// whatever its kind (`triggerTurn`, as an aside: an idle chat starts its turn, a running one reads it at its next
     /// step; a plain note would only be shown on an idle chat, re-review W2-1); otherwise it goes by its kind to the tab
     /// that holds the session, or is kept until one does.
     pub async fn mail_session(&self, session_path: &str, mail: Mail, wake: bool) {
+        let home;
+        let session_path = if mail.group_origin.is_some() && wake {
+            match self.group_alert_home(&mail).await {
+                Ok(None) => return,
+                Ok(Some(chat)) => {
+                    home = chat;
+                    &home
+                }
+                Err(error) => {
+                    eprintln!(
+                        "[bots] group mail {} not delivered: {}",
+                        mail.id,
+                        error.message()
+                    );
+                    return;
+                }
+            }
+        } else {
+            session_path
+        };
         let (tab, delivery) = if wake {
             let tab = match self.reach_chat(session_path, None).await {
                 Ok(tab) => tab,
@@ -1366,28 +1541,50 @@ impl AgentControl {
     }
 
     async fn hand_item_mail(&self, session: &str) -> R<()> {
-        if self.host.holds(session, None) {
-            return Ok(());
-        }
         // A reply or worker failure can wake the chat, but must not overtake older notes.
         let mut wake = self
             .items()
             .mail_wakes_session(session)
             .map_err(item_store_error)?;
         for _ in 0..8 {
-            let tab = if std::mem::take(&mut wake) {
-                self.host.reach(session).await?
-            } else {
-                OutboxTabs { control: self }.tab_of(session, None)
-            };
-            let Some(tab) = tab else { break };
-            if self.host.holds(session, None) {
-                break;
-            }
             let Some(mail) = self.items().first_mail(session).map_err(item_store_error)? else {
                 break;
             };
-            let details = session_mail_details(&mail, session);
+            let home;
+            let recipient = if let Some(origin) = &mail.group_origin {
+                if self.group_paused(origin) {
+                    break;
+                }
+                let Some(chat) = self.group_mail_home(&mail).await? else {
+                    self.items().ack_mail(&mail.id).map_err(item_store_error)?;
+                    continue;
+                };
+                home = chat;
+                home.as_str()
+            } else {
+                session
+            };
+            if self.host.holds(recipient, None) {
+                break;
+            }
+            let tab = if mail.group_origin.is_some() || std::mem::take(&mut wake) {
+                self.host.reach(recipient).await?
+            } else {
+                OutboxTabs { control: self }.tab_of(recipient, None)
+            };
+            let Some(tab) = tab else { break };
+            // The item or its binding may have changed while the receiver opened.
+            if self.host.holds(recipient, None)
+                || self
+                    .items()
+                    .first_mail(session)
+                    .map_err(item_store_error)?
+                    .as_ref()
+                    != Some(&mail)
+            {
+                break;
+            }
+            let details = session_mail_details(&mail, recipient);
             let answer = self
                 .host
                 .send_mail(&tab, &mail_text(&mail), &details, delivery_for(mail.kind))
@@ -1426,7 +1623,7 @@ impl AgentControl {
 
     /// The normal child sweep needs a live opener. A restored worker can finish
     /// before Home has a tab. Share the sweep's grace period and per-turn receipt.
-    fn watch_failed_workers_without_home(&self) {
+    async fn watch_failed_workers_without_home(&self) {
         let state = self.host.state();
         if !state.enabled {
             return;
@@ -1466,12 +1663,12 @@ impl AgentControl {
                 store
                     .bound_worker(None, Some(session))
                     .and_then(|(id, _)| store.get(id))
-                    .is_some_and(|row| {
+                    .map(|row| {
                         row.recovery_enabled(&bots, now)
                             && row.work.as_ref().is_some_and(|work| work.authorized())
                     })
             };
-            if !managed {
+            if managed == Some(false) || (managed.is_none() && self.worker_group(tab).is_none()) {
                 continue;
             }
             let facts = WatchFacts {
@@ -1495,9 +1692,24 @@ impl AgentControl {
                 .or_default()
                 .step(&facts);
             for tell in tells {
-                if let Tell::Failed(reason) = tell
-                    && let Err(error) = self.worker_resume_failed(session, now, &reason)
-                {
+                let Tell::Failed(reason) = tell else { continue };
+                if managed.is_none() {
+                    // A worker opened without an item has no board outbox. The follow-up itself
+                    // keeps the receipt, including a paired host's lost reply.
+                    let mut mail = Mail::new(
+                        &format!("failed-{session}-{}", facts.turn.unwrap_or_default()),
+                        &tab.tab_id,
+                        tab.name(),
+                        "",
+                        MailKind::Blocked,
+                        &reason,
+                        now,
+                    );
+                    mail.group_origin = self.worker_group(tab);
+                    if mail.group_origin.is_some() {
+                        self.mail_session("", mail, true).await;
+                    }
+                } else if let Err(error) = self.worker_resume_failed(session, now, &reason) {
                     // The mail did not commit. Let the next pass try again.
                     self.mem().watched.remove(&tab.tab_id);
                     eprintln!("[items] worker failure not saved: {error}");
@@ -1535,9 +1747,11 @@ impl AgentControl {
                 self.memory_pass().await;
             }
             self.settle_rooms().await;
+            self.retry_followups().await;
             self.review_questions();
             if any_bot {
-                self.watch_failed_workers_without_home();
+                self.watch_failed_workers_without_home().await;
+                self.report_group_orphans().await;
             }
             self.reconcile_worker_exits(None).await;
             if let Err(error) = self.recover_released_workers() {
@@ -2877,6 +3091,7 @@ impl AgentControl {
             .unwrap_or("")
             .to_owned();
         match action.as_str() {
+            "roomFollowup" => return self.followup_from(&request, device).await,
             "roomTransferPeer" => return self.receive_transfer(request, device).await,
             "roomBoard" => return self.room_board_from(&request, device).await,
             "itemBoardRows" => return self.item_board_rows(&request, device),
@@ -3570,6 +3785,7 @@ pub(in crate::agentctl::service) fn worker_seen(
             .clone(),
         device: tab.device.clone(),
         origin,
+        group_origin: None,
         opened_by_session: opener.map(str::to_owned),
         title: tab.name().to_owned(),
         cwd: tab.cwd.clone(),

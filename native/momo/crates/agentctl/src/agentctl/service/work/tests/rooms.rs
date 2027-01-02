@@ -14,6 +14,7 @@ mod shared;
 mod transfer;
 mod ui;
 mod unposted;
+mod worker_reports;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -2352,4 +2353,120 @@ async fn a_question_the_room_keeps_no_more_holds_no_later_one_back() {
     assert!(!known(&team) && !team.kept(&mail), "nothing of it is left");
     team.says("Bo", "Two.").await;
     assert_eq!(team.last().text, "Two.");
+}
+
+#[tokio::test]
+async fn only_the_room_schedule_returns_as_a_new_turn_in_the_room() {
+    let root = Scratch::new();
+    accounts(&root);
+    let chats = Chats::default();
+    let main = fake(&chats);
+    let (control, asked) = rig_files(
+        world(&chats),
+        Caps::default(),
+        &kept_files(&root),
+        bots_main(Mails::default(), move |method, args| {
+            if method == "schedules.create" {
+                let mut draft = args["draft"].clone();
+                draft["id"] = json!("schedule-1");
+                return Some(json!({"id":"schedule-1","state":{"schedules":[draft]}}));
+            }
+            main(method, args)
+        }),
+    );
+    let team = Team::over(control, asked, chats, &["Ada", "Bo"]).await;
+    let home = team.home("Ada").await;
+    team.post("@Ada check later").await;
+    team.working(&["Ada"], 1).await;
+    team.until("question delivered", Team::turns_delivered)
+        .await;
+    let thread = team.thread("Ada");
+    for (chat, wake) in [(&home, false), (&thread, false), (&thread, true)] {
+        let mut args = json!({
+            "action":"create", "name":"Daily", "daily_at":"09:00", "prompt":"Check the status."
+        });
+        if wake {
+            args["target"] = json!("self");
+        }
+        let out = team
+            .control
+            .run(&tab_id(chat), "momo_schedule", args, None)
+            .await;
+        assert!(!out.is_error, "{}", out.text);
+    }
+    let drafts: Vec<_> = team
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(method, _)| method == "schedules.create")
+        .map(|(_, args)| args["draft"].clone())
+        .collect();
+    assert_eq!(drafts.len(), 3);
+    assert_eq!(drafts[2]["wakeSession"], thread);
+    assert_eq!(
+        drafts[2]["routine"]["groupOrigin"],
+        drafts[1]["routine"]["groupOrigin"]
+    );
+    assert!(drafts[0]["routine"]["groupOrigin"].is_null());
+    assert_eq!(drafts[0]["resultsTo"]["session"], home);
+    let origin: crate::agentctl::journal::rooms::GroupOrigin =
+        serde_json::from_value(drafts[1]["routine"]["groupOrigin"].clone()).unwrap();
+    assert_eq!(origin.bot, team.ids["Ada"]);
+    assert_eq!(origin.room, team.room);
+    assert_eq!(origin.seq, 1);
+    team.says("Ada", "Scheduled.").await;
+    team.control
+        .schedule_result(&origin, "first", "Private run log")
+        .await
+        .unwrap();
+    team.working(&["Ada"], 2).await;
+    team.until("scheduled question delivered", Team::turns_delivered)
+        .await;
+    assert_eq!(
+        team.control
+            .group_followup_pending(&origin, "schedule-first")
+            .await
+            .unwrap(),
+        Some(true)
+    );
+    assert!(team.questions("Ada")[1].contains("Private run log"));
+    assert!(team.mailed(&tab_id(&home)).is_empty());
+    team.says("Ada", "All checks passed.").await;
+    assert_eq!(team.last().text, "All checks passed.");
+    assert_eq!(
+        team.control
+            .group_followup_pending(&origin, "schedule-first")
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(
+        team.record()
+            .messages
+            .iter()
+            .all(|post| !post.text.contains("Private run log"))
+    );
+    team.control
+        .schedule_result(&origin, "first", "Private run log")
+        .await
+        .unwrap();
+    team.settles().await;
+    assert_eq!(team.questions("Ada").len(), 2);
+    team.update(json!({"bots":["Bo"]})).await;
+    team.control
+        .schedule_result(&origin, "next", "After leaving")
+        .await
+        .unwrap();
+    assert!(
+        team.mailed(&tab_id(&home))
+            .iter()
+            .any(|note| note.contains("After leaving"))
+    );
+    assert!(
+        team.record()
+            .messages
+            .iter()
+            .all(|post| !post.text.contains("After leaving"))
+    );
 }

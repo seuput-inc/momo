@@ -232,6 +232,9 @@ pub struct BotWorker {
     /// Only a fresh spawn or an explicit hand sets this; a parent link proves neither.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<WorkerOrigin>,
+    /// Only the recorded opening operation can supply a group. A parent snapshot is not proof.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_origin: Option<super::rooms::GroupOrigin>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opened_by_session: Option<String>,
     pub title: String,
@@ -1130,6 +1133,11 @@ impl Bots {
         }
         let worker = match at {
             Some(at) => BotWorker {
+                group_origin: if seen.origin.is_none() && bot.workers[at].session == seen.session {
+                    bot.workers[at].group_origin.clone()
+                } else {
+                    seen.group_origin
+                },
                 origin: seen.origin.or_else(|| {
                     if bot.workers[at].session == seen.session {
                         bot.workers[at].origin

@@ -32,6 +32,7 @@ use super::activity::{Activity, ActivityKind, Outcome};
 use super::{Runtime, runtime_of};
 use crate::agent::{HarnessCapability, TurnPermissionScope};
 use crate::agentctl::journal::mail_outbox::{OutboxMail, WAKE_SCOPE_FIELD, WAKE_UNSCOPED};
+use crate::agentctl::journal::rooms::GroupOrigin;
 use crate::agentctl::rules::mail::{Mail, MailDelivery, mail_details, mail_text};
 use crate::agentctl::service::fail::{Fail, R};
 use crate::agentctl::service::host::{Deadline, HostState, for_session};
@@ -42,6 +43,8 @@ use crate::server::{Call, Fault, Registry, Reply, at_once};
 
 /// A run waiting for the turn its wake-up mail starts.
 pub struct Wake {
+    /// A room wake belongs to its own receipt, never to the next idle of the original chat.
+    group: Option<GroupOrigin>,
     session_path: String,
     started: bool,
     /// After the delivery any `idle` ends the turn the mail started or joined: a turn that starts and ends within one
@@ -100,6 +103,8 @@ struct WakeParams {
 
 #[derive(Deserialize)]
 struct WakeMark {
+    #[serde(default, rename = "groupOrigin")]
+    group_origin: Option<GroupOrigin>,
     #[serde(flatten)]
     routine: WakeRoutine,
     #[serde(default, rename = "followUp")]
@@ -168,6 +173,74 @@ impl Runtime {
             None,
         )
         .await
+    }
+
+    /// The room owns delivery, retry and publication. Waiting on a receipt also
+    /// handles a queued question and a replacement thread after a restart.
+    async fn group_wake(self: &Arc<Self>, params: &WakeParams, group: &GroupOrigin) -> R<bool> {
+        let run = params.run_id.clone();
+        let event = format!("schedule-{run}");
+        if !self
+            .control
+            .group_followup(group, &event, &params.text)
+            .await?
+        {
+            return Ok(false);
+        }
+        let runtime = Arc::downgrade(self);
+        let wait = Duration::from_millis(self.config.wake_turn_start_ms);
+        let origin = group.clone();
+        let mut rt = self.rt();
+        let timer = tokio::spawn(async move {
+            let mut delay = Duration::from_millis(250);
+            let deadline = tokio::time::Instant::now() + wait;
+            loop {
+                let Some(me) = runtime.upgrade() else { return };
+                if me.host().port().is_closed() {
+                    return;
+                }
+                match me.control.group_followup_pending(&origin, &event).await {
+                    Ok(Some(false)) if tokio::time::Instant::now() >= deadline => {
+                        let _ = me.control.stop_group_followup(&origin, &event).await;
+                        me.finish_wake(
+                            &run,
+                            None,
+                            Some("No group turn started on the wake-up within 2 minutes".into()),
+                        );
+                        return;
+                    }
+                    Ok(Some(_)) => {
+                        drop(me);
+                        tokio::time::sleep(delay).await;
+                        delay = (delay * 2).min(Duration::from_secs(5));
+                    }
+                    Ok(None) => {
+                        me.finish_wake(&run, Some(0), None);
+                        return;
+                    }
+                    Err(error) => {
+                        me.finish_wake(&run, None, Some(error.message()));
+                        return;
+                    }
+                }
+            }
+        });
+        rt.wakes.insert(
+            params.run_id.clone(),
+            Wake {
+                group: Some(group.clone()),
+                session_path: params.session_path.clone(),
+                started: false,
+                delivered: true,
+                tab_id: None,
+                stopped_code: params.stopped_code,
+                timer: Some(timer),
+                scope: None,
+                scoped: false,
+                deadline: false,
+            },
+        );
+        Ok(true)
     }
 
     fn follow_up_tab(&self, link: &crate::schedules::FollowUp, session: &str) -> R<String> {
@@ -353,6 +426,7 @@ impl Runtime {
             self.rt().wakes.insert(
                 run_id.to_owned(),
                 Wake {
+                    group: None,
                     session_path: session_path.to_owned(),
                     started: owner.is_some_and(|tab| tab.busy),
                     delivered: false,
@@ -628,6 +702,22 @@ impl Runtime {
     /// (`agent_turn_scope` `stop`), which the tab aborts only while that token's turn is admitted or runs, never a turn
     /// that came after it. A scoped run's scope stays held until that turn ended.
     pub fn wake_stop(&self, run_id: &str) -> (Option<String>, bool, Option<String>) {
+        let group = self
+            .rt()
+            .wakes
+            .get(run_id)
+            .and_then(|wake| wake.group.clone().map(|group| (group, wake.stopped_code)));
+        if let Some((origin, code)) = group {
+            let control = self.control.clone();
+            let event = format!("schedule-{run_id}");
+            tokio::spawn(async move {
+                if let Err(error) = control.stop_group_followup(&origin, &event).await {
+                    eprintln!("momo: could not stop group schedule: {}", error.message());
+                }
+            });
+            self.finish_wake(run_id, Some(code), None);
+            return (None, false, None);
+        }
         let state = self.host().state();
         let (path, tab, started, token) = {
             let rt = self.rt();
@@ -832,6 +922,9 @@ impl Runtime {
             }
             let (mut runs, mut scoped) = (Vec::new(), Vec::new());
             for (run, wake) in rt.wakes.iter_mut() {
+                if wake.group.is_some() {
+                    continue;
+                }
                 if let Some(tab) = owner_of(&state, &wake.session_path) {
                     wake.tab_id = Some(tab.tab_id.clone());
                 }
@@ -871,8 +964,26 @@ impl Runtime {
 
 /// `agentRuntime.wake`: see `Runtime::wake`.
 async fn wake_call(call: Call) -> Result<Reply, Fault> {
-    let params: WakeParams = call.params()?;
+    let mut params: WakeParams = call.params()?;
     let runtime = runtime_of(params.port)?;
+    // Item waits retain their direct, single-use delivery and permission checks.
+    if let Some(mark) = &params.routine
+        && mark.routine.kind == crate::agentctl::service::types::NORMAL_ROUTINE
+        && mark.follow_up.is_none()
+        && let Some(group) = &mark.group_origin
+    {
+        if runtime
+            .group_wake(&params, group)
+            .await
+            .map_err(|e| super::fault_of(&e))?
+        {
+            return Reply::json(&());
+        }
+        params.session_path = runtime
+            .control
+            .group_home(group)
+            .map_err(|e| super::fault_of(&e))?;
+    }
     match runtime
         .deliver_wake(
             &params.run_id,

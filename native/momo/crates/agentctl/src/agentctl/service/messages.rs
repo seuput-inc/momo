@@ -44,9 +44,7 @@ use crate::agentctl::journal::send_outbox::{
 };
 use crate::agentctl::journal::session_fates::FateState;
 use crate::agentctl::rules::custody::custody_of;
-use crate::agentctl::rules::mail::{
-    Mail, MailCheck, MailKind, Posted, delivery_for, mail_details, mail_text,
-};
+use crate::agentctl::rules::mail::{Mail, MailCheck, MailKind, Posted, delivery_for};
 use crate::agentctl::rules::pickup::{WorkerResult, parse_worker_result};
 use crate::relock::Relock;
 
@@ -1034,8 +1032,13 @@ impl AgentControl {
             if carried.count > 0 {
                 made.attachments = Some(carried.set.clone());
             }
+            if own_child {
+                self.home_dispatch(caller, target)?;
+            }
             kept.outbox.try_keep(made.clone()).map_err(Fail::Tool)?;
             entry = Some(made);
+        } else if own_child {
+            self.home_dispatch(caller, target)?;
         }
         self.cancel_finish(&target.tab_id);
         // The turn it ended before this dispatch is not this dispatch's ending: a pass that runs before the new turn
@@ -1401,6 +1404,13 @@ impl AgentControl {
     ) -> R<String> {
         let state = self.host.state();
         let mut parent = state.parent_of(&caller.tab_id).map(str::to_owned);
+        // An explicitly addressed sibling, peer or Home is private, even for a group worker.
+        let group = args
+            .to
+            .is_none()
+            .then(|| self.worker_group(caller))
+            .flatten();
+        let group_receiver = group.as_ref().map(|origin| origin.report_receiver());
         // A bot's worker whose saved opener no tab holds any more (a relaunch, a Home gone on in a new conversation)
         // reports where its bot's records place it: the open tab holding that chat, else the bot's Home, reached as
         // `bot:<name>` is. The worker keeps it as its opener, so its finished turn's done mail goes there too.
@@ -1409,6 +1419,7 @@ impl AgentControl {
         if let Some(opener) = self.worker_opener(&state, caller) {
             let tab = match opener.tab {
                 Some(tab) => Some(tab),
+                None if group.is_some() => None,
                 None if args.to.is_none() => Some(self.bot_tab(&opener.bot).await?.tab_id),
                 None => None,
             };
@@ -1418,6 +1429,13 @@ impl AgentControl {
                 reached = self.host.state().tabs(&caller.tab_id);
                 parent = Some(tab);
             }
+        }
+        let orphan = group_receiver.is_some()
+            && parent
+                .as_deref()
+                .is_none_or(|id| !self.host.state().tabs.iter().any(|tab| tab.tab_id == id));
+        if orphan {
+            parent = group_receiver.clone();
         }
         drop(state);
         let tabs = reached.as_deref().unwrap_or(tabs);
@@ -1499,8 +1517,12 @@ impl AgentControl {
             .resolve_attachments(caller, args.attachments.as_deref())
             .await?;
         let to_tab = tabs.iter().find(|tab| tab.tab_id == to);
+        // A room turn receives the report as private input. Land pictures like other files so
+        // its prompt carries the real path, even when the room tab must be reopened.
+        let landing =
+            to_tab.or_else(|| (group.is_some() && caller.device.is_none()).then_some(caller));
         if !resolved.paths.is_empty() {
-            let Some(tab) = to_tab else {
+            let Some(tab) = landing else {
                 return fail(
                     "Not sent: a folder or a file over 10 MiB can only go to a session in Momo. Name its path in the report instead.",
                 );
@@ -1512,17 +1534,17 @@ impl AgentControl {
             None
         } else {
             let carry = self.carry(
-                &to,
-                to_tab.and_then(|tab| tab.device.as_deref()),
+                landing.map_or(to.as_str(), |tab| tab.tab_id.as_str()),
+                landing.and_then(|tab| tab.device.as_deref()),
                 resolved.clone(),
-                if to_tab.is_some() {
+                if to_tab.is_some() && group.is_none() {
                     Inline::Report
                 } else {
                     Inline::None
                 },
                 true,
             );
-            Some(match to_tab {
+            Some(match landing {
                 Some(tab) => for_session(tab.pin(), carry).await?,
                 None => carry.await?,
             })
@@ -1532,10 +1554,8 @@ impl AgentControl {
         // another session's report never does, whatever id it chose (every child's first dispatch is d1, and two children
         // that both said `d1-done` lost the second report on 18 Nov 2026: "Delivered.", and nothing arrived).
         let id = {
-            let receiver = tabs
-                .iter()
-                .find(|tab| tab.tab_id == to)
-                .and_then(|tab| tab.session_path.clone())
+            let receiver = group_receiver
+                .or_else(|| to_tab.and_then(|tab| tab.session_path.clone()))
                 .unwrap_or_else(|| to.clone());
             let sender = caller
                 .session_path
@@ -1577,6 +1597,7 @@ impl AgentControl {
                 kind == MailKind::Done && crate::agentctl::rules::pickup::says_finished(&args.text);
             mail
         };
+        mail.group_origin = group;
         mail.files = args.files.clone();
         mail.attachments = attached
             .as_ref()
@@ -1655,7 +1676,7 @@ impl AgentControl {
             .post_report(mail.clone(), caller.busy_since, &caller.former_ids)
             .await
             .map_err(Fail::other)?;
-        if outcome == Posted::Delivered {
+        if outcome == Posted::Delivered && !orphan {
             self.arrive(&to);
         }
         if let Some(target) = &target
@@ -1668,7 +1689,7 @@ impl AgentControl {
         // opener stands in place of the earlier one.
         if to_parent && matches!(outcome, Posted::Delivered | Posted::Queued) {
             let mut mem = self.mem();
-            if reports_done && caller.busy {
+            if reports_done && caller.busy && !orphan {
                 let opener_run = tabs
                     .iter()
                     .find(|tab| tab.tab_id == to)
@@ -1762,7 +1783,7 @@ impl AgentControl {
                 }
             }
         }
-        if let Some(parent) = &parent {
+        if !orphan && let Some(parent) = &parent {
             self.host.review_changed(parent);
         }
         let mut waiting = match &attached {
@@ -2210,15 +2231,7 @@ impl AgentControl {
             self.now(),
         );
         mail.card = Some(request_id.to_owned());
-        let sent = self
-            .host
-            .mail(
-                opener_tab_id,
-                &mail_text(&mail),
-                &mail_details(&mail),
-                delivery_for(mail.kind),
-            )
-            .await;
+        let sent = self.worker_alert(child, mail).await;
         if let Err(error) = sent {
             // Not delivered (the opener's omp restarting): a later announcement of the same card may try again.
             if let Some(told) = self.mem().cards_told.get_mut(child_tab_id) {

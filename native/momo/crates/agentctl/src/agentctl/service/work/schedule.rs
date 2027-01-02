@@ -10,6 +10,7 @@ use super::super::types::{
     ScheduleOn, ScheduleResultsTo,
 };
 use super::super::wrap::{AGENT_SCHEDULE_PREFIX, describe_frequency};
+use crate::agentctl::journal::rooms::GroupOrigin;
 
 /// `path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path)`.
 pub(super) fn is_absolute(path: &str) -> bool {
@@ -80,6 +81,32 @@ fn absolute(path: &str, what: &str) -> R<String> {
 }
 
 impl AgentControl {
+    fn schedule_origin(&self, caller: &ControlTab) -> Option<GroupOrigin> {
+        if caller.device.is_some() || caller.viewing || caller.agent_worker {
+            return None;
+        }
+        let bot = self.bot_of_folder(&caller.cwd)?;
+        self.item_origin(caller, &bot.id)
+    }
+
+    /// A fresh run carries only its own result. The named session is the old, private
+    /// destination and must never be read back and copied into a room.
+    pub async fn schedule_result(&self, origin: &GroupOrigin, run: &str, note: &str) -> R<()> {
+        if !self
+            .group_followup(origin, &format!("schedule-{run}"), note)
+            .await?
+        {
+            let home = self.group_home(origin)?;
+            self.note_session(&home, note).await;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn group_home(&self, origin: &GroupOrigin) -> R<String> {
+        let bot = self.bot_by_id(&origin.bot)?;
+        Self::message_home(&bot).map(str::to_owned)
+    }
+
     /// `momo_schedule`: create, list, change or cancel the runs an agent put on the Schedules service of a device
     /// (a timer, once, or an event), test one now and read its run history. Only agent-made ones can be changed.
     pub async fn schedule(&self, caller: &ControlTab, args: ScheduleArgs) -> R<String> {
@@ -220,6 +247,15 @@ impl AgentControl {
                     ));
                 }
                 "update" => {
+                    // A private edit may contain a new prompt. It cannot silently acquire
+                    // a public destination by reusing the id of a room's schedule.
+                    if let Some(saved) = &row.group_origin
+                        && (device.is_some()
+                            || self.schedule_origin(caller).is_none()
+                            || self.group_chat(saved) != caller.session_path)
+                    {
+                        return fail("Update this group schedule from its own room.");
+                    }
                     let frequency = self.frequency_of(caller, &args, device.as_ref())?;
                     let name = args.name.clone().filter(|name| !name.is_empty());
                     let prompt = args.prompt.clone().filter(|prompt| !prompt.is_empty());
@@ -313,9 +349,19 @@ impl AgentControl {
         if !is_absolute(&cwd) {
             return fail("folder must be an absolute path.");
         }
+        // This is the host of the bot, even when the group itself lives on a paired
+        // computer. An explicitly named different bot still wakes its own private Home.
+        let group = if device.is_none() {
+            self.schedule_origin(caller)
+                .filter(|origin| bot.as_ref().is_none_or(|target| target.id == origin.bot))
+        } else {
+            None
+        };
         // A wake-up goes to the caller's own session file, which is a path on this computer only.
         let mut wake_session: Option<String> = None;
-        if let Some(bot) = &bot {
+        if bot.is_some() && group.is_some() {
+            wake_session = caller.session_path.clone();
+        } else if let Some(bot) = &bot {
             match &bot.home {
                 Some(home) => wake_session = Some(home.clone()),
                 None => {
@@ -339,7 +385,7 @@ impl AgentControl {
                 }
             }
         }
-        let routine = if let Some(key) = &args.item {
+        let follow_up = if let Some(key) = &args.item {
             if args.target.as_deref() != Some("self") || caller.device.is_some() {
                 return fail("An item follow-up needs target self in its local bot chat.");
             }
@@ -353,14 +399,19 @@ impl AgentControl {
             if item.session != session || item.status != "waiting" {
                 return fail("Choose a waiting item belonging to this chat.");
             }
-            Some(super::super::types::ScheduleRoutine {
-                kind: super::super::types::NORMAL_ROUTINE.into(),
-                bot: String::new(),
-                follow_up: Some(crate::schedules::FollowUp::bind(item)),
-            })
+            Some(crate::schedules::FollowUp::bind(item))
         } else {
             None
         };
+        let room_schedule = group.is_some();
+        let routine = (room_schedule || follow_up.is_some()).then_some(
+            super::super::types::ScheduleRoutine {
+                kind: super::super::types::NORMAL_ROUTINE.into(),
+                bot: String::new(),
+                follow_up,
+                group_origin: group,
+            },
+        );
         let name = format!(
             "{AGENT_SCHEDULE_PREFIX}{}",
             args.name.as_deref().unwrap_or("")
@@ -370,6 +421,10 @@ impl AgentControl {
         // A bot's own fresh-run automation answers in its home chat, which draws the answer as a run result card
         // (Orca's `bot-automation-result-note.ts`), unless the bot named where its answer goes.
         let results_to = match results_to {
+            None if wake_session.is_none() && room_schedule => caller
+                .session_path
+                .clone()
+                .map(|session| ScheduleResultsTo::Session { session }),
             None if wake_session.is_none() && device.is_none() && caller.device.is_none() => self
                 .bot_of_folder(&caller.cwd)
                 .or_else(|| self.bot_of_folder(&cwd))

@@ -40,6 +40,56 @@ fn mail(id: &str) -> (String, Mail) {
 }
 
 #[test]
+fn room_origin_survives_reopen_and_only_the_reserved_generation_controls_delivery() {
+    use crate::agentctl::journal::rooms::GroupOrigin;
+
+    let root = tempdir().unwrap();
+    let file = root.path().join("items.json");
+    let mut items = Items::new(Some(file.clone())).unwrap();
+    let mut row = item("task", "b", 0);
+    assert!(json!(row).get("origin").is_none());
+    let origin = GroupOrigin {
+        bot: row.bot.clone(),
+        room: "team".into(),
+        host: Some("peer".into()),
+        seq: 1,
+        ..Default::default()
+    };
+    row.origin = Some(origin.clone());
+    items.add(row).unwrap();
+    let mut first: ItemWork = serde_json::from_value(json!({
+        "generation":1, "requestedBy":"/room", "effectKey":"first", "released":true
+    }))
+    .unwrap();
+    assert!(json!(first).get("origin").is_none());
+    let work_origin = GroupOrigin { seq: 9, ..origin };
+    first.origin = Some(work_origin.clone());
+    items.commit_work("task", first.clone()).unwrap();
+    drop(items);
+    let mut items = Items::new(Some(file)).unwrap();
+    let row = items.get("task").unwrap();
+    assert_eq!(row.group_origin(), Some(&work_origin));
+    assert!(json!(row.v1()).get("origin").is_none());
+    let home = serde_json::from_value(json!({
+        "generation":2, "requestedBy":"/home", "effectKey":"second"
+    }))
+    .unwrap();
+    items.commit_work("task", home).unwrap();
+    assert!(
+        items
+            .committed_get("task")
+            .unwrap()
+            .group_origin()
+            .is_none()
+    );
+    assert!(items.undo_work("task", "second", Some(first)).unwrap());
+    assert_eq!(
+        items.get("task").unwrap().group_origin(),
+        Some(&work_origin)
+    );
+}
+
+#[test]
 fn a_model_handoff_moves_items_and_waiting_owner_mail_together() {
     let root = tempdir().unwrap();
     let file = root.path().join("items.json");

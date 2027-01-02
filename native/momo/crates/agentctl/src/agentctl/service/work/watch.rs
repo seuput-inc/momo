@@ -11,7 +11,7 @@ use super::super::messages::utc_minutes;
 use super::super::text::{is_agent_card, label, saved_id_of_path};
 use super::super::types::{CloseOpener, ControlTab, ReleasedSession, SessionStateInfo, TabStatus};
 use crate::agentctl::rules::child_watch::{Armed, Phase, Tell, WatchFacts, build_or_test};
-use crate::agentctl::rules::mail::{Mail, MailKind, delivery_for, mail_details, mail_text};
+use crate::agentctl::rules::mail::{Mail, MailKind, delivery_for};
 
 /// The longest error or answer a note quotes.
 const QUOTE_CHARS: usize = 600;
@@ -314,15 +314,7 @@ impl AgentControl {
         }
         mail.instruction = instruction;
         // Kept by the mail outbox: an opener whose omp cannot take it now gets it on the next pass.
-        let _ = self
-            .host
-            .mail(
-                &caller.tab_id,
-                &mail_text(&mail),
-                &mail_details(&mail),
-                delivery_for(kind),
-            )
-            .await;
+        let _ = self.worker_alert(tab, mail).await;
         if kind == MailKind::Blocked {
             self.host.review_changed(&caller.tab_id);
             self.arrive(&caller.tab_id);

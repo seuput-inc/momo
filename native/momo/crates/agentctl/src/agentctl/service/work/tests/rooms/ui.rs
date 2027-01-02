@@ -794,11 +794,36 @@ async fn direct_visuals_keep_each_room_post_and_never_fold_a_new_card_into_an_ea
 
 #[tokio::test]
 async fn direct_visuals_keep_a_paired_rooms_automatic_slider_after_the_original_is_gone() {
+    paired_slider(false).await;
+}
+
+#[tokio::test]
+async fn a_paired_schedule_result_delivers_a_room_owned_image() {
+    paired_slider(true).await;
+}
+
+async fn paired_slider(followup: bool) {
     let mut three = paired::Three::new().await;
     three.mac.group(&["Rex", "Uma"]).await;
     let (room, host) = (&three.mac, &three.mini);
     room.post("compare").await;
     let (chat, _) = three.asked("Rex").await;
+    if followup {
+        let origin = host.control.group_origin(&chat, &host.ids["Rex"]).unwrap();
+        host.change_chat(&chat, |c| {
+            c.last = json!({"id":1,"stopReason":"stop","reply":"NO_REPLY"})
+        });
+        room.until("initial receipt", |t| !t.turn_of(1).open())
+            .await;
+        host.control
+            .schedule_result(&origin, "compare", "Inspect both versions")
+            .await
+            .unwrap();
+        let (thread, prompt) = three.asked("Rex").await;
+        assert_eq!(thread, chat);
+        assert!(prompt.contains("Inspect both versions"));
+    }
+    let seq = room.last().seq;
     let folder = host.control.bot_named("Rex").unwrap().folder;
     let picture = std::path::Path::new(&folder).join("check.png");
     let bytes = momo_base::fs::picture::pixel_png();
@@ -812,12 +837,17 @@ async fn direct_visuals_keep_a_paired_rooms_automatic_slider_after_the_original_
         crate::agentctl::service::a2ui::snapshot_images(&folder, &profile, &mut cards).unwrap();
     std::fs::remove_file(picture).unwrap();
     host.change_chat(&chat, |c| {
-        c.question(&room.mail(1, &host.ids["Rex"]));
+        c.question(&room.mail(seq, &host.ids["Rex"]));
         c.shows(original);
         c.messages.last_mut().unwrap()["details"] = json!({"imageSnapshots":snapshots});
-        c.last = json!({"id":7,"stopReason":"stop","reply":"NO_REPLY"});
+        let reply = if followup {
+            "Comparison ready"
+        } else {
+            "NO_REPLY"
+        };
+        c.last = json!({"id":7,"stopReason":"stop","reply":reply});
     });
-    room.until("final card", |r| !r.turn_of(1).open()).await;
+    room.until("final card", |r| !r.turn_of(seq).open()).await;
     let post = room.last();
     let cmp = &post.ui_messages[0]["createSurface"]["components"][0];
     assert_eq!(cmp["before"], cmp["after"]);
@@ -880,4 +910,148 @@ async fn direct_visuals_never_export_a_typed_profile_reference_or_sensitive_sour
     });
     team.says("Ada", "Shown.").await;
     assert_eq!(team.last().ui_messages, [card("public")]);
+}
+
+#[tokio::test]
+async fn a_group_followup_posts_cards_once_and_never_repeats_explicit_or_quiet_finals() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    team.post("Check").await;
+    team.working(&["Ada"], 1).await;
+    team.until("delivered", Team::turns_delivered).await;
+    let origin = team
+        .control
+        .group_origin(&team.thread("Ada"), &team.ids["Ada"])
+        .unwrap();
+    team.says("Ada", "NO_REPLY").await;
+    for (n, event) in ["card", "manual", "quiet"].into_iter().enumerate() {
+        assert!(
+            team.control
+                .group_followup(&origin, event, "private input")
+                .await
+                .unwrap()
+        );
+        team.working(&["Ada"], n + 2).await;
+        let seq = team.last().seq;
+        team.change("Ada", |chat| chat.question(&team.mail(seq, &origin.bot)));
+        match event {
+            "card" => {
+                team.change("Ada", |chat| chat.shows(card("result")));
+                team.says("Ada", "Complete.").await;
+                assert_eq!(team.last().ui_messages, [card("result")]);
+            }
+            "manual" => {
+                team.tool(
+                    &team.thread("Ada"),
+                    json!({"action":"post","room":team.room,"text":"Posted."}),
+                )
+                .await;
+                team.says("Ada", "@Bo private memo").await;
+                assert_eq!(team.last().text, "Posted.");
+            }
+            _ => team.says("Ada", "private memo\nNO_REPLY").await,
+        }
+        assert_eq!(
+            team.control
+                .group_followup_pending(&origin, event)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+    let shown = team.control.rooms_view();
+    assert_eq!(shown[0]["messages"].as_array().unwrap().len(), 3);
+    assert!(!shown.to_string().contains("private"));
+    assert!(!shown.to_string().contains("NO_REPLY"));
+    assert!(team.questions("Bo").is_empty());
+    team.update(json!({"bots":["Bo"]})).await;
+    assert!(
+        !team
+            .control
+            .group_followup(&origin, "late", "stale")
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn paired_followup_collects_public_text_and_cards_under_the_exact_event_receipt() {
+    let mut three = paired::Three::new().await;
+    three.mac.group(&["Rex", "Uma"]).await;
+    let (owner, host) = (&three.mac, &three.mini);
+    owner.post("Check").await;
+    let (chat, _) = three.asked("Rex").await;
+    let origin = host.control.group_origin(&chat, &host.ids["Rex"]).unwrap();
+    host.change_chat(&chat, |chat| {
+        chat.last = json!({"id":1,"stopReason":"stop","reply":"NO_REPLY"})
+    });
+    owner
+        .until("initial answer", |t| !t.turn_of(1).open())
+        .await;
+    for (n, event) in ["done", "explicit", "silent"].into_iter().enumerate() {
+        assert!(
+            host.control
+                .group_followup(&origin, event, "raw private report")
+                .await
+                .unwrap()
+        );
+        let seq = owner.last().seq;
+        let (thread, prompt) = three.asked("Rex").await;
+        assert!(prompt.contains("raw private report"));
+        assert_eq!(chat, thread);
+        host.change_chat(&thread, |chat| {
+            chat.busy = true;
+            chat.question(&owner.mail(seq, &origin.bot));
+            if n == 0 {
+                chat.shows(card("result"));
+            }
+        });
+        if n == 1 {
+            host.tool(
+                &thread,
+                json!({"action":"post","room":owner.room,"text":"Already posted."}),
+            )
+            .await;
+        }
+        let reply = ["Finished.", "@Uma private memo", "NO_REPLY"][n];
+        host.change_chat(&thread, |chat| {
+            chat.busy = false;
+            if n != 0 {
+                chat.shows(card("private"));
+            }
+            chat.last = json!({"id":n + 2,"stopReason":"stop","reply":reply});
+        });
+        owner.until("receipt", |t| !t.turn_of(seq).open()).await;
+        assert!(
+            host.control
+                .group_followup(&origin, event, "second attempt")
+                .await
+                .unwrap()
+        );
+        if n == 0 {
+            assert_eq!(owner.last().text, "Finished.");
+            assert_eq!(owner.last().ui_messages, [card("result")]);
+        }
+    }
+    let shown = owner.control.rooms_view();
+    assert_eq!(shown[0]["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(shown[0]["messages"][2]["text"], "Already posted.");
+    assert!(!shown.to_string().contains("private"));
+    assert!(!shown.to_string().contains("NO_REPLY"));
+    assert!(
+        !owner
+            .asked_there("roomAsk")
+            .iter()
+            .any(|q| q.to_string().contains("raw private report"))
+    );
+    owner
+        .command(json!({"action":"roomDelete","id":owner.room}))
+        .await;
+    assert!(
+        !host
+            .control
+            .group_followup(&origin, "stale", "late")
+            .await
+            .unwrap()
+    );
 }

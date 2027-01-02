@@ -346,9 +346,10 @@ pub enum Out {
     },
     /// A quiet note (no turn) into the session file `session`: a wake-up that turned itself off, a wait that ended.
     Note { session: String, text: String },
-    /// A fresh run succeeded and its result goes somewhere (`to`, the schedule's `resultsTo`): the host reads its answer
-    /// from the log and, unless it is quiet, tells main.
+    /// A fresh run's answer, or a failure notice for the room that requested the run.
+    /// A failed run's log must never be used as an answer.
     Result {
+        failed: bool,
         run: String,
         name: String,
         to: Value,
@@ -2122,8 +2123,27 @@ impl Engine {
         origin: Option<&str>,
         now: i64,
     ) -> Result<String, Fault> {
+        self.create_bound(draft, origin, now, None)
+    }
+
+    /// Only the local agent-control service supplies a room binding. Neither a draft
+    /// from Settings nor a peer request can set it by naming a room or session.
+    pub(super) fn create_bound(
+        &mut self,
+        draft: &Value,
+        origin: Option<&str>,
+        now: i64,
+        group: Option<&crate::agentctl::journal::rooms::GroupOrigin>,
+    ) -> Result<String, Fault> {
         self.now = now;
         let id = self.save(draft, None, origin, None)?;
+        if let Some(group) = group
+            && origin.is_none()
+            && let Some(at) = self.find(&id)
+            && let Some(mark) = self.schedules[at].get_mut("routine")
+        {
+            mark["groupOrigin"] = json!(group);
+        }
         self.changed();
         Ok(id)
     }
@@ -2364,6 +2384,9 @@ impl Engine {
             .and_then(|at| self.schedules[at].get("routine"))
             .cloned()
         {
+            if origin.is_some() && kept.get("groupOrigin").is_some() {
+                return Err(fault("Edit this group schedule on the bot's computer."));
+            }
             clean.insert("routine".into(), kept);
         }
         if !clean.contains_key("routine") {
@@ -2384,7 +2407,9 @@ impl Engine {
             {
                 return Err(fault("An item binding cannot be changed"));
             }
-            clean.insert("routine".into(), json!({"kind":"normal","followUp":link}));
+            if existing.is_none() {
+                clean.insert("routine".into(), json!({"kind":"normal","followUp":link}));
+            }
         }
         if let Some(link) = follow_up(&clean)
             && (origin.is_some()
@@ -3499,19 +3524,34 @@ impl Engine {
         // Where a fresh run's result goes, read before `finish` may delete a spent schedule.
         let results = self
             .find(&id)
-            .filter(|_| status == "succeeded")
             .map(|at| &self.schedules[at])
             .filter(|schedule| !schedule.contains_key("wakeSession"))
+            .filter(|schedule| {
+                status == "succeeded"
+                    || (status == "failed"
+                        && schedule
+                            .get("routine")
+                            .is_some_and(|mark| mark["groupOrigin"].is_object()))
+            })
             .and_then(|schedule| {
-                let to = schedule.get("resultsTo").filter(|to| to.is_object())?;
-                Some((
-                    text(schedule, "name").unwrap_or_default().to_owned(),
-                    to.clone(),
-                ))
+                let mut to = schedule
+                    .get("resultsTo")
+                    .filter(|to| to.is_object())?
+                    .clone();
+                // Only the admission-owned routine can authorize a group result.
+                to.as_object_mut()?.remove("groupOrigin");
+                if let Some(group) = schedule
+                    .get("routine")
+                    .and_then(|mark| mark.get("groupOrigin"))
+                {
+                    to["groupOrigin"] = group.clone();
+                }
+                Some((text(schedule, "name").unwrap_or_default().to_owned(), to))
             });
         self.finish(run, status, code, error);
         if let Some((name, to)) = results {
             self.outs.push(Out::Result {
+                failed: status == "failed",
                 run: run.to_owned(),
                 name,
                 to,

@@ -38,6 +38,60 @@ impl Team {
 }
 
 #[tokio::test]
+async fn only_the_room_chat_tags_an_item_even_while_home_and_the_room_are_both_open() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Rex"]).await;
+    let home = team.home("Ada").await;
+    team.post("@Ada ship").await;
+    team.working(&["Ada"], 1).await;
+    team.until("delivered", Team::turns_delivered).await;
+    let id = team.task(&team.thread("Ada"), "Ada", "Ship").await;
+    team.board_call(&home, json!({"action":"add","title":"Private"}), false)
+        .await;
+    let row = team.control.items().committed_get(&id).unwrap();
+    let origin = row.group_origin().unwrap();
+    assert!(origin.host.is_none());
+    assert_eq!(origin.bot, team.ids["Ada"]);
+    assert_eq!(origin.room, team.room);
+    assert_eq!(origin.seq, 1);
+    {
+        let store = team.control.items();
+        let private = store.find(&team.ids["Ada"], "2").unwrap().unwrap();
+        assert!(private.group_origin().is_none());
+    }
+    team.board_call(
+        &home,
+        json!({"action":"set","item":id,"status":"working"}),
+        false,
+    )
+    .await;
+    let resumed = team.control.items().committed_get(&id).unwrap();
+    assert!(resumed.group_origin().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paired_question_stores_the_asking_computer_on_the_bots_own_board() {
+    let mut three = super::paired::Three::new().await;
+    three.mini.home("Rex").await;
+    three.hear();
+    three.mac.group(&["Rex", "Uma"]).await;
+    three.mac.post("@Rex verify").await;
+    let (chat, _) = three.asked("Rex").await;
+    three.mini.change_chat(&chat, |chat| chat.busy = true);
+    three
+        .mac
+        .until("paired question delivered", Team::turns_delivered)
+        .await;
+    let id = three.mini.task(&chat, "Rex", "Verify").await;
+    let row = three.mini.control.items().committed_get(&id).unwrap();
+    let origin = row.group_origin().unwrap();
+    assert_eq!(origin.host.as_deref(), Some("Mac"));
+    assert_eq!(origin.bot, three.mini.ids["Rex"]);
+    assert_eq!(origin.room, three.mac.room);
+    assert_eq!(origin.seq, three.mac.last().seq);
+}
+
+#[tokio::test]
 async fn add_suggests_one_open_check_on_the_same_board_without_changing_either_item() {
     let root = Scratch::new();
     let team = Team::new(&root, &["Ada", "Rex"]).await;

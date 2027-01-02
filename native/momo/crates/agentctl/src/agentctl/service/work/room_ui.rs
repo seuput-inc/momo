@@ -206,6 +206,9 @@ impl RoomUi {
     /// Keep a deleted card's id and history for deduplication, but no empty row for the person
     /// or a member reading the room. A nonempty replay can only end empty on a deletion.
     pub(super) fn show_post(post: &RoomMessage) -> bool {
+        if post.turns.iter().any(|turn| turn.followup.is_some()) {
+            return false;
+        }
         !post.text.is_empty()
             || !post.attachments.is_empty()
             || post.member_files.is_some()

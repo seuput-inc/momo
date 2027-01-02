@@ -933,3 +933,114 @@ async fn a_relaunch_keeps_the_owners_place_and_the_reports_that_went_in_together
     let told: Vec<_> = asked.iter().filter(|told| told.contains("B-two")).collect();
     assert!(told.len() <= 1, "{told:?}");
 }
+
+#[tokio::test]
+async fn a_missing_worker_resumes_in_its_own_group_even_without_home() {
+    let launch = Launch::new();
+    let team = launch.open(&["Ada"], Chats::default()).await;
+    team.post("Check the package").await;
+    team.working(&["Ada"], 1).await;
+    team.until("delivery", Team::turns_delivered).await;
+    let chat = team.thread("Ada");
+    let result = team
+        .control
+        .run(
+            &tab_id(&chat),
+            "momo_item",
+            json!({"action":"add","title":"Package","status":"working","done_means":"Checked"}),
+            None,
+        )
+        .await;
+    assert!(!result.is_error, "{}", result.text);
+    team.says("Ada", "Checking.").await;
+    launch.now.fetch_add(31_000, Ordering::Relaxed);
+    team.control.request_plan_check();
+    team.control.nudge_planned().await;
+    team.working(&["Ada"], 2).await;
+    assert!(team.questions("Ada")[1].contains("Resume interrupted work now: #1"));
+    team.control.request_plan_check();
+    team.control.nudge_planned().await;
+    assert_eq!(
+        team.record()
+            .messages
+            .iter()
+            .filter(|p| p.turns.iter().any(|turn| turn.followup.is_some()))
+            .count(),
+        1
+    );
+    assert!(team.control.bot_named("Ada").unwrap().home.is_none());
+    team.says("Ada", "Recovered.").await;
+    assert_eq!(team.last().text, "Recovered.");
+}
+
+#[tokio::test]
+async fn a_queued_followup_keeps_its_private_input_and_receipt_across_a_restart() {
+    let launch = Launch::new();
+    let chats = Chats::default();
+    let team = launch.open(&["Ada"], chats.clone()).await;
+    team.post("Start").await;
+    team.working(&["Ada"], 1).await;
+    team.until("delivery", Team::turns_delivered).await;
+    let origin = team
+        .control
+        .group_origin(&team.thread("Ada"), &team.ids["Ada"])
+        .unwrap();
+    team.says("Ada", "Checking.").await;
+    team.change("Ada", |chat| chat.busy = true);
+    team.show();
+    assert!(
+        team.control
+            .group_followup(&origin, "completion", "private report")
+            .await
+            .unwrap()
+    );
+    let team = launch.restart(team, chats).await;
+    team.change("Ada", |chat| chat.busy = false);
+    team.show();
+    team.control.settle_rooms().await;
+    team.working(&["Ada"], 1).await;
+    assert!(team.questions("Ada")[0].contains("private report"));
+    team.says("Ada", "Complete.").await;
+    assert!(
+        team.control
+            .group_followup(&origin, "completion", "another attempt")
+            .await
+            .unwrap()
+    );
+    assert_eq!(team.last().text, "Complete.");
+    assert_eq!(team.questions("Ada").len(), 1);
+}
+
+#[tokio::test]
+async fn ready_notices_never_mix_titles_from_home_and_the_group() {
+    let launch = Launch::new();
+    let team = launch.open(&["Ada"], Chats::default()).await;
+    let home = team.home("Ada").await;
+    team.post("Plan the checks").await;
+    team.working(&["Ada"], 1).await;
+    team.until("delivery", Team::turns_delivered).await;
+    let thread = team.thread("Ada");
+    for (chat, title) in [(&home, "Home secret"), (&thread, "Group check")] {
+        let result = team
+            .control
+            .run(
+                &tab_id(chat),
+                "momo_item",
+                json!({"action":"add","title":title,"status":"planned","done_means":"Checked"}),
+                None,
+            )
+            .await;
+        assert!(!result.is_error, "{}", result.text);
+    }
+    team.says("Ada", "Planned.").await;
+    team.control.request_plan_check();
+    team.control.nudge_planned().await;
+    team.working(&["Ada"], 2).await;
+    let question = &team.questions("Ada")[1];
+    assert!(question.contains("Group check"), "{question}");
+    assert!(!question.contains("Home secret"));
+    let private = team.mailed(&tab_id(&home)).join("\n");
+    assert!(private.contains("Home secret"), "{private}");
+    assert!(!private.contains("Group check"));
+    team.says("Ada", "NO_REPLY").await;
+}

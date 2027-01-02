@@ -2897,3 +2897,45 @@ async fn group_folder_bot_relay_preserves_counts_and_rejects_a_changed_copy() {
         }
     }
 }
+
+#[tokio::test]
+async fn work_of_a_retained_member_follows_the_confirmed_move_only() {
+    let mut pair = Pair::new().await;
+    let origin = crate::agentctl::journal::rooms::GroupOrigin {
+        room: pair.win.room.clone(),
+        bot: pair.win.ids["Bo"].clone(),
+        seq: 1,
+        created_at: pair.win.record().created_at.clone(),
+        host: None,
+    };
+    let replaced = crate::agentctl::journal::rooms::GroupOrigin {
+        bot: pair.win.ids["Ada"].clone(),
+        ..origin.clone()
+    };
+    let approved = pair.confirm().await;
+    let answer = pair.win.control.room_transfer(approved).await.unwrap();
+    assert_eq!(answer["roomTransfer"]["phase"], "moved", "{answer}");
+    pair.reopen_target().await;
+    pair.win.follows("from", "to", &pair.mac).await;
+    pair.mac.follows("to", "from", &pair.win).await;
+    assert!(
+        !pair
+            .win
+            .control
+            .group_followup(&replaced, "task", "old bot")
+            .await
+            .unwrap()
+    );
+    assert!(
+        pair.win
+            .control
+            .group_followup(&origin, "task", "private input")
+            .await
+            .unwrap()
+    );
+    let question = pair.mac.last();
+    assert_eq!(question.turns[0].bot, origin.bot);
+    assert!(question.turns[0].followup.is_some());
+    assert!(question.text.is_empty());
+    assert!(pair.win.control.rooms().find(&origin.room).is_none());
+}

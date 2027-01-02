@@ -430,6 +430,11 @@ pub fn install_linked(
             if let Some(paths) = paths {
                 row.item.session = paths.get(&row.item.session).ok_or_else(invalid)?.clone();
             }
+            // Only the room in this ownership claim moved with the bot. Local
+            // remains local on the target. Never reinterpret another host's id.
+            row.item.origin = row.item.origin.take().filter(|origin| {
+                origin.host.is_none() && origin.room == claim.room && origin.bot == *bot
+            });
             freeze(&mut row.item, items.last_event)?;
             last_event = last_event.max(row.item.events.iter().map(|e| e.id).max().unwrap_or(0));
             storage::save_row(&tx, &mut row.item, 0, true)?;

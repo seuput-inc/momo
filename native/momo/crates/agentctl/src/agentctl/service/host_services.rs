@@ -351,7 +351,7 @@ impl Host {
                 .await;
         }
         if self.caps.services == Services::Desktop {
-            let answer = crate::schedules::local_create(self.state().profile_dir()?, &json!(draft))
+            let answer = crate::schedules::local_create(self.state().profile_dir()?, draft)
                 .await
                 .map_err(failed)?;
             return decode("schedules.create", answer);
