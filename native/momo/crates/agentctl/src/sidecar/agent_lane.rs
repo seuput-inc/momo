@@ -6575,7 +6575,7 @@ impl AgentBackend {
             }
             "abort" | "abort_and_restore_queue" => {
                 self.stop_queued_mail(now_ms);
-                self.withdraw_asides(now_ms);
+                self.withdraw_asides(cwd, now_ms);
                 if let Some(goal) = self.goal.as_mut()
                     && goal.status == goal::GoalStatus::Active
                 {
