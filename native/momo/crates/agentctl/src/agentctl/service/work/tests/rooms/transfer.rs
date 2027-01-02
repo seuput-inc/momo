@@ -3,6 +3,9 @@ mod ownership;
 use super::paired::{Link, computer, configured_computer};
 use super::*;
 use crate::agentctl::journal::rooms::{RoomTransfer, Rooms};
+use crate::agentctl::service::paired_item::Step as PeerStep;
+
+const PAIRED_EFFECT: &str = "0123456789abcdef0123456789abcdef";
 
 fn target_receipt(root: &Scratch, token: &Value) -> std::path::PathBuf {
     root.0.join("room-transfers").join(format!(
@@ -255,6 +258,25 @@ impl Pair {
         let link = self.link.clone();
         let chats = Chats::default();
         let away = move |method: &str, args: &Value| -> Option<Away> {
+            if method == "peerRequestOverride" && args["method"] == "host.item.worktree" {
+                let target = link.lock().unwrap().get("to").cloned()?;
+                let tab = format!("item-{PAIRED_EFFECT}");
+                assert_eq!(args["device"], "mini");
+                assert_eq!(args["params"], json!({"itemTab":tab,"discard":true}));
+                let result = match cut.as_str() {
+                    "rollback-blocked" => Err("[remote_blocked] still open".into()),
+                    "rollback-kept" => Ok(json!("kept")),
+                    "legacy-missing" => Err("No such peer receipt.".into()),
+                    _ => target
+                        .peer_receipt("from", &tab, PeerStep::Abort { closed: true })
+                        .map(|tree| {
+                            assert!(tree.is_null());
+                            json!(true)
+                        })
+                        .map_err(|error| error.message()),
+                };
+                return Some(Box::pin(async move { result }));
+            }
             if method != "botsCommand" {
                 return None;
             }

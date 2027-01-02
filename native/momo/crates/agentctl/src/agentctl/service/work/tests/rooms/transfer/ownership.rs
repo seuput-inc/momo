@@ -1550,3 +1550,398 @@ async fn transfer_1430_sweep_waits_for_idle_and_keeps_reservations() {
     source.reconcile_remote_workers(None, Some(&moving));
     assert!(!released());
 }
+
+fn stale_assignment(fixture: &Move, status: &str, remote: bool, reserved: bool) -> String {
+    let id = held_worker(fixture, status);
+    let source = &fixture.pair.win.control;
+    source
+        .items()
+        .change(&id, |row| {
+            row.touched = 1.0;
+            if !row.is_open() {
+                row.closed = Some(1.0);
+            }
+            if status == "planned" {
+                row.snoozed_until = Some("2098-06-01T09:00:00Z".into());
+            }
+            let work = row.work.as_mut().unwrap();
+            if !remote {
+                work.device = None;
+            }
+            if reserved {
+                work.session = None;
+            }
+            if remote || reserved {
+                work.effect_key = PAIRED_EFFECT.into();
+                work.accepted_tab = Some(format!("item-{PAIRED_EFFECT}"));
+            }
+        })
+        .unwrap()
+        .unwrap();
+    id
+}
+
+async fn check_repaired_move(fixture: &Move, id: &str) {
+    let source = &fixture.pair.win.control;
+    let before = source.items().committed_get(id).unwrap();
+    let answer = source.room_transfer(fixture.request.clone()).await.unwrap();
+    let preview = &answer["roomTransfer"];
+    assert_eq!(preview["blockers"], json!([]), "{preview}");
+    let mut commit = fixture.request.clone();
+    commit["step"] = json!("commit");
+    commit["token"] = preview["token"].clone();
+    let mut expected = before;
+    let work = expected.work.as_mut().unwrap();
+    work.released = true;
+    work.revoked = true;
+    assert_eq!(source.items().committed_get(id).unwrap(), expected);
+    let result = source.room_transfer(commit).await.unwrap();
+    assert_eq!(result["roomTransfer"]["phase"], "moved", "{result}");
+    let target = fixture.pair.mac.control.items().committed_get(id).unwrap();
+    assert_eq!(target.title, expected.title);
+    assert!(target.work.is_none());
+}
+
+#[tokio::test]
+async fn transfer_1449_archived_local_hold_is_repaired_without_losing_history() {
+    let fixture = Move::new("").await;
+    let source = &fixture.pair.win.control;
+    let id = stale_assignment(&fixture, "done", false, false);
+    assert!(!source.items().get(&id).unwrap().visible_at(source.now()));
+    check_repaired_move(&fixture, &id).await;
+    fixture.assert_archived();
+}
+
+#[tokio::test]
+async fn transfer_1449_missing_local_worker_releases_waiting_item() {
+    let fixture = Move::new("").await;
+    let id = stale_assignment(&fixture, "waiting", false, false);
+    check_repaired_move(&fixture, &id).await;
+}
+
+#[tokio::test]
+async fn transfer_1449_abandoned_reservations_release_snoozed_items() {
+    for remote in [false, true] {
+        let fixture = Move::new("").await;
+        let id = stale_assignment(&fixture, "planned", remote, true);
+        if remote {
+            let source = &fixture.pair.win.control;
+            let blocked = source.room_transfer(fixture.request.clone()).await.unwrap();
+            assert_eq!(blocked["roomTransfer"]["token"], "");
+            paired_state(&fixture, json!([]));
+        }
+        check_repaired_move(&fixture, &id).await;
+    }
+}
+
+fn requested_rollback(fixture: &Move) -> bool {
+    fixture
+        .pair
+        .win
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(method, args)| {
+            method == "peerRequestOverride" && args["method"] == "host.item.worktree"
+        })
+}
+
+#[tokio::test]
+async fn transfer_1449_canceled_submitted_worker_never_requests_rollback() {
+    use crate::agentctl::service::types::ItemOpen;
+    let fixture = Move::new("").await;
+    let source = &fixture.pair.win.control;
+    let id = stale_assignment(&fixture, "waiting", true, false);
+    let tab = format!("item-{PAIRED_EFFECT}");
+    let fingerprint = "f".repeat(64);
+    for step in [
+        PeerStep::Accept {
+            effect: ItemOpen {
+                item: id.clone(),
+                generation: 7,
+                effect_key: PAIRED_EFFECT.into(),
+            },
+            backend: BackendId::Omp,
+        },
+        PeerStep::Open { session: None },
+        PeerStep::Bind {
+            session: "private-session".into(),
+        },
+        PeerStep::First {
+            session: "private-session".into(),
+            fingerprint: fingerprint.clone(),
+        },
+        PeerStep::Confirm { fingerprint },
+    ] {
+        fixture
+            .pair
+            .mac
+            .control
+            .peer_receipt("from", &tab, step)
+            .unwrap();
+    }
+    source
+        .owner_item(&json!({"id":id,"status":"canceled"}), false)
+        .await
+        .unwrap();
+    let work = source.items().committed_get(&id).unwrap().work.unwrap();
+    assert!(work.revoked && !work.rollback_pending && !work.released);
+    paired_state(&fixture, json!([]));
+    check_repaired_move(&fixture, &id).await;
+    assert!(!requested_rollback(&fixture));
+}
+
+#[tokio::test]
+async fn transfer_1449_host_confirms_absence_before_accept() {
+    for cut in ["", "legacy-missing"] {
+        let fixture = Move::new(cut).await;
+        let source = &fixture.pair.win.control;
+        let id = stale_assignment(&fixture, "waiting", true, true);
+        source
+            .items()
+            .change(&id, |row| row.work.as_mut().unwrap().accepted_tab = None)
+            .unwrap()
+            .unwrap();
+        source
+            .owner_item(&json!({"id":id,"status":"canceled"}), false)
+            .await
+            .unwrap();
+        assert!(
+            !source
+                .items()
+                .committed_get(&id)
+                .unwrap()
+                .work
+                .unwrap()
+                .released
+        );
+        paired_state(&fixture, json!([]));
+        check_repaired_move(&fixture, &id).await;
+        assert!(requested_rollback(&fixture));
+    }
+}
+
+#[tokio::test]
+async fn transfer_1449_empty_summaries_cannot_confirm_a_paired_rollback() {
+    for (cut, status, reserved) in [
+        ("rollback-blocked", "waiting", true),
+        ("rollback-kept", "canceled", false),
+        ("legacy-missing", "waiting", true),
+    ] {
+        let fixture = Move::new(cut).await;
+        let source = &fixture.pair.win.control;
+        let id = stale_assignment(&fixture, status, true, reserved);
+        if !reserved {
+            source
+                .items()
+                .change(&id, |row| {
+                    row.work.as_mut().unwrap().rollback_pending = true
+                })
+                .unwrap()
+                .unwrap();
+        }
+        let before = source.items().committed_get(&id).unwrap();
+        paired_state(&fixture, json!([]));
+        source.recover_released_workers().unwrap();
+        assert_eq!(source.items().committed_get(&id).unwrap(), before);
+        let blocked = source.room_transfer(fixture.request.clone()).await.unwrap();
+        assert_eq!(blocked["roomTransfer"]["token"], "", "{blocked}");
+        assert_eq!(source.items().committed_get(&id).unwrap(), before);
+        assert!(requested_rollback(&fixture));
+    }
+}
+
+#[tokio::test]
+async fn transfer_1449_active_assignments_and_opens_still_block() {
+    let fixture = Move::new("").await;
+    let team = &fixture.pair.win;
+    let source = &team.control;
+    for remote in [false, true] {
+        for reserved in [false, true] {
+            let id = stale_assignment(&fixture, "done", remote, reserved);
+            let before = source.items().committed_get(&id).unwrap();
+            let accepted = format!("item-{PAIRED_EFFECT}");
+            let worker = tab(
+                if reserved { &accepted } else { "restored" },
+                json!({
+                    "sessionPath":"private-session","status":"running","busy":true,"agentWorker":true
+                }),
+            );
+            if remote {
+                paired_state(&fixture, json!([worker]));
+            } else {
+                let mut state = world(&team.chats);
+                state["tabs"].as_array_mut().unwrap().push(worker);
+                crate::ports::apply_state(
+                    team.control.host.port(),
+                    team.version.fetch_add(1, Ordering::Relaxed),
+                    &state.to_string(),
+                )
+                .unwrap();
+            }
+            let answer = source.room_transfer(fixture.request.clone()).await.unwrap();
+            assert_eq!(answer["roomTransfer"]["token"], "", "{answer}");
+            assert_eq!(source.items().committed_get(&id).unwrap(), before);
+        }
+    }
+    let id = stale_assignment(&fixture, "planned", false, true);
+    source
+        .items()
+        .change(&id, |item| item.work.as_mut().unwrap().accepted_tab = None)
+        .unwrap();
+    source
+        .mem()
+        .item_opens
+        .insert(id.clone(), crate::agentctl::service::util::Flight::new());
+    let blocked = source.room_transfer(fixture.request.clone()).await.unwrap();
+    assert_eq!(blocked["roomTransfer"]["token"], "");
+    assert!(
+        !source
+            .items()
+            .committed_get(&id)
+            .unwrap()
+            .work
+            .unwrap()
+            .released
+    );
+    source.mem().item_opens.remove(&id);
+    check_repaired_move(&fixture, &id).await;
+}
+
+#[tokio::test]
+async fn transfer_1449_bot_sweep_repairs_historical_receipts_on_both_hosts() {
+    let fixture = Move::new("").await;
+    let source = &fixture.pair.win.control;
+    paired_state(&fixture, json!([]));
+    for remote in [false, true] {
+        for (status, reserved) in [
+            ("planned", true),
+            ("done", false),
+            ("canceled", false),
+            ("waiting", false),
+        ] {
+            let id = stale_assignment(&fixture, status, remote, reserved);
+            source.bots_tick().await;
+            let work = source.items().committed_get(&id).unwrap().work.unwrap();
+            assert!(
+                work.revoked && work.released,
+                "{status} {remote} {reserved}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn transfer_1449_exit_rechecks_retry_and_persists_before_preview() {
+    let fixture = Move::new("").await;
+    let team = &fixture.pair.win;
+    let source = &team.control;
+    let id = stale_assignment(&fixture, "waiting", false, false);
+    let before = source.items().committed_get(&id).unwrap();
+    let mut state = world(&team.chats);
+    state["tabs"].as_array_mut().unwrap().push(tab(
+        "new-tab",
+        json!({
+            "formerIds":["worker-tab"],"status":"exited","scheduledRetry":{"at":1,"attempt":1}
+        }),
+    ));
+    for retry in [true, false] {
+        if !retry {
+            state["tabs"].as_array_mut().unwrap().last_mut().unwrap()["scheduledRetry"] =
+                Value::Null;
+            source.items().set_fail_writes(true).unwrap();
+        }
+        crate::ports::apply_state(
+            source.host.port(),
+            team.version.fetch_add(1, Ordering::Relaxed),
+            &state.to_string(),
+        )
+        .unwrap();
+        let blocked = source.room_transfer(fixture.request.clone()).await.unwrap();
+        assert_eq!(blocked["roomTransfer"]["token"], "");
+        assert_eq!(source.items().committed_get(&id).unwrap(), before);
+    }
+    source.items().set_fail_writes(false).unwrap();
+    check_repaired_move(&fixture, &id).await;
+}
+
+#[tokio::test]
+async fn transfer_1449_exit_confirmation_cannot_release_a_new_generation() {
+    let root = Scratch::new();
+    let slot = Arc::new(Mutex::new(None::<AgentControl>));
+    let callback = slot.clone();
+    let (control, _) = rig_files(
+        world(&Chats::default()),
+        Caps::default(),
+        &kept_files(&root),
+        bots_main(Mails::default(), move |method, _| {
+            if method == "exited" {
+                let ctl = callback.lock().unwrap().take().unwrap();
+                ctl.items()
+                    .change("task", |item| {
+                        let work = item.work.as_mut().unwrap();
+                        work.generation += 1;
+                        work.effect_key = "next".into();
+                        work.session = None;
+                        work.accepted_tab = None;
+                    })
+                    .unwrap()
+                    .unwrap();
+            }
+            None
+        }),
+    );
+    *slot.lock().unwrap() = Some(control.clone());
+    control
+        .items()
+        .add(ItemRecord {
+            id: "task".into(),
+            bot: "bot".into(),
+            session: "home".into(),
+            status: "waiting".into(),
+            work: Some(
+                serde_json::from_value(json!({
+                    "generation":1, "effectKey":"old", "requestedBy":"home",
+                    "session":"old-session", "acceptedTab":"old-tab"
+                }))
+                .unwrap(),
+            ),
+            ..Default::default()
+        })
+        .unwrap();
+    control.reconcile_worker_exits(None).await;
+    let work = control.items().committed_get("task").unwrap().work.unwrap();
+    assert_eq!(work.generation, 2);
+    assert!(work.authorized());
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn transfer_1449_close_reconciles_before_the_next_bot_pass() {
+    let fixture = Move::new("").await;
+    let source = &fixture.pair.win.control;
+    paired_state(&fixture, json!([]));
+    // Hold the background pass so only the owner close can repair these rows.
+    source.mem().bot_ticking = true;
+    for (remote, reserved, status) in [
+        (false, false, "done"),
+        (false, true, "done"),
+        (true, false, "canceled"),
+        (true, true, "canceled"),
+    ] {
+        let id = stale_assignment(&fixture, "waiting", remote, reserved);
+        source
+            .owner_item(&json!({"id":id,"status":status}), false)
+            .await
+            .unwrap();
+        let item = source.items().committed_get(&id).unwrap();
+        assert_eq!(item.status, status);
+        let work = item.work.unwrap();
+        assert!(
+            work.released && work.revoked,
+            "{remote} {reserved} {status}"
+        );
+    }
+    source.mem().bot_ticking = false;
+}

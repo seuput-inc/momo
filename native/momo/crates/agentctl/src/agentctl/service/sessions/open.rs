@@ -115,9 +115,12 @@ impl OpeningItem<'_> {
             && work.effect_key == self.effect.effect_key
             && work.device.as_deref() == Some(device)
             && !work.released
-            && (released || work.session.is_some() && !work.revoked)
+            && (released || !work.rollback_pending)
         {
-            work.revoked = true;
+            // An unbound reservation still reports "held" to a different
+            // request. Pending rollback itself prevents a late bind.
+            work.revoked |= released || work.session.is_some();
+            work.rollback_pending = !released;
             work.released = released;
             store.commit_work(self.id, work).map_err(Fail::Tool)?;
             if released {
@@ -135,27 +138,14 @@ impl OpeningItem<'_> {
         tree: Option<&super::super::types::TabWorktree>,
     ) -> R<Option<WorktreeRemoval>> {
         self.record_rollback(device, false)?;
-        let tab = format!("item-{}", self.effect.effect_key);
-        let discard = tree.map_or(Value::Bool(true), |tree| json!(tree.reference()));
-        let answer = self
+        let removal = self
             .control
-            .host
-            .peer::<Value>(
-                device,
-                "host.item.worktree",
-                json!({"itemTab":tab,"discard":discard}),
-                Some(300_000),
-            )
+            .discard_paired_item_tree(device, &self.effect.effect_key, tree)
             .await?;
-        let removal = if answer == true {
-            WorktreeRemoval::Removed
-        } else if let Ok(removal) = serde_json::from_value(answer) {
-            removal
-        } else {
-            return Ok(None);
-        };
-        self.record_rollback(device, true)?;
-        Ok(Some(removal))
+        if removal.is_some() {
+            self.record_rollback(device, true)?;
+        }
+        Ok(removal)
     }
 }
 
@@ -259,6 +249,32 @@ impl Drop for PendingOpen<'_> {
 }
 
 impl AgentControl {
+    // Both open retries and reconciliation must obtain the host's abort
+    // receipt. Only a missing tree or a confirmed removal completes it.
+    pub(in crate::agentctl::service) async fn discard_paired_item_tree(
+        &self,
+        device: &str,
+        effect_key: &str,
+        tree: Option<&super::super::types::TabWorktree>,
+    ) -> R<Option<WorktreeRemoval>> {
+        let tab = format!("item-{effect_key}");
+        let discard = tree.map_or(Value::Bool(true), |tree| json!(tree.reference()));
+        let answer = self
+            .host
+            .peer::<Value>(
+                device,
+                "host.item.worktree",
+                json!({"itemTab":tab,"discard":discard}),
+                Some(300_000),
+            )
+            .await?;
+        if answer == true {
+            Ok(Some(WorktreeRemoval::Removed))
+        } else {
+            Ok(serde_json::from_value(answer).ok())
+        }
+    }
+
     pub(in crate::agentctl::service) fn accept_item_open(
         &self,
         caller_id: &str,
@@ -1110,7 +1126,7 @@ impl AgentControl {
                         && match work.session.as_deref() {
                             None => !work.revoked,
                             Some(path) => {
-                                work.revoked
+                                work.rollback_pending
                                     && state
                                         .deleted_at_path(path, work.device.as_deref())
                                         .is_none()
@@ -1129,7 +1145,9 @@ impl AgentControl {
                     if work.revoked && !retry_rollback {
                         return fail(held_receipt(&state, work, id));
                     }
-                    if retry && (work.accepted_tab.is_none() || retry_rollback) {
+                    if retry
+                        && (work.accepted_tab.is_none() && !work.rollback_pending || retry_rollback)
+                    {
                         Some((
                             ItemOpen {
                                 item: id.clone(),
@@ -1179,6 +1197,7 @@ impl AgentControl {
                                 device: device.clone().flatten(),
                                 released: false,
                                 revoked: false,
+                                rollback_pending: false,
                                 process_tag: None,
                                 retired,
                                 revoked_workers,

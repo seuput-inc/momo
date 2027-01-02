@@ -3122,6 +3122,7 @@ async fn managed_item_open_recovers_only_a_tab_accepted_by_the_assigner() {
         device: None,
         released: false,
         revoked: false,
+        rollback_pending: false,
         process_tag: None,
         retired: Vec::new(),
         revoked_workers: Vec::new(),

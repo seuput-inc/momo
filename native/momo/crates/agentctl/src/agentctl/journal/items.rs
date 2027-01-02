@@ -245,6 +245,10 @@ pub struct ItemWork {
     /// Revocation survives reopening the item. Only confirmed teardown releases the generation.
     #[serde(default, skip_serializing_if = "is_false")]
     pub revoked: bool,
+    /// A failed paired open is awaiting host rollback. Ordinary cancellation also
+    /// revokes the worker, but can never discard an already submitted prompt.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rollback_pending: bool,
     /// The host-issued process tag observed on the bound local worker, never a tool argument.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process_tag: Option<String>,
@@ -285,7 +289,7 @@ impl ItemWork {
     }
 
     pub fn authorized(&self) -> bool {
-        !self.released && !self.revoked
+        !self.released && !self.revoked && !self.rollback_pending
     }
 
     /// Whether `name` is its worker's session or tab, on its computer (`device`).

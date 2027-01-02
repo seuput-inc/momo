@@ -11,6 +11,15 @@ use super::fail::{Fail, R, fail};
 use super::types::{DeviceState, ItemOpen, WorktreeRef};
 use super::{AgentControl, INSTANCES};
 
+const NO_RECEIPT: &str = "No such peer receipt.";
+
+pub(super) fn missing_receipt(error: &Fail) -> bool {
+    // A peer tool fault can arrive as plain text or with its known code.
+    matches!(error, Fail::Other { code, message }
+        if code.as_deref().is_none_or(|code| code == "tool_error")
+            && message.strip_prefix("[tool_error] ").unwrap_or(message) == NO_RECEIPT)
+}
+
 // The control snapshot can lag a deletion. Consult the live store too.
 // An in-progress mutation blocks use but cannot retire an execution.
 pub(super) fn tombstoned(state: &super::host::HostState, path: &str, device: Option<&str>) -> bool {
@@ -286,16 +295,44 @@ impl Receipts {
                 return fail("The worker was deleted.");
             }
         }
+        let effect_key = || {
+            tab.strip_prefix("item-")
+                .filter(|key| key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+        };
+        let receipt = |effect, backend, aborted| Receipt {
+            peer: peer.into(),
+            tab: tab.into(),
+            effect,
+            backend,
+            worktree: None,
+            opened: false,
+            observed: None,
+            session: None,
+            first: None,
+            confirmed: false,
+            checkout_released: false,
+            aborted,
+        };
         let (next, result) = match step {
+            // The pool confirmed closure under the tab lock. Fence a delayed
+            // Accept for this peer and effect before acknowledging absence.
+            // Empty item and generation zero cannot name a real assignment.
+            Step::Abort { closed: true } if idx.is_none() => {
+                let Some(key) = effect_key() else {
+                    return fail("Invalid managed open address.");
+                };
+                let effect = ItemOpen {
+                    item: String::new(),
+                    generation: 0,
+                    effect_key: key.into(),
+                };
+                (receipt(effect, None, true), Value::Null)
+            }
             Step::Accept { effect, backend } => {
                 if effect.item.is_empty()
                     || effect.item.encode_utf16().count() > 200
                     || !(1..=9_007_199_254_740_991).contains(&effect.generation)
-                    || !tab.strip_prefix("item-").is_some_and(|key| {
-                        key == effect.effect_key
-                            && key.len() == 32
-                            && key.bytes().all(|b| b.is_ascii_hexdigit())
-                    })
+                    || effect_key() != Some(effect.effect_key.as_str())
                 {
                     return fail("Invalid managed open address.");
                 }
@@ -321,26 +358,10 @@ impl Receipts {
                         "The prior execution has not been confirmed deleted on this host.",
                     );
                 }
-                (
-                    Receipt {
-                        peer: peer.into(),
-                        tab: tab.into(),
-                        effect,
-                        backend: Some(backend),
-                        worktree: None,
-                        opened: false,
-                        observed: None,
-                        session: None,
-                        first: None,
-                        confirmed: false,
-                        checkout_released: false,
-                        aborted: false,
-                    },
-                    json!(true),
-                )
+                (receipt(effect, Some(backend), false), json!(true))
             }
             step => {
-                let i = idx.ok_or_else(|| Fail::Tool("No such peer receipt.".into()))?;
+                let i = idx.ok_or_else(|| Fail::Tool(NO_RECEIPT.into()))?;
                 let r = &rows[i];
                 let observe = matches!(step, Step::Observe { .. });
                 match step {
@@ -559,7 +580,7 @@ impl Receipts {
             .as_ref()
             .ok_or_else(|| Fail::Tool("The peer receipt journal is unavailable.".into()))?;
         let Some(row) = rows.iter().find(|r| r.peer == peer && r.tab == tab) else {
-            return fail("No such peer receipt.");
+            return fail(NO_RECEIPT);
         };
         if retired(rows, row) {
             return fail("The peer receipt belongs to a retired generation.");
@@ -845,6 +866,40 @@ mod tests {
                 .unwrap(),
             1
         );
+    }
+
+    #[test]
+    fn closed_abort_before_accept_confirms_absence_and_fences_late_accept() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("items.json");
+        let tab = format!("item-{}", "a".repeat(32));
+        let mut receipts = Receipts::new(Some(&profile));
+        assert!(
+            receipts
+                .apply("owner", &tab, Step::Abort { closed: false }, |_| false)
+                .is_err()
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                receipts
+                    .apply("owner", &tab, Step::Abort { closed: true }, |_| false)
+                    .unwrap(),
+                Value::Null
+            );
+            receipts = Receipts::new(Some(&profile));
+        }
+        assert!(
+            receipts
+                .apply("owner", &tab, accept_omp(effect('a', 1)), |_| false)
+                .is_err()
+        );
+        let next = format!("item-{}", "b".repeat(32));
+        receipts
+            .apply("owner", &next, accept_omp(effect('b', 2)), |_| false)
+            .unwrap();
+        receipts
+            .apply("other", &tab, accept_omp(effect('a', 1)), |_| false)
+            .unwrap();
     }
 
     #[test]

@@ -138,6 +138,7 @@ impl AgentControl {
 
     pub(super) async fn capture(&self, ctx: &IpcContext, plan: &Plan) -> R<Vec<u8>> {
         if !plan.move_bots.is_empty() {
+            self.reconcile_worker_exits(Some(&plan.move_bots)).await;
             self.reconcile_remote_workers(None, Some(&plan.move_bots));
         }
         let registrations = if plan.move_bots.is_empty() {
