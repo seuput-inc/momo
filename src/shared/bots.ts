@@ -424,7 +424,8 @@ export interface RoomTransferPlan {
 }
 
 export type RoomTransferRequest =
-	| { action: "roomTransfer"; step: "status" }
+	| { action: "roomTransfer"; step: "status" | "approval" }
+	| { action: "roomTransfer"; step: "approve" | "deny"; token: string }
 	| { action: "roomTransfer"; step: "archive"; id: string }
 	| ({ action: "roomTransfer"; step: "preview" | "commit" | "resume" | "abort"; token?: string } & RoomTransferPlan);
 
@@ -449,6 +450,30 @@ export interface RoomTransferResult {
 	blockers: string[];
 }
 
+/** A source-desktop decision. The agent may request it but never submit the owner's answer. */
+export interface RoomApproval extends RoomTransferPlan {
+	source: "local";
+	name: string;
+	token: string;
+	ready: boolean;
+	expiresAt: number;
+	moveBots: string[];
+	moving: { id: string; name: string }[];
+	remoteMembers: { id: string; name: string; device: string }[];
+	workers: {
+		bot: string;
+		item: string;
+		number: number;
+		device: string | null;
+		generation: number;
+		version: number;
+		review: boolean;
+	}[];
+	warnings: string[];
+	blockers: string[];
+	schedules: NonNullable<RoomTransferResult["schedules"]>;
+}
+
 export interface BotsState {
 	bots: Bot[];
 	/** Open items, and closed ones for `ITEM_CLOSED_KEPT_DAYS`. */
@@ -459,6 +484,7 @@ export interface BotsState {
 	madeRoom?: Pick<Room, "id" | "device">;
 	/** Only present on a reply to the native owner's transfer command. */
 	roomTransfer?: RoomTransferResult;
+	roomApproval?: RoomApproval;
 	roomArchive?: {
 		source: string;
 		mapping: Record<string, string>;

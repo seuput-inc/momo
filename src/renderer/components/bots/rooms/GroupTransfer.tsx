@@ -1,19 +1,13 @@
 /** Only the source's native owner gets a status reply. The original key may disappear after commit, so keep
  * the reviewed plan until the service resolves it. A fresh window can find a parked group from New group. */
 import { useEffect, useRef, useState } from "react";
-import type {
-	BotsState,
-	Room,
-	RoomTransferPlan,
-	RoomTransferRequest,
-	RoomTransferResult,
-} from "../../../../shared/bots";
+import type { BotsState, Room, RoomTransferPlan, RoomTransferResult } from "../../../../shared/bots";
 import { useT } from "../../../lib/i18n";
 import { roomByKey, roomKey } from "../../../lib/rooms";
 import { reloadBotFeeds, useBotsStore } from "../../../stores/bots";
 import { useRemoteStore } from "../../../stores/remote";
-import { webRuntime } from "../../../web/runtime";
 import { failureText } from "../bot-kit";
+import { nativeOwner, request } from "./room-transfer";
 import { matchMembers } from "./TransferMembers";
 import { type Draft, missingMember, TransferPlan } from "./TransferPlan";
 import { TransferReview } from "./TransferReview";
@@ -22,15 +16,6 @@ import { TransferStatus } from "./TransferStatus";
 type Pending = NonNullable<BotsState["roomTransfers"]>[number];
 type Rows = ReturnType<typeof matchMembers>;
 export type TransferEntry = { kind: "plan"; room: Room } | { kind: "pending"; saved: Pending };
-
-function nativeOwner() {
-	const platform = document.documentElement.dataset.platform;
-	return !webRuntime() && (platform === "darwin" || platform === "win32");
-}
-async function request(input: RoomTransferRequest) {
-	if (!nativeOwner()) throw Error();
-	return window.omp.bots.command(input);
-}
 
 const validId = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
 const ids = (value: unknown) => Array.isArray(value) && value.every(validId);

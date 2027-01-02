@@ -160,7 +160,10 @@ fn check_value(key: &str, s: &Value, v: &mut Value, deferred: bool) -> bool {
                 return false;
             }
             for (k, x) in map {
-                let Some(field) = s["properties"].get(k) else {
+                let Some(field) = s["properties"].get(k).or_else(|| {
+                    s.get("additionalProperties")
+                        .filter(|schema| schema.is_object())
+                }) else {
                     if s["additionalProperties"] == false {
                         return false;
                     }
@@ -237,6 +240,22 @@ fn refined(tool: &str, v: &Value) -> bool {
             })
         }),
         "momo_room" => match v["action"].as_str() {
+            Some("preview") => {
+                has("room")
+                    && has("target")
+                    && v.as_object().is_some_and(|o| {
+                        o.keys().all(|key| {
+                            matches!(
+                                key.as_str(),
+                                "action" | "room" | "target" | "leader" | "projects" | "moveBots"
+                            )
+                        })
+                    })
+            }
+            Some("apply") => {
+                has("room") && has("token") && v.as_object().is_some_and(|o| o.len() == 3)
+            }
+            _ if has("target") || has("token") || has("projects") || has("moveBots") => false,
             Some("create") => {
                 has("name")
                     && ![
@@ -523,6 +542,40 @@ fn room_membership_has_one_schema_for_strict_and_loose_arguments() {
             mutates(Tool::Room, &json!({"action":action})),
             !matches!(action, "list" | "read")
         );
+    }
+}
+
+#[test]
+fn transfer_apply_accepts_only_the_room_and_the_preview_token() {
+    use crate::agentctl::service::{text::mutates, types::Tool};
+    let preview = json!({"action":"preview","room":"Crew","target":"desk-id","leader":"ada","moveBots":["ada"],
+        "projects":{"/repos/demo":"D:\\demo","/offline":null}});
+    let apply = json!({"action":"apply","room":"Crew","token":"preview-token"});
+    assert!(!mutates(Tool::Room, &preview));
+    assert!(mutates(Tool::Room, &apply));
+    for loose in [true, false] {
+        let room = |args: Value| parse(&json!({"tool":"momo_room","args":args,"loose":loose}));
+        assert_eq!(room(preview.clone())["args"], preview);
+        assert_eq!(room(apply.clone())["args"], apply);
+        for invalid in [
+            json!({"action":"preview","room":"Crew"}),
+            json!({"action":"preview","room":"Crew","target":" "}),
+            json!({"action":"preview","room":"Crew","target":"desk","moveBots":[]}),
+            json!({"action":"preview","room":"Crew","target":"desk","moveBots":[" "]}),
+            json!({"action":"preview","room":"Crew","target":"desk","projects":{"/a":false}}),
+            json!({"action":"preview","room":"Crew","target":"desk","token":"other"}),
+            json!({"action":"apply","room":"Crew"}),
+            json!({"action":"apply","room":"Crew","token":" "}),
+            json!({"action":"apply","room":"Crew","token":"tok","target":"other"}),
+            json!({"action":"apply","room":"Crew","token":"tok","projects":{}}),
+            json!({"action":"apply","room":"Crew","token":"tok","moveBots":["ada"]}),
+            json!({"action":"apply","room":"Crew","token":"tok","approved":true}),
+            json!({"action":"create","name":"Crew","target":"desk"}),
+            json!({"action":"read","room":"Crew","projects":{}}),
+            json!({"action":"post","room":"Crew","token":"tok"}),
+        ] {
+            assert_eq!(room(invalid.clone())["ok"], false, "{invalid}");
+        }
     }
 }
 

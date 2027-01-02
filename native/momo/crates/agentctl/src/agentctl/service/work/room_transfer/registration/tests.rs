@@ -93,6 +93,7 @@ fn registration_moves_five_only_after_room_receipt_or_restores_on_cancel() {
             .unwrap();
         let store = Store::new(Some(&b.join("test.db")));
         let saved = Receipt {
+            workers: vec![],
             binding: None,
             digest: to.digest.clone(),
             expected: "expected".into(),

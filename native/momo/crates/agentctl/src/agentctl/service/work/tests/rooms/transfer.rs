@@ -258,6 +258,26 @@ impl Pair {
         let link = self.link.clone();
         let chats = Chats::default();
         let away = move |method: &str, args: &Value| -> Option<Away> {
+            if cut == "active-worker"
+                && args["tabId"] == "live-worker"
+                && matches!(method, "command" | "release")
+            {
+                let source = link.lock().unwrap().get("from").cloned()?;
+                let mut state = world(&Chats::default());
+                let (version, result) = if method == "command" {
+                    assert_eq!(args["command"]["type"], "abort");
+                    state["tabs"].as_array_mut().unwrap().push(tab("live-worker",json!({
+                        "sessionPath":"original-worker","agentWorker":true,"webEdits":"clean",
+                        "lastRun":{"stopReason":"aborted","id":4},"closeTurn":{"pool":1,"entry":1,"turn":4}
+                    })));
+                    (10000, json!({"success":true}))
+                } else {
+                    assert_eq!(args["expectedTurn"]["turn"], 4);
+                    (10001, json!(true))
+                };
+                crate::ports::apply_state(source.host.port(), version, &state.to_string()).unwrap();
+                return Some(Box::pin(async move { Ok(result) }));
+            }
             if method == "peerRequestOverride" && args["method"] == "host.item.worktree" {
                 let target = link.lock().unwrap().get("to").cloned()?;
                 let tab = format!("item-{PAIRED_EFFECT}");

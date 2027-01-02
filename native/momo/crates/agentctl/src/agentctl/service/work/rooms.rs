@@ -30,6 +30,7 @@ use super::super::host::Deadline;
 use super::super::types::{ControlTab, RoomArgs};
 use super::bots::new_id;
 use super::bots_share::Across;
+use super::capabilities;
 use super::room_files::file_line;
 use super::room_reviews::review_words;
 use super::room_runs::{
@@ -846,10 +847,52 @@ impl AgentControl {
         true
     }
 
+    /// Transfers start on the group's computer. A local member can only request a move of
+    /// its own group. Full control also lets a main chat request one, never approve it.
+    pub(super) fn transfer_room_for(&self, caller: &ControlTab, key: &str) -> R<RoomRecord> {
+        if self.turn_scope_of(caller).is_some() {
+            return fail("Request a group transfer in a current local chat.");
+        }
+        let room = if let Some(bot) = self.bot_of_folder(&caller.cwd) {
+            self.room_author(caller, &Member::local(&bot))?;
+            let (group, _) = self.member_group(Some(key), &bot.id)?;
+            if group.device().is_some() {
+                return fail("Request the transfer on the computer that owns the group.");
+            }
+            self.rooms()
+                .find(&group.id)
+                .filter(|room| room.id == group.id && room.members.contains(&bot.id))
+                .cloned()
+        } else {
+            let state = self.host.state();
+            if !state.full_enabled
+                || state.parent_of(&caller.tab_id).is_some()
+                || state
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.tab_id == caller.tab_id && tab.opened_by_session.is_some())
+                || !self.current_room_author(&state, caller, None)
+            {
+                return fail("Use a member's chat or a local main chat with full control.");
+            }
+            self.rooms().find(key).cloned()
+        }
+        .ok_or_else(|| Fail::Tool("No such local group.".into()))?;
+        self.room_writable(&room.id)?;
+        Ok(room)
+    }
+
     /// `momo_room`: a bot's chat creates a group, invites members, lists its groups, reads and posts.
     /// A paired host's chat this computer holds is that bot's chat here (its copy names the folder).
     /// A reply to a paired group's question (`roomAsk`) goes back to that device.
     pub async fn room_tool(&self, caller: &ControlTab, args: RoomArgs) -> R<String> {
+        if matches!(args.action.as_str(), "preview" | "apply") {
+            if capabilities::approval(self, caller).await == crate::agent::ApprovalMode::ReadOnly {
+                return fail("A read-only session cannot request a group transfer.");
+            }
+            let room = self.transfer_room_for(caller, args.room.as_deref().unwrap_or_default())?;
+            return Box::pin(self.agent_room_transfer(caller, &room, &args)).await;
+        }
         let member = match caller.device.as_deref() {
             Some(device) => {
                 let bot = self.across().copies.bot_in_folder(device, &caller.cwd);

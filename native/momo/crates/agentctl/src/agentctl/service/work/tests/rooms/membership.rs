@@ -305,6 +305,75 @@ async fn pending_invites_keep_other_additions_and_cannot_follow_a_revoked_caller
 }
 
 #[tokio::test]
+async fn a_member_answering_in_the_group_thread_can_request_a_transfer() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    team.post("@Ada move this group to Desk").await;
+    team.working(&["Ada"], 1).await;
+    let thread = team.thread("Ada");
+    let state = team.control.host.state();
+    let caller = state
+        .tabs
+        .iter()
+        .find(|tab| tab.tab_id == tab_id(&thread))
+        .unwrap();
+    assert!(caller.busy);
+    let room = team.control.transfer_room_for(caller, "Team").unwrap();
+    assert_eq!(room.id, team.room);
+    team.says("Ada", "Checking the destination.").await;
+}
+
+#[tokio::test]
+async fn only_a_current_member_or_a_local_main_chat_with_full_control_can_request_a_transfer() {
+    let root = Scratch::new();
+    let (control, _, _) = ada_in(&root, &kept_files(&root), Mails::default(), |_, _| None).await;
+    control.create_bot("Sol", None, None).unwrap();
+    for (room, bot) in [("Crew", "Ada"), ("Other", "Sol")] {
+        control
+            .bots_command(json!({"action":"roomCreate","name":room,"bots":[bot]}))
+            .await
+            .unwrap();
+    }
+    let mut state = ask_owner(&control);
+    let caller = |index: usize| control.host.state().tabs[index].clone();
+    let main = caller(0);
+    let member = caller(1);
+    assert!(control.transfer_room_for(&member, "Crew").is_ok());
+    assert!(control.transfer_room_for(&member, "Other").is_err());
+    assert!(control.transfer_room_for(&main, "Crew").is_err());
+    state["fullEnabled"] = json!(true);
+    crate::ports::apply_state(control.host.port(), 2, &state.to_string()).unwrap();
+    assert!(control.transfer_room_for(&main, "crew").is_ok());
+    assert!(control.transfer_room_for(&member, "Other").is_err());
+    for (index, patch) in [
+        json!({"agentWorker":true}),
+        json!({"botChatId":"different"}),
+        json!({"device":"peer"}),
+        json!({"viewing":true}),
+        json!({"openedBySession":"/s/parent.jsonl"}),
+        json!({"sessionPath":"/s/replaced.jsonl"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut changed = state.clone();
+        changed["tabs"][0]
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        crate::ports::apply_state(control.host.port(), index as u64 + 3, &changed.to_string())
+            .unwrap();
+        assert!(control.transfer_room_for(&main, "Crew").is_err(), "{patch}");
+        if patch.get("sessionPath").is_none() {
+            assert!(
+                control.transfer_room_for(&caller(0), "Crew").is_err(),
+                "{patch}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_folder_alone_or_a_worker_cannot_create_a_group() {
     let root = Scratch::new();
     let (control, asked, _) =

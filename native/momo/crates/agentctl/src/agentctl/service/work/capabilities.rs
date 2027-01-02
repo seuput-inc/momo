@@ -867,6 +867,13 @@ mod tests {
     }
 
     #[test]
+    fn group_transfer_queries_reach_the_room_tool() {
+        for query in ["group transfer", "그룹 이전", "invite bots"] {
+            assert_eq!(rank(&TOOLS, query)[0].name, "momo_room", "{query}");
+        }
+    }
+
+    #[test]
     fn korean_media_queries_reach_the_matching_host_tool() {
         for (name, queries) in [
             (

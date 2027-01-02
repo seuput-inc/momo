@@ -15,13 +15,14 @@ import { type BotDialog, useBotDialogs } from "./bot-launch";
 import { HandToBotDialog } from "./HandToBotDialog";
 import { ImportBotDialog } from "./ImportBotDialog";
 import { NewBotDialog } from "./NewBotDialog";
+import { ApprovalGate } from "./rooms/room-transfer";
 
 const GroupDialog = lazyChunk(() => import("./rooms/GroupDialog").then(module => ({ default: module.GroupDialog })));
 
 export function BotDialogs() {
 	const dialog = useBotDialogs(s => s.dialog);
 	const close = useBotDialogs(s => s.close);
-	if (!dialog) return null;
+	if (!dialog) return <ApprovalGate />;
 	switch (dialog.kind) {
 		case "new":
 			return <NewBotDialog draft={dialog.draft} key="new" onClose={close} />;

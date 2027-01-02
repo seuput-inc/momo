@@ -145,18 +145,36 @@ it("keeps group actions and arguments aligned across the bot prompt, guide and d
 	const tool = desktop.hostTools.find(tool => tool.name === "momo_room");
 	const args = desktop.arguments.momo_room.properties;
 	const schema = tool?.parameters.properties;
-	expect(schema?.action?.enum).toEqual(["list", "read", "post", "create", "invite"]);
+	expect(schema?.action?.enum).toEqual(["list", "read", "post", "create", "invite", "preview", "apply"]);
 	expect(schema?.action).toEqual(args.action);
 	expect(Object.keys(schema ?? {}).sort()).toEqual(Object.keys(args).sort());
 	expect(schema?.name?.maxLength).toBe(args.name.maxLength);
 	expect(schema?.members?.maxItems).toBe(args.members.maxItems);
 	for (const source of [schema, args]) {
 		expect(source).toMatchObject({
+			target: { type: "string", minLength: 1 },
+			token: { type: "string", minLength: 1 },
+			moveBots: { type: "array", minItems: 1, maxItems: 32, items: { type: "string" } },
+			projects: { type: "object", additionalProperties: { anyOf: [{ type: "string" }, { type: "null" }] } },
 			images: { type: "array", minItems: 1, maxItems: 24, items: { type: "string" } },
 			uiMessages: { type: "array", minItems: 1, items: { type: "object" } },
 		});
 	}
 	const guideText = guide("bots").split("## `momo_room`")[1];
+	for (const text of [tool?.description, guideText]) {
+		for (const word of [
+			"transfer",
+			"preview",
+			"target",
+			"moveBots",
+			"projects",
+			"apply",
+			"token",
+			"owner approval",
+		]) {
+			expect(text).toContain(word);
+		}
+	}
 	for (const text of [cases.withSoul, tool?.description, guideText]) {
 		for (const word of ["create", "members", "leader", "invite", "room", "bot", "name@device"]) {
 			expect(text).toContain(word);
