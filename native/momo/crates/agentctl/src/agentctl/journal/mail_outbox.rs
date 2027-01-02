@@ -776,6 +776,11 @@ pub trait RedeliverDeps: Sync {
     fn held(&self, _session_path: &str, _device: Option<&str>) -> bool {
         false
     }
+    /// A held group report must resolve its room again even if no tab survived.
+    /// Return true when the route owns delivery and the old tab must not get a copy.
+    fn reroute(&self, _mail: &OutboxMail) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
     /// The receiver's bridge answer to the report; `None` when it could not be asked or said nothing.
     fn send(
         &self,
@@ -788,7 +793,7 @@ pub trait RedeliverDeps: Sync {
 /// answer that says the journal holds it settles it; any other answer keeps it for the next pass.
 pub async fn redeliver_mail<D: RedeliverDeps>(outbox: &MailOutbox, deps: &D) {
     for mail in outbox.pending() {
-        if deps.held(&mail.session_path, mail.device.as_deref()) {
+        if deps.held(&mail.session_path, mail.device.as_deref()) || deps.reroute(&mail).await {
             continue;
         }
         let Some(tab_id) = deps.tab_of(&mail.session_path, mail.device.as_deref()) else {

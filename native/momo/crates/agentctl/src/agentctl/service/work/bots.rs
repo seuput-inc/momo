@@ -37,8 +37,9 @@ use crate::agentctl::journal::bots::{
 };
 use crate::agentctl::journal::items::{Holders, ItemRecord, Items, STATUSES, parse_iso};
 use crate::agentctl::journal::mail_outbox::{
-    MailAnswer, OutboxMail, RedeliverDeps, redeliver_mail,
+    MailAnswer, OutboxMail, RedeliverDeps, Registration, redeliver_mail,
 };
+use crate::agentctl::journal::rooms::GroupOrigin;
 use crate::agentctl::journal::session_fates::FateState;
 use crate::agentctl::rules::child_watch::{Tell, WatchFacts};
 use crate::agentctl::rules::mail::{
@@ -194,6 +195,9 @@ pub(super) fn session_mail_details(mail: &Mail, session: &str) -> Value {
     details
 }
 
+// Outbox-only metadata. Never send this field to a chat or infer a destination from its path.
+const HELD_GROUP: &str = "heldGroupOrigin";
+
 impl RedeliverDeps for OutboxTabs<'_> {
     fn tab_of(&self, session_path: &str, device: Option<&str>) -> Option<String> {
         let state = self.control.host.state();
@@ -208,6 +212,22 @@ impl RedeliverDeps for OutboxTabs<'_> {
 
     fn held(&self, session_path: &str, device: Option<&str>) -> bool {
         self.control.host.holds(session_path, device)
+    }
+
+    async fn reroute(&self, mail: &OutboxMail) -> bool {
+        let Some(value) = mail.details.get(HELD_GROUP) else {
+            return false;
+        };
+        if let Ok(origin) = serde_json::from_value::<GroupOrigin>(value.clone())
+            && let Err(error) = self.control.resume_group_report(&origin, mail).await
+        {
+            eprintln!(
+                "[bots] group report {} still pending: {}",
+                mail.id,
+                error.message()
+            );
+        }
+        true
     }
 
     async fn send(&self, tab_id: &str, mail: &OutboxMail) -> Option<MailAnswer> {
@@ -1060,6 +1080,8 @@ impl AgentControl {
             {
                 self.deliver_item_mail(session).await;
             }
+            // Recovery can be queued before the bot has a Home.
+            self.deliver_item_mail(&format!("group:{id}")).await;
         }
         Ok(bot)
     }
@@ -1242,6 +1264,120 @@ impl AgentControl {
         self.mail_session(session_path, mail, false).await;
     }
 
+    pub(super) fn group_paused(&self, origin: &GroupOrigin) -> bool {
+        self.bots().find(&origin.bot).is_some_and(|bot| bot.paused)
+    }
+
+    /// Keep the original id and sender under the same TTL and conflict checks as
+    /// Host::mail_held. A missing parent tab cannot identify a group destination.
+    pub(in crate::agentctl::service) fn hold_group_report(
+        &self,
+        origin: &GroupOrigin,
+        mail: &Mail,
+    ) -> R<Option<bool>> {
+        if !self.group_paused(origin) {
+            return Ok(None);
+        }
+        let outbox = self
+            .host
+            .outbox()
+            .ok_or_else(|| Fail::other("Cannot hold the paused bot's report."))?;
+        let state = self.host.state();
+        let sender = state.tabs.iter().find(|tab| tab.tab_id == mail.from);
+        let mut details = mail_details(mail);
+        details[HELD_GROUP] = json!(origin);
+        let entry = OutboxMail {
+            id: mail.id.clone(),
+            session_path: self
+                .group_chat(origin)
+                .or_else(|| self.bot_by_id(&origin.bot).ok()?.home)
+                .unwrap_or_else(|| origin.report_receiver()),
+            device: None,
+            from: Some(
+                sender
+                    .and_then(|tab| tab.session_path.clone())
+                    .unwrap_or_else(|| mail.from.clone()),
+            ),
+            from_device: sender.and_then(|tab| tab.device.clone()),
+            content: mail_text(mail),
+            details,
+            delivery: delivery_for(mail.kind),
+            attachments: mail.attachments.clone(),
+            attachments_corrupt: false,
+            at: self.now(),
+        };
+        match outbox.register_report(
+            entry,
+            mail.report_key.as_deref(),
+            sender.map_or(&[], |tab| tab.former_ids.as_slice()),
+        ) {
+            Registration::Conflict => fail(REPORT_CONFLICT),
+            Registration::Settled => Ok(Some(true)),
+            Registration::New | Registration::Retry(_) => Ok(Some(false)),
+        }
+    }
+
+    async fn resume_group_report(&self, origin: &GroupOrigin, mail: &OutboxMail) -> R<()> {
+        let Some(outbox) = self.host.outbox() else {
+            return Ok(());
+        };
+        if self.group_paused(origin) || !outbox.holds(&mail.id) || mail.attachments_corrupt {
+            return Ok(());
+        }
+        if self.group_followup(origin, &mail.id, &mail.content).await? {
+            outbox.settle(&mail.id);
+            return Ok(());
+        }
+        // The bot left while paused. Pin the fallback to its current Home, never
+        // the former room thread or the tab that happened to replace it.
+        let home = self.group_home(origin)?;
+        let Some(tab) = self.host.reach(&home).await? else {
+            return Ok(());
+        };
+        let pin = self.host.pin_at(&tab, &home, None);
+        if self.host.holds(&home, None)
+            || !outbox.holds(&mail.id)
+            || self.group_home(origin)? != home
+        {
+            return Ok(());
+        }
+        let mut mail = mail.clone();
+        let Some(images) =
+            for_session(pin.clone(), self.host.prepare_redelivery(&tab, &mut mail)).await
+        else {
+            return Ok(());
+        };
+        if self.host.holds(&home, None)
+            || self.group_home(origin)? != home
+            || !outbox.holds(&mail.id)
+        {
+            return Ok(());
+        }
+        if let Some(fields) = mail.details.as_object_mut() {
+            fields.remove(HELD_GROUP);
+        }
+        let send =
+            self.host
+                .send_mail_with(&tab, &mail.content, &mail.details, mail.delivery, &images);
+        if for_session(pin, send)
+            .await?
+            .is_some_and(|answer| answer.journaled)
+        {
+            outbox.settle(&mail.id);
+        }
+        Ok(())
+    }
+
+    /// Watch alerts bypass both the report mailbox and SQLite.
+    pub(super) async fn group_alert_home(&self, mail: &Mail) -> R<Option<String>> {
+        if let Some(origin) = &mail.group_origin
+            && self.hold_group_report(origin, mail)?.is_some()
+        {
+            return Ok(None);
+        }
+        self.group_mail_home(mail).await
+    }
+
     /// A durable room turn takes this mail, or a departed member gets its current Home.
     /// A temporary failure must leave the entry in the outbox.
     pub(in crate::agentctl::service) async fn group_mail_home(
@@ -1269,7 +1405,7 @@ impl AgentControl {
     pub async fn mail_session(&self, session_path: &str, mail: Mail, wake: bool) {
         let home;
         let session_path = if mail.group_origin.is_some() && wake {
-            match self.group_mail_home(&mail).await {
+            match self.group_alert_home(&mail).await {
                 Ok(None) => return,
                 Ok(Some(chat)) => {
                     home = chat;
@@ -1415,7 +1551,10 @@ impl AgentControl {
                 break;
             };
             let home;
-            let recipient = if mail.group_origin.is_some() {
+            let recipient = if let Some(origin) = &mail.group_origin {
+                if self.group_paused(origin) {
+                    break;
+                }
                 let Some(chat) = self.group_mail_home(&mail).await? else {
                     self.items().ack_mail(&mail.id).map_err(item_store_error)?;
                     continue;

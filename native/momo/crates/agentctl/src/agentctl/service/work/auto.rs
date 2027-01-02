@@ -1266,7 +1266,9 @@ impl AgentControl {
                     .post_during(state.last.clone(), state.busy_since)
                     .await
                     .map_err(Fail::other)?;
-                self.arrive(&receiver);
+                if caller.is_some() {
+                    self.arrive(&receiver);
+                }
                 return Ok(true);
             }
             return Ok(false);

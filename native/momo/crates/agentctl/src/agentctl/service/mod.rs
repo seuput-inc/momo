@@ -643,6 +643,13 @@ impl AgentControl {
                         .upgrade()
                         .map(AgentControl)
                         .ok_or_else(|| "The reporting service stopped.".to_owned())?;
+                    if delivery_for(mail.kind).trigger_turn
+                        && let Some(duplicate) = control
+                            .hold_group_report(origin, &mail)
+                            .map_err(|e| e.message())?
+                    {
+                        return Ok(duplicate);
+                    }
                     if !delivery_for(mail.kind).trigger_turn && control.group_valid(origin) {
                         let chat = control
                             .group_chat(origin)

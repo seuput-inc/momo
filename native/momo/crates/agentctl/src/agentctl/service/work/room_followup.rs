@@ -234,7 +234,7 @@ impl AgentControl {
                 .collect::<Vec<_>>()
         };
         for (origin, id) in retry {
-            if self.group_valid(&origin) {
+            if !self.group_paused(&origin) && self.group_valid(&origin) {
                 let _ = self.start_followup(&origin, &id).await;
             }
         }

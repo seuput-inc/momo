@@ -137,6 +137,7 @@ impl AgentControl {
             })
             .map_err(Fail::Tool)?;
         }
+        drop(bots);
         let mut store = self.items();
         if let Some(row) = store.session_owner(target.device.as_deref(), session)
             && row.bot == origin.bot
@@ -173,7 +174,7 @@ impl AgentControl {
             && let Some(origin) = self.worker_group(tab)
         {
             mail.group_origin = Some(origin);
-            let Some(home) = self.group_mail_home(&mail).await? else {
+            let Some(home) = self.group_alert_home(&mail).await? else {
                 return Ok(());
             };
             mail.group_origin = None;

@@ -2,6 +2,7 @@
 use super::*;
 use crate::agentctl::journal::bots::{BotWorker, WorkerOrigin};
 use crate::agentctl::journal::rooms::GroupOrigin;
+use crate::agentctl::rules::mail::{Mail, MailKind};
 
 const WORKER: &str = "worker01";
 const SESSION: &str = "/s/worker01.jsonl";
@@ -53,6 +54,94 @@ impl Team {
             .await;
         assert!(!result.is_error, "{}", result.text);
         result.text
+    }
+}
+
+#[tokio::test]
+async fn paused_group_recovery_stays_in_sqlite_until_resume_even_without_home() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    let control = &team.control;
+    let bot = &team.ids["Ada"];
+    team.post("Check").await;
+    team.working(&["Ada"], 1).await;
+    team.until("delivery", Team::turns_delivered).await;
+    let origin = control.group_origin(&team.thread("Ada"), bot).unwrap();
+    team.says("Ada", "Checking.").await;
+    control.set_paused(bot, true).await.unwrap();
+    let session = format!("group:{bot}");
+    let mut mail = Mail::new(
+        "recovery",
+        "momo",
+        "Momo",
+        "",
+        MailKind::Blocked,
+        "Resume check",
+        control.now(),
+    );
+    mail.group_origin = Some(origin);
+    control
+        .items()
+        .commit_owner_scoped(
+            vec![],
+            None,
+            None,
+            &[(session.clone(), mail.clone())],
+            &[],
+            &[],
+        )
+        .unwrap();
+    control.deliver_item_mail(&session).await;
+    assert_eq!(control.items().first_mail(&session).unwrap(), Some(mail));
+    assert_eq!(team.record().messages.len(), 2);
+
+    control.set_paused(bot, false).await.unwrap();
+    assert!(control.items().first_mail(&session).unwrap().is_none());
+    control.deliver_item_mail(&session).await;
+    team.working(&["Ada"], 2).await;
+    assert!(team.questions("Ada")[1].contains("Resume check"));
+    team.says("Ada", "Recovered.").await;
+    assert_eq!(team.last().text, "Recovered.");
+    assert_eq!(team.questions("Ada").len(), 2);
+}
+
+#[tokio::test]
+async fn paused_worker_reports_wait_for_a_group_turn_with_or_without_a_parent() {
+    for (kind, lost) in [("done", false), ("blocked", true), ("question", true)] {
+        let root = Scratch::new();
+        let team = Team::new(&root, &["Ada"]).await;
+        let control = &team.control;
+        let bot = &team.ids["Ada"];
+        let home = team.home("Ada").await;
+        team.post("Check").await;
+        team.working(&["Ada"], 1).await;
+        team.until("delivery", Team::turns_delivered).await;
+        let chat = team.thread("Ada");
+        team.worker_for("Ada", &chat).unwrap();
+        team.says("Ada", "Checking.").await;
+        control.set_paused(bot, true).await.unwrap();
+        team.show_worker(&chat, lost);
+        team.worker_report(kind, "Held report").await;
+        let outbox = control.host.outbox().unwrap();
+        control.redeliver_mail_now().await;
+        let held = outbox.kept_for(&chat);
+        let report = held
+            .iter()
+            .find(|entry| entry.content.contains("Held report"))
+            .unwrap();
+        assert_eq!(team.record().messages.len(), 2);
+        assert_eq!(team.questions("Ada").len(), 1);
+
+        control.set_paused(bot, false).await.unwrap();
+        assert!(!outbox.holds(&report.id));
+        team.show();
+        control.redeliver_mail_now().await;
+        team.working(&["Ada"], 2).await;
+        assert!(team.questions("Ada")[1].contains("Held report"));
+        team.says("Ada", "Public answer").await;
+        assert_eq!(team.last().text, "Public answer");
+        assert_eq!(team.questions("Ada").len(), 2);
+        assert!(team.mailed(&tab_id(&home)).is_empty());
     }
 }
 
