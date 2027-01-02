@@ -584,6 +584,27 @@ async fn a_released_unfinished_worker_leaves_working_and_wakes_its_bot_once_afte
 }
 
 #[tokio::test]
+async fn confirmed_worker_exit_never_overrides_an_owner_wait_with_the_same_reason() {
+    let root = Scratch::new();
+    let (ctl, _, board) = ada_in(&root, &files(&root), Mails::default(), |_, _| None).await;
+    let id = item(&ctl, &board).await;
+    let reason = super::super::items::WORKER_CLOSED;
+    ctl.items_change(
+        Value::Null,
+        json!({"action":"item","id":id,"status":"waiting","wait":reason}),
+    )
+    .await
+    .unwrap();
+    assign(&ctl, &id, 2, PATH, None);
+    let caller = &ctl.host.state().tabs[1];
+    assert!(ctl.link_opened(caller, &id, "work1").unwrap());
+    let store = ctl.items();
+    let row = store.get(&id).unwrap();
+    assert_eq!(row.status, "waiting");
+    assert_eq!(row.wait.as_ref().unwrap().text, reason);
+}
+
+#[tokio::test]
 async fn confirmed_worker_exit_waits_for_a_new_assignment_and_honors_delivered_results() {
     let root = Scratch::new();
     let (ctl, _, board) = ada_in(&root, &files(&root), Mails::default(), |_, _| None).await;

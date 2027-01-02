@@ -357,6 +357,7 @@ async fn an_owner_question_survives_a_chat_switch_and_only_the_new_chat_gets_the
     assert_eq!(item["status"], "working");
     assert!(item.get("question").is_none());
     let mail = format!("item-{id}-v{}", item["version"]);
+    settled_pass(&control).await;
     assert_eq!(delivered(&mails, &mail), 1);
     let calls = asked.lock().unwrap();
     let mut sent = calls.iter().filter(|(method, _)| method == "mail");
@@ -1288,6 +1289,55 @@ async fn settled_pass(control: &AgentControl) {
 }
 
 #[tokio::test]
+async fn missing_worker_wakes_only_after_the_dispatch_or_result_handoff_expires() {
+    let root = Scratch::new();
+    let folder = root.0.join("Ada").to_string_lossy().into_owned();
+    let clock = Arc::new(AtomicU64::new(1_800_000_000_000));
+    let now = clock.clone();
+    let receiver = Receiver::default();
+    let (control, asked) = rig_files_at(
+        bot_world(&folder),
+        Caps::default(),
+        &kept_files(&root),
+        Arc::new(move || now.load(Ordering::SeqCst) as f64),
+        bots_main(Default::default(), opener(receiver.clone(), Arc::default())),
+    );
+    *receiver.lock().unwrap() = Some(control.clone());
+    control.create_bot("Ada", None, None).unwrap();
+    control.observe_bots();
+    let id = add(&control, "First turn", None).await;
+    let (args, call) = open(&id, "first-turn");
+    let opened = control.run("bot1", "momo_session_open", args, call).await;
+    assert!(!opened.is_error, "{}", opened.text);
+    settled_pass(&control).await;
+    assert!(notices(&asked, "Resume interrupted work").is_empty());
+
+    // The idle activity can reach the board before auto_close collects the result.
+    let mut world = bot_world(&folder);
+    world["parents"] = json!({"work1":{"callerTabId":"bot1"}});
+    world["tabs"][3]["autoClosable"] = json!(true);
+    world["tabs"][3]["busy"] = json!(true);
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    settled_pass(&control).await;
+    clock.fetch_add(60_000, Ordering::SeqCst);
+    world["tabs"][3]["busy"] = json!(false);
+    world["tabs"][3]["lastRun"] = json!({"id":1,"stopReason":"stop","reply":"Done."});
+    crate::ports::apply_state(control.host.port(), 2, &world.to_string()).unwrap();
+    settled_pass(&control).await;
+    clock.fetch_add(29_999, Ordering::SeqCst);
+    settled_pass(&control).await;
+    assert!(notices(&asked, "Resume interrupted work").is_empty());
+
+    // If the collector never reports, the same dispatch still gets one recovery.
+    clock.fetch_add(1, Ordering::SeqCst);
+    settled_pass(&control).await;
+    settled_pass(&control).await;
+    assert_eq!(notices(&asked, "Resume interrupted work").len(), 1);
+    receiver.lock().unwrap().take();
+    control.host.port().close();
+}
+
+#[tokio::test]
 async fn missing_worker_wakes_home_in_one_batch_per_absence_even_across_restarts() {
     let root = Scratch::new();
     let files = kept_files(&root);
@@ -1331,6 +1381,9 @@ async fn missing_worker_wakes_home_in_one_batch_per_absence_even_across_restarts
             .id
             .clone()
     };
+    // A newly created batch is still in the bot's hands.
+    settled_pass(&control).await;
+    assert!(notices(&asked, "Resume interrupted work").is_empty());
     let owner = id("#8");
     control
         .items()
@@ -1362,6 +1415,10 @@ async fn missing_worker_wakes_home_in_one_batch_per_absence_even_across_restarts
             })
             .unwrap();
     }
+    // A restart must recover the batch without advancing the clock.
+    control.host.port().close();
+    quit(control).await;
+    let (control, asked) = start();
     let mut world = bot_world(&folder);
     world["tabs"][3]["status"] = json!("asleep");
     let show = |control: &AgentControl, version, world: &Value| {

@@ -103,12 +103,21 @@ struct Absence {
     resumed: bool,
 }
 
+struct Collecting {
+    generation: u64,
+    turn: u64,
+    since: f64,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct Journal {
     pending: BTreeMap<String, Receipt>,
     announced: BTreeMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     absences: BTreeMap<String, BTreeMap<String, Absence>>,
+    /// Only the current process can have an automatic result sweep in flight.
+    #[serde(skip)]
+    collecting: BTreeMap<String, BTreeMap<String, Collecting>>,
     #[serde(skip)]
     check_planned: bool,
     #[serde(skip)]
@@ -805,7 +814,6 @@ impl AgentControl {
     // the ready-set journal, keeping receipts only for open assignments.
     async fn nudge_work(&self, bot: &str, home: &str, held: bool) {
         let state = self.host.state();
-        let now = self.now();
         let ledger = journal(self);
         let starts = item_starts(self);
         let home_turn = state
@@ -819,10 +827,13 @@ impl AgentControl {
         let refresh;
         {
             let mut store = self.items();
+            let now = self.now();
             let mut book = ledger.relock();
             let key = format!("finish/{bot}");
             let mut announced = book.announced.get(&key).cloned().unwrap_or_default();
             let mut live = HashSet::new();
+            let mut collecting = book.collecting.remove(bot).unwrap_or_default();
+            let mut pending = BTreeMap::new();
             let previous = book.absences.get(bot);
             let mut absences = BTreeMap::new();
             let mut missing = Vec::new();
@@ -862,9 +873,35 @@ impl AgentControl {
                 let prior = previous
                     .and_then(|rows| rows.get(&row.id))
                     .filter(|old| old.generation == generation);
-                // First loss and a new generation wake immediately. A worker
-                // flapping on the same assignment can wake at most once per 30s.
                 const COOLDOWN_MS: f64 = 30_000.0;
+                // A launch, answer or automatic report already has a delivery path.
+                // Repeated observations of the same idle turn never extend its window.
+                if activity == Some(false) {
+                    let result = row.collecting_turn(&state).map(|turn| {
+                        let entry = collecting
+                            .remove(&row.id)
+                            .filter(|old| old.generation == generation && old.turn == turn)
+                            .unwrap_or(Collecting {
+                                generation,
+                                turn,
+                                since: now,
+                            });
+                        let since = entry.since;
+                        pending.insert(row.id.clone(), entry);
+                        since
+                    });
+                    if result
+                        .into_iter()
+                        .chain(row.work_handoff(&store))
+                        .any(|at| (0.0..COOLDOWN_MS).contains(&(now - at)))
+                    {
+                        if let Some(old) = prior {
+                            absences.insert(row.id.clone(), old.clone());
+                        }
+                        continue;
+                    }
+                }
+                // A worker flapping on the same assignment can wake at most once per 30s.
                 if let Some(old) = prior.filter(|old| old.wake.is_some()) {
                     let mut receipt = old.clone();
                     receipt.resumed |= activity == Some(true);
@@ -925,6 +962,9 @@ impl AgentControl {
                 return;
             }
             let changed = previous.map_or(!absences.is_empty(), |old| old != &absences);
+            if !pending.is_empty() {
+                book.collecting.insert(bot.into(), pending);
+            }
             if changed {
                 if absences.is_empty() {
                     book.absences.remove(bot);

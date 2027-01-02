@@ -586,8 +586,10 @@ async fn momo_memory_edits_exact_facts_and_curates_without_changing_owner_rules(
     let result = call(add.clone()).await;
     assert!(!result.is_error, "{}", result.text);
     let text = call(json!({"action":"read"})).await.text;
-    assert!(text.contains("- 2026-01-03 tea at 3") && !text.contains("01-02"));
-    assert!(read(&folder, "memory/archive.md").contains("01-02 tea at 3"));
+    let old = "- 2026-01-02 tea at 3";
+    assert!(text.lines().any(|line| line == "- 2026-01-03 tea at 3"));
+    assert!(!text.contains(old));
+    assert!(read(&folder, "memory/archive.md").contains(old));
     assert!(
         history(&ctl, &bot)
             .await
