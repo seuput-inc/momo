@@ -887,12 +887,12 @@ impl AgentControl {
                     && t.session_path.as_deref() == Some(&session.path)
             })
             .and_then(|t| t.process_tag.clone());
-        let bound = {
+        let stop = {
             let mut store = self.items();
             store
                 .bound_worker(None, Some(&session.path))
-                .map(|(id, generation)| (id.to_owned(), generation))
-                .and_then(|(id, generation)| {
+                .map(|(id, _)| id.to_owned())
+                .and_then(|id| {
                     let mut work = store.get(&id)?.work.clone()?;
                     let accepted = work.accepted_tab.as_ref()?;
                     if accepted != tab_id && !session.former_ids.contains(accepted) {
@@ -906,31 +906,16 @@ impl AgentControl {
                             return None;
                         }
                     }
-                    Some((id, generation, work.process_tag))
+                    // Register before dropping the journal lock. A bot pass can
+                    // see the closed session before the exit task gets polled.
+                    self.start_worker_stop(&id, &work, Some(tab_id))
                 })
         };
-        let Some((id, generation, tag)) = bound else {
+        let Some(stop) = stop else {
             return told;
         };
-        let ctl = self.clone();
-        let tab = tab_id.to_owned();
-        let path = session.path.clone();
         Some(tokio::spawn(async move {
-            // A window releasing its view and a process actually exiting are separate facts.
-            if matches!(
-                tokio::time::timeout(std::time::Duration::from_secs(35), ctl.host.exited(&tab))
-                    .await,
-                Ok(Ok(()))
-            ) && !ctl
-                .host
-                .state()
-                .tabs
-                .iter()
-                .any(|t| t.device.is_none() && t.session_path.as_deref() == Some(&path))
-                && Self::finish_worker_tag(tag.as_deref()).await
-            {
-                ctl.release_revoked_worker(&id, generation);
-            }
+            stop.wait().await;
             if let Some(told) = told {
                 let _ = told.await;
             }

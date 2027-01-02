@@ -4,7 +4,8 @@
 
 이미 종료된 작업자 때문에 그룹을 다른 기기로 옮길 수 없던 문제를 고쳤어요.
 
-- **그룹 이전** — 작업자가 종료되면 작업 배정을 해제하고, 그룹을 옮기기 전에 남아 있는 배정을 다시 확인해요. 연결된 기기에서 작업자를 시작하지 못했다면 해당 기기에서 시작 요청을 철회한 사실을 확인한 뒤에만 예약을 해제해요. 작업자가 실행 중이거나 시작 중일 때는 그룹을 옮길 수 없어요.
+- **에이전트에게 그룹 이전 맡기기** — 그룹 소유자가 요청하면 에이전트가 `momo_room preview`로 이전 계획을 확인하고 `momo_room apply`로 승인을 요청해요. 소유자가 원래 데스크톱에서 한 번 클릭해 승인해야 이전이 시작돼요. 안전하게 멈출 수 있는 작업은 세션과 편집 내용을 보존한 채 일시 중단하고 이전 후 자동으로 재개해요.
+- **작업자 종료 확인** — 작업자 탭을 닫을 때 같은 작업자의 종료를 중복으로 확인하지 않아요. 그룹을 옮기기 전에 남아 있는 배정을 다시 확인하고, 연결된 기기에서 작업자 시작 요청을 철회한 경우 해당 기기의 확인을 받은 뒤에만 예약을 해제해요.
 - **그룹 보드** — 멤버별로 실행 중인 작업자 수를 멤버 필터 메뉴에서 확인할 수 있어요. 봇이 새 작업을 등록할 때 제목 앞에 `[버그]`, `[개선]`처럼 작업 종류를 표시하도록 안내해요.
 - **그룹 채팅** — 봇이 보낸 `momo_ui` 카드를 메시지와 함께 접고 펼칠 수 있어요. 질문에 첨부한 사진은 질문 옆에 표시하고, 연결된 기기에서 보낸 사진은 그룹에 저장해요. 그룹 밖의 봇과 주고받은 메시지와 보고에는 발신과 수신을 표시해요. 최종 답변이 게시되지 않으면 작성한 봇에게 이유를 알려 줘요.
 - **기기 간 메시지** — 연결된 기기에서 실제로 실행 중인 봇의 Home으로 메시지를 보내요. 업데이트 후 다시 시작하면 수신 기록에 없는 메시지와 첨부 파일만 다시 보내요.
@@ -14,7 +15,8 @@
 
 Workers that have already stopped no longer prevent you from moving a group to another device.
 
-- **Group transfers** — Momo clears stale assignments when workers close and checks again before a move. If a worker launch on a paired device is rolled back, Momo waits for that device to confirm the rollback before releasing the reservation. Workers that are running or starting still block the move.
+- **Agent-assisted group transfers** — At the group owner’s request, an agent checks the plan with `momo_room preview` and requests approval with `momo_room apply`. The move starts only after the owner approves it with one click on the original desktop. Momo pauses work that can safely stop, preserves sessions and edits, and automatically resumes that work after the move.
+- **Worker exit checks** — Momo avoids duplicate exit checks when a worker tab closes and checks for stale assignments before a move. If a worker launch on a paired device is rolled back, Momo waits for that device to confirm the rollback before releasing the reservation.
 - **Group board** — Open the member filter to see how many workers each member is running. Momo also asks bots to start new task titles with a tag for the type of work.
 - **Group chat** — Expand or collapse a bot’s `momo_ui` cards with its message. Pictures stay visible alongside questions, and the group keeps a copy of pictures sent from paired devices. Messages and reports exchanged with bots outside the group show whether they were sent or received. If a final reply doesn’t appear in the group, Momo tells the bot why.
 - **Messages across devices** — Momo routes messages to the bot’s active Home on the paired device. After restarting for an update, Momo checks delivery receipts and retries only unconfirmed messages and attachments.

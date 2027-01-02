@@ -2656,20 +2656,26 @@ impl AgentControl {
             .await;
     }
 
+    // The desktop waits for the session's pending exits, even if the tab is already gone.
+    async fn worker_root_exited(&self, tab: Option<&str>, path: &str) -> bool {
+        let exit = self
+            .host
+            .ask::<()>("exited", json!({"tabId":tab,"session":path}));
+        matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(35), exit).await,
+            Ok(Ok(()))
+        )
+    }
+
     // Observe a pending exit and its tagged descendants without terminating
     // anything. Never hold the item journal across a host or process query.
     async fn local_worker_gone(&self, work: &ItemWork) -> bool {
-        if work.session.is_some() {
-            let exit = self.host.ask::<()>(
-                "exited",
-                json!({"tabId":work.accepted_tab,"session":work.session}),
-            );
-            if !matches!(
-                tokio::time::timeout(std::time::Duration::from_secs(35), exit).await,
-                Ok(Ok(()))
-            ) {
-                return false;
-            }
+        if let Some(path) = &work.session
+            && !self
+                .worker_root_exited(work.accepted_tab.as_deref(), path)
+                .await
+        {
+            return false;
         }
         match work.process_tag.as_deref() {
             Some(tag) => crate::procs::item_worker_gone(tag).await,
@@ -2712,8 +2718,14 @@ impl AgentControl {
                             && super::super::paired_item::missing_receipt(&error) => {}
                     _ => continue,
                 }
-            } else if work.device.is_none() && !self.local_worker_gone(&work).await {
-                continue;
+            } else if work.device.is_none() {
+                // A close can take over while an earlier candidate awaits its host.
+                if !still_inactive(&self.items()) {
+                    continue;
+                }
+                if !self.local_worker_gone(&work).await {
+                    continue;
+                }
             }
             // OpeningItem registers its flight under bot_moves after saving
             // the reservation. Recheck the exact generation and live host too.
@@ -2840,17 +2852,25 @@ impl AgentControl {
         &self,
         item: &ItemRecord,
     ) -> Option<Flight<()>> {
-        let work = item
-            .work
-            .as_ref()
-            .filter(|w| w.revoked && !w.released && w.device.is_none())?;
-        let key = (item.id.clone(), work.generation);
+        self.start_worker_stop(&item.id, item.work.as_ref()?, None)
+    }
+
+    pub(in crate::agentctl::service) fn start_worker_stop(
+        &self,
+        id: &str,
+        work: &ItemWork,
+        closed_tab: Option<&str>,
+    ) -> Option<Flight<()>> {
+        if !work.revoked || work.released || work.device.is_some() {
+            return None;
+        }
+        let key = (id.to_owned(), work.generation);
         let flight = {
             let mut mem = self.mem();
             if let Some(started) = mem.item_stops.get(&key) {
                 return Some(started.clone());
             }
-            if mem.item_opens.contains_key(&item.id) && work.accepted_tab.is_none() {
+            if mem.item_opens.contains_key(id) && work.accepted_tab.is_none() {
                 return None;
             }
             let flight = Flight::new();
@@ -2859,7 +2879,8 @@ impl AgentControl {
         };
         // Revocation can precede process exit by seconds, or match a restored tab by path.
         let state = self.host.state();
-        if let Some(tab) = Self::local_worker_tab(&state, work)
+        if closed_tab.is_none()
+            && let Some(tab) = Self::local_worker_tab(&state, work)
             && let Some(parent) = state.parent_of(&tab.tab_id)
         {
             self.mailbox.answer_if(&tab.tab_id, parent, |_| true);
@@ -2867,15 +2888,20 @@ impl AgentControl {
         }
         let ctl = self.clone();
         let work = work.clone();
+        let closed_tab = closed_tab.map(str::to_owned);
         let stopped = flight.clone();
         tokio::spawn(async move {
             let _guard = stopped.guard();
-            let confirmed = tokio::time::timeout(
-                std::time::Duration::from_secs(35),
-                ctl.confirm_worker_exit(&key.0, &work),
-            )
-            .await
-                == Ok(true);
+            let confirmed = if let Some(tab) = closed_tab {
+                ctl.confirm_closed_worker_exit(&tab, &work).await
+            } else {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(35),
+                    ctl.confirm_worker_exit(&key.0, &work),
+                )
+                .await
+                    == Ok(true)
+            };
             if confirmed {
                 ctl.release_revoked_worker(&key.0, key.1);
             }
@@ -2883,6 +2909,21 @@ impl AgentControl {
             stopped.settle(());
         });
         Some(flight)
+    }
+
+    // Closing a view is not proof of exit. Never stop a reopened lane.
+    async fn confirm_closed_worker_exit(&self, tab: &str, work: &ItemWork) -> bool {
+        let Some(path) = &work.session else {
+            return false;
+        };
+        self.worker_root_exited(Some(tab), path).await
+            && !self
+                .host
+                .state()
+                .tabs
+                .iter()
+                .any(|t| t.device.is_none() && t.session_path.as_ref() == Some(path))
+            && Self::finish_worker_tag(work.process_tag.as_deref()).await
     }
 
     async fn confirm_worker_exit(&self, id: &str, work: &ItemWork) -> bool {
@@ -2965,7 +3006,7 @@ impl AgentControl {
     }
 
     // Older assignments have no tag. Their root exit is confirmed by the caller.
-    pub(in crate::agentctl::service) async fn finish_worker_tag(tag: Option<&str>) -> bool {
+    async fn finish_worker_tag(tag: Option<&str>) -> bool {
         match tag {
             Some(tag) => crate::procs::finish_closed_worker(tag).await,
             None => true,
