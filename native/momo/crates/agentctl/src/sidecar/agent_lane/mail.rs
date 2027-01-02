@@ -1368,18 +1368,32 @@ mod tests {
         assert!(restarted.judge.queue.is_empty());
     }
 
-    #[tokio::test]
-    async fn owner_answer_expiring_while_busy_does_not_start_the_next_turn() {
-        use crate::agentctl::journal::items::ItemRecord;
-        use crate::agentctl::rules::mail::{Mail, MailKind};
+    struct RegisteredMailControl {
+        control: AgentControl,
+        session: String,
+        tab: String,
+    }
+
+    impl Drop for RegisteredMailControl {
+        fn drop(&mut self) {
+            let port = self.control.host.port();
+            crate::agentctl::service::test_unregister(port.id());
+            port.close();
+        }
+    }
+
+    fn registered_lane(
+        dir: &std::path::Path,
+        events: &crate::server::Events,
+        id: u64,
+        cwd: &str,
+    ) -> (AgentBackend, RegisteredMailControl) {
         use crate::agentctl::service::{self, Files, host::Caps, tuning::Tuning};
-        let dir = tempfile::tempdir().unwrap();
-        let session = "answer-1419";
-        let mut lane = lane_with_id(dir.path(), session);
-        let id = 0x1419_0000_0000;
-        let (frames, _rx) = mpsc::unbounded_channel();
-        let events = crate::server::test_events(&frames);
-        let port = crate::ports::Port::open(&events, id, Default::default()).unwrap();
+        // native_lane searches every registered control, even across separate tempdirs.
+        let session = format!("ag-mail-session-{id:x}");
+        let tab = format!("ag-mail-tab-{id:x}");
+        let lane = lane_with_id(dir, &session);
+        let port = crate::ports::Port::open(events, id, Default::default()).unwrap();
         let control = AgentControl::new(
             port.clone(),
             Caps::default(),
@@ -1388,9 +1402,32 @@ mod tests {
             crate::agentctl::journal::system_clock(),
         )
         .unwrap();
-        let state = json!({"enabled":true,"tabs":[{"status":"ready","tabId":"t","laneTab":session,"sessionPath":session,"cwd":"/ada","backend":lane.backend}]});
+        let state = json!({"enabled":true,"tabs":[{
+            "status":"ready","tabId":tab,"laneTab":tab,"sessionPath":session,
+            "cwd":cwd,"backend":lane.backend
+        }]});
         crate::ports::apply_state(&port, 1, &state.to_string()).unwrap();
         service::test_register(id, control.clone());
+        (
+            lane,
+            RegisteredMailControl {
+                control,
+                session,
+                tab,
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn owner_answer_expiring_while_busy_does_not_start_the_next_turn() {
+        use crate::agentctl::journal::items::ItemRecord;
+        use crate::agentctl::rules::mail::{Mail, MailKind};
+        let dir = tempfile::tempdir().unwrap();
+        let (events, _tx, _rx) = crate::server::Events::capture();
+        let (mut lane, registered) = registered_lane(dir.path(), &events, 0x1419_0000_0000, "/ada");
+        let control = &registered.control;
+        let session = registered.session.as_str();
+        let tab = registered.tab.as_str();
         lane.turn_state.relock().active_turn_in_flight = true;
         for item in ["old", "live"] {
             control
@@ -1412,16 +1449,8 @@ mod tests {
                 .unwrap();
             let request = json!({"type":"agent_control_mail","triggerTurn":true,
                 "details":{"id":key,"from":"momo","kind":"question","itemSession":session},"content":item});
-            lane.receive_mail(
-                &request,
-                session,
-                "/ada",
-                1,
-                1,
-                1,
-                mpsc::unbounded_channel().0,
-            )
-            .unwrap();
+            lane.receive_mail(&request, tab, "/ada", 1, 1, 1, mpsc::unbounded_channel().0)
+                .unwrap();
             if item == "old" {
                 control
                     .items()
@@ -1430,11 +1459,9 @@ mod tests {
             }
         }
         lane.turn_state.relock().active_turn_in_flight = false;
-        let next = lane.next_queued(session, 2).unwrap();
+        let next = lane.next_queued(tab, 2).unwrap();
         assert!(next.request["message"].as_str().unwrap().ends_with("live"));
-        assert!(lane.next_queued(session, 3).is_none());
-        service::test_unregister(id);
-        port.close();
+        assert!(lane.next_queued(tab, 3).is_none());
     }
 
     fn lane_with_id(dir: &std::path::Path, native_id: &str) -> AgentBackend {
@@ -2705,6 +2732,16 @@ mod tests {
 
     /// Queues a mail while a turn runs.
     fn queue_mail(lane: &mut AgentBackend, id: &str, details: Value, now_ms: u64) {
+        queue_mail_on_tab(lane, "hold1292", id, details, now_ms);
+    }
+
+    fn queue_mail_on_tab(
+        lane: &mut AgentBackend,
+        tab: &str,
+        id: &str,
+        details: Value,
+        now_ms: u64,
+    ) {
         let mut details = details;
         details["id"] = json!(id);
         details["from"] = json!(id);
@@ -2715,7 +2752,7 @@ mod tests {
         let running = lane.turn_state.relock().active_turn_in_flight;
         lane.turn_state.relock().active_turn_in_flight = true;
         let inbox = mpsc::unbounded_channel().0;
-        lane.receive_mail(&request, "hold1292", "/ada", 1, 1, now_ms, inbox)
+        lane.receive_mail(&request, tab, "/ada", 1, 1, now_ms, inbox)
             .unwrap();
         lane.turn_state.relock().active_turn_in_flight = running;
     }
@@ -2911,23 +2948,13 @@ mod tests {
     async fn queued_mail_lets_the_owners_post_go_first_but_never_waits_for_good() {
         use crate::agentctl::journal::bots::BotRecord;
         use crate::agentctl::journal::rooms::{RoomMessage, RoomRecord, RoomTurn};
-        use crate::agentctl::service::{self, Files, host::Caps, tuning::Tuning};
-        use crate::ports::{Port, apply_state};
         let dir = tempfile::tempdir().unwrap();
-        let mut lane = lane(dir.path());
-        let session = lane.resume_handle.as_ref().unwrap().native_id.clone();
-        let id = 0x1292_0000_0000;
-        let (frames, _rx) = mpsc::unbounded_channel();
-        let events = crate::server::test_events(&frames);
-        let port = Port::open(&events, id, Default::default()).unwrap();
-        let control = AgentControl::new(
-            port.clone(),
-            Caps::default(),
-            &Files::default(),
-            Tuning::default(),
-            crate::agentctl::journal::system_clock(),
-        )
-        .unwrap();
+        let (events, _tx, _rx) = crate::server::Events::capture();
+        let (mut lane, registered) =
+            registered_lane(dir.path(), &events, 0x1292_0000_0000, "/ada1292");
+        let control = &registered.control;
+        let session = &registered.session;
+        let tab = registered.tab.as_str();
         control.bots().add(BotRecord {
             id: "ada1292".into(),
             folder: "/ada1292".into(),
@@ -2953,14 +2980,10 @@ mod tests {
             ..Default::default()
         });
         control.rooms().add(room);
-        let state = json!({"enabled":true,"tabs":[{"status":"ready","tabId":"t","laneTab":"hold1292","sessionPath":session,"cwd":"/ada1292","backend":lane.backend}]});
-        apply_state(&port, 1, &state.to_string()).unwrap();
-        service::test_register(id, control.clone());
-
-        queue_mail(&mut lane, "done-a", finished(), 1);
-        queue_mail(&mut lane, "stuck", json!({ "kind": "blocked" }), 2);
-        assert!(lane.next_queued("hold1292", 1_000).is_none());
-        assert!(lane.next_queued("hold1292", 2_000).is_none());
+        queue_mail_on_tab(&mut lane, tab, "done-a", finished(), 1);
+        queue_mail_on_tab(&mut lane, tab, "stuck", json!({ "kind": "blocked" }), 2);
+        assert!(lane.next_queued(tab, 1_000).is_none());
+        assert!(lane.next_queued(tab, 2_000).is_none());
         assert_eq!(queued(&lane), ["done-a", "stuck"]);
         // It went in: the reports follow.
         let taken = |delivered: bool| {
@@ -2970,14 +2993,12 @@ mod tests {
             });
         };
         taken(true);
-        assert!(lane.next_queued("hold1292", 3_000).is_some());
+        assert!(lane.next_queued(tab, 3_000).is_some());
         // One that never goes in holds them for a while only.
         taken(false);
-        assert!(lane.next_queued("hold1292", 4_000).is_none());
+        assert!(lane.next_queued(tab, 4_000).is_none());
         let late = 4_000 + HOLD_MAIL_MS;
-        assert!(lane.next_queued("hold1292", late).is_some());
-        service::test_unregister(id);
-        port.close();
+        assert!(lane.next_queued(tab, late).is_some());
     }
 
     #[test]
