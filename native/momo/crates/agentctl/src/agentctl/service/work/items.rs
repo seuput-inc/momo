@@ -2491,7 +2491,7 @@ impl AgentControl {
             self.journal_line(&bot.id, &closing_line(&changed, &at), &at);
         }
         if !changed.is_open() && changed.status != found.status {
-            self.notify_successors(std::slice::from_ref(&changed.id))
+            self.after_items_closed(std::slice::from_ref(&changed.id))
                 .await;
         }
         self.items_changed(context_changed(&found, &changed, now));
@@ -2613,47 +2613,63 @@ impl AgentControl {
             })
     }
 
+    fn inactive_assignments<'a>(
+        &self,
+        workers: impl Iterator<Item = (&'a ItemRecord, &'a ItemWork)>,
+        moving: bool,
+        closing: Option<(&str, &super::super::types::ReleasedSession)>,
+    ) -> Vec<(String, ItemWork)> {
+        let state = self.host.state();
+        let starts = item_starts(self);
+        workers
+            .filter(|(item, work)| {
+                !starts.contains_key(&item.id)
+                    && self.inactive_worker(&state, item, work, moving, closing)
+            })
+            .map(|(item, work)| (item.id.clone(), work.clone()))
+            .collect()
+    }
+
     pub(super) async fn reconcile_local_workers(
         &self,
         moving: Option<&std::collections::BTreeSet<String>>,
     ) {
         let candidates = {
             let store = self.items();
-            let state = self.host.state();
-            let starts = item_starts(self);
-            store
-                .held_workers()
-                .filter(|(item, work)| {
-                    work.device.is_none()
-                        && moving.is_none_or(|bots| bots.contains(&item.bot))
-                        && !starts.contains_key(&item.id)
-                        && self.inactive_worker(&state, item, work, moving.is_some(), None)
-                })
-                .map(|(item, work)| (item.id.clone(), work.clone()))
-                .collect::<Vec<_>>()
+            let local = store.held_workers().filter(|(item, work)| {
+                work.device.is_none() && moving.is_none_or(|bots| bots.contains(&item.bot))
+            });
+            self.inactive_assignments(local, moving.is_some(), None)
         };
-        let mut changed = false;
-        for (id, mut work) in candidates {
-            // Observe a pending exit and its tagged descendants. Reconciliation
-            // must never stop processes, including a worker restored mid-check.
-            if work.session.is_some()
-                && !matches!(
-                    tokio::time::timeout(
-                        std::time::Duration::from_secs(35),
-                        self.host.ask::<()>(
-                            "exited",
-                            json!({"tabId":work.accepted_tab,"session":work.session})
-                        ),
-                    )
-                    .await,
-                    Ok(Ok(()))
-                )
-            {
-                continue;
+        self.release_inactive_workers(candidates, moving.is_some())
+            .await;
+    }
+
+    // Observe a pending exit and its tagged descendants without terminating
+    // anything. Never hold the item journal across a host or process query.
+    async fn local_worker_gone(&self, work: &ItemWork) -> bool {
+        if work.session.is_some() {
+            let exit = self.host.ask::<()>(
+                "exited",
+                json!({"tabId":work.accepted_tab,"session":work.session}),
+            );
+            if !matches!(
+                tokio::time::timeout(std::time::Duration::from_secs(35), exit).await,
+                Ok(Ok(()))
+            ) {
+                return false;
             }
-            if let Some(tag) = &work.process_tag
-                && !crate::procs::item_worker_gone(tag).await
-            {
+        }
+        match work.process_tag.as_deref() {
+            Some(tag) => crate::procs::item_worker_gone(tag).await,
+            None => true,
+        }
+    }
+
+    async fn release_inactive_workers(&self, candidates: Vec<(String, ItemWork)>, moving: bool) {
+        let mut changed = false;
+        for (id, work) in candidates {
+            if work.device.is_none() && !self.local_worker_gone(&work).await {
                 continue;
             }
             // OpeningItem registers its flight under bot_moves after saving
@@ -2665,19 +2681,32 @@ impl AgentControl {
             let Some(item) = store.get(&id) else { continue };
             if item.work.as_ref() != Some(&work)
                 || item_starts(self).contains_key(&id)
-                || !self.inactive_worker(&self.host.state(), item, &work, moving.is_some(), None)
+                || !self.inactive_worker(&self.host.state(), item, &work, moving, None)
             {
                 continue;
             }
-            work.revoked = true;
-            work.released = true;
-            match store.commit_work(&id, work) {
-                Ok(()) => changed = true,
-                Err(error) => eprintln!("[items] local worker release not saved: {error}"),
-            }
+            changed |= Self::release_assignment(&mut store, &id, work);
         }
         if changed {
             self.items_changed(true);
+        }
+    }
+
+    fn release_assignment(store: &mut Items, id: &str, mut work: ItemWork) -> bool {
+        // Revocation applies to a session, including a legacy shared one.
+        if !store
+            .get(id)
+            .is_some_and(|item| store.other_worker_user(item, &[]))
+        {
+            work.revoked = true;
+        }
+        work.released = true;
+        match store.commit_work(id, work) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("[items] worker release not saved: {error}");
+                false
+            }
         }
     }
 
@@ -2690,30 +2719,13 @@ impl AgentControl {
             return;
         };
         let mut store = self.items();
-        let state = self.host.state();
-        let starts = item_starts(self);
-        let changes = store
-            .held_workers()
-            .filter_map(|(item, work)| {
-                work.device.as_ref()?;
-                if moving.is_some_and(|ids| !ids.contains(&item.bot))
-                    || starts.contains_key(&item.id)
-                    || !self.inactive_worker(&state, item, work, moving.is_some(), closing)
-                {
-                    return None;
-                }
-                let mut release = work.clone();
-                release.revoked = true;
-                release.released = true;
-                Some((item.id.clone(), release))
-            })
-            .collect::<Vec<_>>();
+        let remote = store.held_workers().filter(|(item, work)| {
+            work.device.is_some() && moving.is_none_or(|bots| bots.contains(&item.bot))
+        });
+        let changes = self.inactive_assignments(remote, moving.is_some(), closing);
         let mut changed = false;
         for (id, work) in changes {
-            match store.commit_work(&id, work) {
-                Ok(()) => changed = true,
-                Err(error) => eprintln!("[items] remote worker release not saved: {error}"),
-            }
+            changed |= Self::release_assignment(&mut store, &id, work);
         }
         drop(store);
         if changed {
@@ -2911,12 +2923,25 @@ impl AgentControl {
         }
     }
 
-    /// Cancellation leaves the dependency intact. Tell the coordinator which
-    /// links need a decision, including after an owner batch commits.
-    async fn notify_successors(&self, finished: &[String]) {
+    /// Both bot and owner closes arrive here after commit. A worker can
+    /// have disappeared before the item closed, with no more exit events.
+    async fn after_items_closed(&self, finished: &[String]) {
         if finished.is_empty() {
             return;
         }
+        let candidates = {
+            let store = self.items();
+            let closed = finished.iter().filter_map(|id| {
+                let item = store.get(id).filter(|row| !row.is_open())?;
+                let work = item.work.as_ref().filter(|work| !work.released)?;
+                Some((item, work))
+            });
+            self.inactive_assignments(closed, false, None)
+        };
+        self.release_inactive_workers(candidates, false).await;
+
+        // Cancellation leaves the dependency intact. Tell the coordinator
+        // which links need a decision, including after an owner batch commits.
         let mut ready: std::collections::BTreeMap<String, Vec<String>> = Default::default();
         let mut blocked: std::collections::BTreeMap<String, Vec<String>> = Default::default();
         {
@@ -3361,7 +3386,7 @@ impl AgentControl {
         for session in &sessions {
             self.deliver_item_mail(session).await;
         }
-        self.notify_successors(&finished).await;
+        self.after_items_closed(&finished).await;
         let mut outcome = json!({});
         if let Some(code) = refused {
             outcome["refused"] = json!(code);
@@ -3887,7 +3912,9 @@ fn settle_status(
         // another open item still needs the session.
         work.revoked = !shared;
         // An unaccepted reservation has never run a process. accept_item_open rechecks this row.
-        if shared || work.accepted_tab.is_none() {
+        if shared
+            || work.accepted_tab.is_none() && work.session.is_none() && work.process_tag.is_none()
+        {
             work.released = true;
         }
     }

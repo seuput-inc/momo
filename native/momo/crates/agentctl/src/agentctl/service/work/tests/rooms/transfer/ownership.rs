@@ -1798,3 +1798,32 @@ async fn transfer_1449_exit_confirmation_cannot_release_a_new_generation() {
     assert!(work.authorized());
     control.host.port().close();
 }
+
+#[tokio::test]
+async fn transfer_1449_close_reconciles_before_the_next_bot_pass() {
+    let fixture = Move::new("").await;
+    let source = &fixture.pair.win.control;
+    paired_state(&fixture, json!([]));
+    // Hold the background pass so only the owner close can repair these rows.
+    source.mem().bot_ticking = true;
+    for (remote, reserved, status) in [
+        (false, false, "done"),
+        (false, true, "done"),
+        (true, false, "canceled"),
+        (true, true, "canceled"),
+    ] {
+        let id = stale_assignment(&fixture, "waiting", remote, reserved);
+        source
+            .owner_item(&json!({"id":id,"status":status}), false)
+            .await
+            .unwrap();
+        let item = source.items().committed_get(&id).unwrap();
+        assert_eq!(item.status, status);
+        let work = item.work.unwrap();
+        assert!(
+            work.released && work.revoked,
+            "{remote} {reserved} {status}"
+        );
+    }
+    source.mem().bot_ticking = false;
+}
