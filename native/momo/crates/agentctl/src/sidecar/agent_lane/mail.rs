@@ -398,6 +398,23 @@ impl AgentBackend {
         Ok((store, id))
     }
 
+    fn mail_store_for_write(
+        &self,
+        cwd: &str,
+    ) -> Result<(crate::agent::journal::JournalStore, String), Fault> {
+        let (store, journal) = self.mail_store()?;
+        if !store.exists(&journal).map_err(fault)? {
+            let mut header = crate::agent::journal::JournalHeader::new(&journal, self.backend);
+            header.cwd = Some(cwd.into());
+            header.model.clone_from(&self.model);
+            if let Some(account) = &self.account_id {
+                header.metadata.insert("accountId".into(), account.clone());
+            }
+            store.create_if_absent(&header).map_err(fault)?;
+        }
+        Ok((store, journal))
+    }
+
     /// A passive report enters context on the next turn. The marker travels with that input
     /// into the adapter journal, so a restored lane can distinguish notes that model already saw.
     pub(super) fn include_mail_notes(&mut self, input: &mut TurnInput) {
@@ -952,6 +969,107 @@ impl AgentBackend {
         settled
     }
 
+    /// Stop is different from losing a lane on upgrade. Save only request
+    /// fingerprints, never the withdrawn instructions as user messages.
+    pub(super) fn withdraw_asides(&mut self, cwd: &str, now_ms: u64) {
+        let saved = (|| {
+            let mut marks = self.asides.request_marks().peekable();
+            if marks.peek().is_none() {
+                return Ok(());
+            }
+            let (store, journal) = self.mail_store_for_write(cwd)?;
+            for mark in marks {
+                store
+                    .append_entry(
+                        &journal,
+                        &JournalEntry::Metadata {
+                            seq: 0,
+                            timestamp_ms: now_ms,
+                            key: withdrawn_key(&mark),
+                            value: "1".into(),
+                        },
+                    )
+                    .map_err(fault)?;
+            }
+            Ok::<_, Fault>(())
+        })();
+        self.asides.clear();
+        if let Err(error) = saved {
+            self.outbox
+                .push(json!({"type":"notice","level":"error","code":error.code,
+                "message":format!("Could not save message cancellation: {}",error.message)}));
+        }
+    }
+
+    pub(super) fn send_receipt(&self, session: &str, marks: &Value) -> Result<Value, Fault> {
+        let marks: Vec<_> = marks
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let (store, journal) = self.mail_store()?;
+        let exists = store.exists(&journal).map_err(fault)?;
+        // Same single-marker contract as the stock bridge. The durable
+        // display row alone does not prove a turn accepted this mail.
+        if let [mark] = marks.as_slice()
+            && let Some((id, target)) = mark.rsplit_once(':')
+            && let Some(key) = id.strip_prefix("item-mail:")
+            && [key, target]
+                .iter()
+                .all(|s| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        {
+            let matches = crate::sha256_hex(session.as_bytes()) == target;
+            let key = format!("momo-mail:{}", crate::sha256_hex(id.as_bytes()));
+            let delivered = matches
+                && exists
+                && store
+                    .prior_mail(&journal, &key)
+                    .map_err(fault)?
+                    .is_some_and(|m| {
+                        m.details["id"] == id
+                            && m.details["itemSession"] == session
+                            && m.journaled()
+                    });
+            let running = self.turn_state.relock();
+            let queued = matches
+                && !delivered
+                && ((running.active_turn_in_flight
+                    && running.active_turn_id.as_ref() == Some(&key))
+                    || self
+                        .judge
+                        .queue
+                        .iter()
+                        .any(|item| item.request["turnId"] == key));
+            return Ok(json!({"itemMail":mark,"matches":matches,"queued":queued,
+                "journaled":if delivered { vec![mark] } else { vec![] }}));
+        }
+        if !exists {
+            return Ok(json!({"journaled":[]}));
+        }
+        // A failed journal read cannot establish that a replay is safe.
+        let saved = store.load_by_ref(&journal).map_err(fault)?;
+        if saved.backend.is_some_and(|b| b != self.backend) {
+            return Err(fault("The receiving journal belongs to another backend."));
+        }
+        let history =
+            crate::agent::journal::conversation_messages_to_omp_transcript_with_timestamps(
+                saved.messages,
+                &saved.message_timestamps,
+            );
+        let mut journaled = Vec::new();
+        let mut withdrawn = Vec::new();
+        for mark in marks {
+            if has_marker(&history, mark) {
+                journaled.push(mark);
+            } else if saved.metadata.contains_key(&withdrawn_key(mark)) {
+                withdrawn.push(mark);
+            }
+        }
+        Ok(json!({"journaled":journaled,"withdrawn":withdrawn}))
+    }
+
     /// The report ids this session's journal answers for (`get_journaled_mail`): what a switch to another account or
     /// runtime may take as held. A waking report only shown, whose turn was never accepted, is not one of them.
     pub(super) fn journaled_mail(&self) -> Result<Vec<String>, Fault> {
@@ -1090,16 +1208,7 @@ impl AgentBackend {
             return Err(fault("Expected inline report images"));
         }
         let pictures = mail_images(images, self.backend)?;
-        let (store, journal) = self.mail_store()?;
-        if !store.exists(&journal).map_err(fault)? {
-            let mut header = crate::agent::journal::JournalHeader::new(&journal, self.backend);
-            header.cwd = Some(cwd.into());
-            header.model.clone_from(&self.model);
-            if let Some(account) = &self.account_id {
-                header.metadata.insert("accountId".into(), account.clone());
-            }
-            store.create_if_absent(&header).map_err(fault)?;
-        }
+        let (store, journal) = self.mail_store_for_write(cwd)?;
         let key = format!("momo-mail:{}", crate::hex(&Sha256::digest(id.as_bytes())));
         let mail = SessionMail {
             key: key.clone(),
@@ -1263,7 +1372,11 @@ impl AgentBackend {
     }
 }
 
-pub(super) fn has_marker(history: &[Value], marker: &str) -> bool {
+fn withdrawn_key(mark: &str) -> String {
+    format!("momo-withdrawn:{}", crate::sha256_hex(mark.as_bytes()))
+}
+
+fn has_marker(history: &[Value], marker: &str) -> bool {
     history
         .iter()
         .filter(|entry| entry["role"] == "user")
@@ -1988,6 +2101,128 @@ mod tests {
             }
             Ok(response["data"].clone())
         }
+    }
+
+    fn probe(lane: &mut AgentBackend, mark: &str) -> Value {
+        let DispatchOutcome::Immediate(answer) = lane
+            .dispatch_request(
+                &json!({"type":"agent_control_sent","marks":[mark]}),
+                "bot1",
+                "/ada",
+                1,
+                1,
+                1,
+                mpsc::unbounded_channel().0,
+                &mut None,
+                false,
+            )
+            .unwrap()
+        else {
+            panic!("missing receipt")
+        };
+        answer["data"].clone()
+    }
+
+    #[test]
+    fn paired_delivery_probes_the_native_item_receipt_across_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut receiver = lane(dir.path());
+        let (store, journal) = receiver.mail_store().unwrap();
+        let id = format!("item-mail:{}", crate::sha256_hex(b"key"));
+        let session = "ag-mail-batch";
+        let mark = format!("{id}:{}", crate::sha256_hex(session.as_bytes()));
+        let empty = probe(&mut receiver, &mark);
+        assert_eq!(empty["itemMail"], mark);
+        assert_eq!(empty["matches"], true);
+        assert_eq!(empty["queued"], false);
+        store
+            .create_new(&crate::agent::journal::JournalHeader::new(
+                &journal,
+                receiver.backend,
+            ))
+            .unwrap();
+        let mail = SessionMail {
+            key: format!("momo-mail:{}", crate::sha256_hex(id.as_bytes())),
+            details: json!({"id":id,"itemSession":session}),
+            content: json!("hello"),
+            wake: true,
+            folded: false,
+            timestamp: 1,
+            accepted: false,
+        };
+        store.append_mail(&journal, &mail).unwrap();
+        // A display record alone survives a restart. Only the live queue
+        // can justify withholding the unaccepted delivery.
+        assert_eq!(probe(&mut receiver, &mark)["queued"], false);
+        receiver.judge.queue.push_back(super::super::QueuedPrompt {
+            seq: 1,
+            request: json!({"turnId":mail.key}),
+            queued_at: None,
+        });
+        let pending = probe(&mut receiver, &mark);
+        assert_eq!(pending["queued"], true);
+        assert_eq!(pending["journaled"], json!([]));
+        accept_report(dir.path(), &id);
+        let mut after = lane(dir.path());
+        assert_eq!(probe(&mut after, &mark)["journaled"], json!([mark]));
+        let mut other = lane_with_id(dir.path(), "another");
+        assert_eq!(probe(&mut other, &mark)["matches"], false);
+    }
+
+    #[test]
+    fn paired_delivery_stop_survives_restart_even_before_the_senders_next_sweep() {
+        assert_stop_survives_restart(true);
+    }
+
+    #[test]
+    fn paired_delivery_stop_creates_a_header_before_the_first_journal_entry() {
+        assert_stop_survives_restart(false);
+    }
+
+    fn assert_stop_survives_restart(existing_journal: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut receiver = lane(dir.path());
+        let (store, journal) = receiver.mail_store().unwrap();
+        if existing_journal {
+            store
+                .create_new(&crate::agent::journal::JournalHeader::new(
+                    &journal,
+                    receiver.backend,
+                ))
+                .unwrap();
+        }
+        let mark = "[momo request m-stopped]";
+        let body = crate::agentctl::service::wrap::wrap_agent_message(
+            &format!("cancel me\n\n{mark}"),
+            "sender",
+            None,
+        );
+        receiver.turn_state.relock().active_turn_in_flight = true;
+        receiver
+            .dispatch_request(
+                &json!({"type":"agent_control_aside","message":body}),
+                "bot1",
+                "/ada",
+                1,
+                1,
+                1,
+                mpsc::unbounded_channel().0,
+                &mut None,
+                true,
+            )
+            .unwrap();
+        assert_eq!(receiver.asides.len(), 1);
+        assert_eq!(store.exists(&journal).unwrap(), existing_journal);
+        // The synthetic lane has no live adapter to interrupt after clearing its queue.
+        assert!(matches!(receiver.dispatch_request(&json!({"type":"abort"}),
+            "bot1","/ada",2,1,2,mpsc::unbounded_channel().0,&mut None,true),
+            Err(error) if error.code=="sidecar_disconnected"));
+        assert!(receiver.asides.is_empty());
+        assert!(store.header(&journal).unwrap().is_some());
+        let mut after = lane(dir.path());
+        let receipt = probe(&mut after, mark);
+        assert_eq!(receipt["journaled"], json!([]));
+        assert_eq!(receipt["withdrawn"], json!([mark]));
     }
 
     fn accept_done(dir: &std::path::Path) {

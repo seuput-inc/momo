@@ -87,6 +87,20 @@ impl Asides {
         self.waiting.len()
     }
 
+    pub(super) fn request_marks(&self) -> impl Iterator<Item = String> {
+        use crate::agentctl::service::wrap::{parse_agent_message, request_mark};
+        self.waiting.iter().filter_map(|aside| {
+            let wrapped = parse_agent_message(&aside.message)?;
+            let id = wrapped
+                .body
+                .lines()
+                .next_back()?
+                .strip_prefix("[momo request ")?
+                .strip_suffix(']')?;
+            Some(request_mark(id))
+        })
+    }
+
     /// Drops every waiting aside (a Stop, a stopped lane): nothing of them runs.
     pub(super) fn clear(&mut self) {
         self.waiting.clear();

@@ -82,6 +82,8 @@ pub(super) fn omp(method: &str, args: &Value) -> Result<Value, String> {
                     )
                 }
                 Some("prompt") => Ok(json!({ "success": true })),
+                // An idle receiver asks for a prompt. A refusal must never trigger that fallback.
+                Some("agent_control_aside") => Ok(json!({"success":true,"data":{"idle":true}})),
                 Some("get_state") => {
                     Ok(json!({ "success": true, "data": { "isStreaming": false } }))
                 }

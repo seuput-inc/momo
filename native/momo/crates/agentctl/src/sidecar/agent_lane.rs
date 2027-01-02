@@ -5106,15 +5106,11 @@ impl AgentBackend {
             .unwrap_or_default();
         // The renderer can lag a host or another viewer. Only a live turn takes a steer.
         let wire_command = command;
-        // An opener may be answering a worker still inside a tool call.
-        // A live adapter with a steer channel can deliver that dispatch in this
-        // turn. Other messages, open cards and single-input transports keep the
-        // private aside queue. A transport that declines returns here with
-        // judge=false, so it cannot recursively attempt the same steer.
+        // A supported bot can read a direct message during a long turn, just
+        // as a worker can take its next dispatch. A declined steer re-enters
+        // with judge=false and joins the private queue without interrupting.
         let steer_aside = command == "agent_control_aside"
             && judge
-            && self.worker
-            && self.bot.is_none()
             && self.active_turn_in_flight()
             && self.approvals.is_empty()
             && self.asides.is_empty()
@@ -5131,8 +5127,14 @@ impl AgentBackend {
                 .and_then(crate::agentctl::service::wrap::parse_agent_message)
                 .and_then(|message| crate::agentctl::service::wrap::message_request(&message.body))
                 .is_some_and(|mark| {
-                    mark.strip_prefix('d')
-                        .is_some_and(|n| n.parse::<u64>().is_ok())
+                    if self.bot.is_some() {
+                        super::bot_rules::takes_instructions(self.backend)
+                    } else {
+                        self.worker
+                            && mark
+                                .strip_prefix('d')
+                                .is_some_and(|n| n.parse::<u64>().is_ok())
+                    }
                 });
         let steering = steer_aside
             || command == "steer"
@@ -6573,8 +6575,7 @@ impl AgentBackend {
             }
             "abort" | "abort_and_restore_queue" => {
                 self.stop_queued_mail(now_ms);
-                // Like omp's asides, ones still waiting go with the turn the person stopped: never a new turn after Stop.
-                self.asides.clear();
+                self.withdraw_asides(cwd, now_ms);
                 if let Some(goal) = self.goal.as_mut()
                     && goal.status == goal::GoalStatus::Active
                 {
@@ -6645,20 +6646,12 @@ impl AgentBackend {
                         "The receiving conversation has no address yet.",
                     )
                 })?;
-                // A marker is text: the pictures stay where the journal keeps them.
-                let history = self.effective_registry().persisted_messages_by_ref(handle);
-                let marks = parsed["marks"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .filter(|mark| !mark.is_empty() && mail::has_marker(&history, mark))
-                    .collect::<Vec<_>>();
-                // The lane owns waiting asides. A transiently locked provider
-                // session must not masquerade as a replacement receiver.
-                let instance = format!("native:{}:{tab}:{generation}", std::process::id());
+                let mut data = self.send_receipt(&handle.native_id, &parsed["marks"])?;
+                // A provider lock must not masquerade as a replacement lane.
+                data["instance"] =
+                    format!("native:{}:{tab}:{generation}", std::process::id()).into();
                 Ok(DispatchOutcome::Immediate(
-                    json!({"id":req_id,"type":"response","command":command,"success":true,"data":{"instance":instance,"journaled":marks}}),
+                    json!({"id":req_id,"type":"response","command":command,"success":true,"data":data}),
                 ))
             }
             // The core's bot pass (`feed_bots`): this chat is a bot's. Its section goes with the next message.

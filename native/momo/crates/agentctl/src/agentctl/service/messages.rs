@@ -52,6 +52,10 @@ use crate::relock::Relock;
 
 mod item_mail;
 
+fn unknown_command(error: Option<&str>) -> bool {
+    error.is_some_and(|s| s.contains("Unknown command") || s.contains("Unknown bridge method"))
+}
+
 pub(super) fn report_id(parts: &[&str]) -> String {
     crate::sha256_hex(parts.join("\0").as_bytes())[..24].to_owned()
 }
@@ -206,11 +210,12 @@ impl OwedDeps for Owed<'_> {
         }
         let state = self.ctl.host.state();
         *self.found.relock() = None;
-        let owner = state.tabs.iter().find(|tab| {
+        let owner = ControlTab::delivery_holder(state.tabs.iter().filter(|tab| {
             tab.session_path.as_deref() == Some(session_path)
                 && tab.device.as_deref().filter(|d| !d.is_empty())
                     == device.filter(|d| !d.is_empty())
-        })?;
+        }))
+        .ok()??;
         // Restored and never shown: no omp yet. Started here; a later pass hands it the message.
         if owner.status == super::types::TabStatus::Asleep {
             self.ctl.host.start(&owner.tab_id);
@@ -320,8 +325,22 @@ impl Owed<'_> {
             self.ctl.hand_over(tab_id, &command, true).await
         };
         let (handed, taken) = match sent {
-            Ok(response) => (response.success || response.unanswered(), response.success),
-            Err(error) => (error.unanswered(), false),
+            Ok(response) if response.success => (true, true),
+            Ok(response) if response.unanswered() => (true, false),
+            Err(error) if error.unanswered() => (true, false),
+            Err(error) if moved(&error) => return HandOver::Refused,
+            refused => {
+                let reason = match refused {
+                    Ok(answer) => answer.error.unwrap_or_else(|| "no reason given".into()),
+                    Err(error) => error.message(),
+                };
+                self.ctl.host.trouble(
+                    &entry.from, entry.from_device.as_deref(),
+                    &format!("send-{}", report_id(&[&entry.from, &entry.session_path, entry.device.as_deref().unwrap_or(""), &entry.mark])),
+                    &format!("Message not delivered: the receiver refused it ({}). Momo will retry the saved message.", one_line(&reason, 300))
+                ).await;
+                (false, false)
+            }
         };
         // As a fresh send: a blocking momo_session_result wait the receiver stands in returns, so it reads the
         // message at its next step instead of when the wait runs out.
@@ -358,18 +377,19 @@ impl Owed<'_> {
 }
 
 pub(in crate::agentctl::service) fn sent_answer(value: &Value) -> Option<SentAnswer> {
+    let marks = |name: &str| {
+        value[name]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    };
     Some(SentAnswer {
         instance: value.get("instance")?.as_str()?.to_owned(),
-        journaled: value
-            .get("journaled")
-            .and_then(Value::as_array)
-            .map(|marks| {
-                marks
-                    .iter()
-                    .filter_map(|mark| mark.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default(),
+        journaled: marks("journaled"),
+        withdrawn: marks("withdrawn"),
     })
 }
 
@@ -436,12 +456,19 @@ impl AgentControl {
         let Some(request_id) = args.request_id.as_deref().filter(|id| !id.is_empty()) else {
             return self.deliver_send(caller, target, args, None).await;
         };
-        let key = format!(
-            "{}|{}|{request_id}",
+        let key = json!([
+            caller.device,
             caller.session_path.as_deref().unwrap_or(&caller.tab_id),
-            target.session_path.as_deref().unwrap_or(&target.tab_id)
-        );
-        let again = format!(" (request {request_id} was already delivered; nothing sent again)");
+            target.device,
+            target.session_path.as_deref().unwrap_or(&target.tab_id),
+            request_id
+        ])
+        .to_string();
+        let again = if target.device.is_some() {
+            format!(" (original receipt for request {request_id}; nothing sent again)")
+        } else {
+            format!(" (request {request_id} was already delivered; nothing sent again)")
+        };
         enum Turn {
             Own(Flight<Result<String, Fail>>),
             Join(Flight<Result<String, Fail>>),
@@ -739,9 +766,11 @@ impl AgentControl {
                         return Ok(answer);
                     }
                 }
-                Ok(answer) if answer.unanswered() => return Ok(answer),
-                Err(error) if error.unanswered() => return Err(error),
-                _ => {}
+                // Only a legacy receiver lacking asides can take a plain prompt
+                // instead. A refusal or uncertain delivery must not run again.
+                Ok(answer) if !answer.unanswered() && unknown_command(answer.error.as_deref()) => {}
+                Err(error) if !error.unanswered() && unknown_command(Some(&error.message())) => {}
+                result => return result,
             }
         }
         self.host.command(tab_id, prompt, deadline).await
@@ -956,6 +985,14 @@ impl AgentControl {
                 && let Ok(Some(answer)) = self.host.sent_marks(&target.tab_id, &probes).await
                 && let Some(answer) = sent_answer(&answer)
             {
+                if request
+                    .as_ref()
+                    .is_some_and(|id| answer.withdrawn.contains(id))
+                {
+                    return fail(
+                        "Not sent: the receiver stopped this queued request. It will not be replayed.",
+                    );
+                }
                 if request
                     .as_ref()
                     .is_some_and(|id| answer.journaled.contains(id))

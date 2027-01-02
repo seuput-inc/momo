@@ -315,6 +315,36 @@ pub struct ScheduledRetry {
 }
 
 impl ControlTab {
+    /// During restore a window can still list a sleeping copy of a session
+    /// another window is running. Window order is never evidence of ownership.
+    pub(super) fn delivery_holder<'a>(
+        tabs: impl Iterator<Item = &'a Self>,
+    ) -> Result<Option<&'a Self>, &'static str> {
+        let mut only = None;
+        let mut live = None;
+        let mut multiple = false;
+        for tab in tabs {
+            if only.replace(tab).is_some() {
+                multiple = true;
+            }
+            if tab.status.is_up()
+                && !tab.reconnecting
+                && !tab.session_held
+                && live.replace(tab).is_some()
+            {
+                return Err(
+                    "Not sent: multiple running tabs hold this session. Close the duplicate and retry.",
+                );
+            }
+        }
+        if live.is_none() && multiple {
+            return Err(
+                "Not sent: multiple tabs list this session and no running holder could be confirmed.",
+            );
+        }
+        Ok(live.or(only))
+    }
+
     pub(super) fn setting_up_worktree(&self) -> bool {
         self.setup_pending && !matches!(self.status, TabStatus::Error | TabStatus::Exited)
     }

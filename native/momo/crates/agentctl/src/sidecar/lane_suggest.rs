@@ -1868,6 +1868,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn paired_delivery_reaches_a_bot_during_a_long_turn() {
+        let mut rig = aside_rig(BackendId::ProviderCli(ProviderCliKind::Codex));
+        send(&mut rig, 1, json!({"type":"prompt","message":"long task"}));
+        pump_until(&mut rig, |r| {
+            sent(r) == 1 && r.lane.agent.active_turn_in_flight() && r.lane.agent.active.is_some()
+        })
+        .await;
+        let generation = rig.lane.agent.current_turn_gen();
+        send(
+            &mut rig,
+            2,
+            json!({"type":"agent_control_bot","context":{
+                "bot":{"id":"ada","name":"Ada","folder":"/ada"}
+            }}),
+        );
+        let body = crate::agentctl::service::wrap::wrap_agent_message(
+            "please reply\n[momo request m-123]",
+            "sender",
+            None,
+        );
+        let outcome = send(&mut rig, 3, aside(&body));
+        assert!(matches!(
+            outcome,
+            crate::sidecar::agent_lane::DispatchOutcome::Deferred
+        ));
+        pump_until(&mut rig, |r| {
+            r.fake
+                .inputs
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|i| i.prompt == body && i.turn_gen == Some(generation))
+        })
+        .await;
+        assert!(rig.lane.agent.asides.is_empty());
+    }
+
+    #[tokio::test]
     async fn asides_deliver_a_worker_dispatch_inside_the_live_turn_only_on_acceptance() {
         use crate::agentctl::service::wrap::wrap_agent_message;
         let body = wrap_agent_message("answer now\n[momo dispatch d2: report]", "opener", None);
