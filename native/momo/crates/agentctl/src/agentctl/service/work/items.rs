@@ -166,6 +166,48 @@ fn parse_bot_status(value: &str) -> R<(&str, Option<ItemStage>)> {
     }
 }
 
+/// Match the same check across rounds. Keep targets, ticket numbers and word order
+/// intact. A shared kind tag or a new deployment alone isn't a repeated check.
+fn check_key(title: &str) -> Option<Vec<&str>> {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let mut words = Vec::new();
+    let mut check = false;
+    for word in title.split_whitespace() {
+        let token = word.trim_matches(['(', ')', ',', ':']);
+        if token
+            .strip_prefix(['v', 'V'])
+            .is_some_and(|v| v.split('.').all(digits))
+            || token.strip_suffix("회차").is_some_and(digits)
+            || token.strip_suffix('차').is_some_and(digits)
+            || (matches!(words.last().copied(), Some("round" | "Round")) && digits(token))
+        {
+            continue;
+        }
+        check |= matches!(
+            token,
+            "확인" | "점검" | "검증" | "재확인" | "check" | "Check" | "verify" | "Verify"
+        );
+        words.push(word);
+    }
+    (check && words.len() >= 2).then_some(words)
+}
+
+fn related_check(store: &Items, item: &ItemRecord) -> Option<u32> {
+    if !matches!(item.bot_status(), "planned" | "working" | "waiting") {
+        return None;
+    }
+    let key = check_key(&item.title)?;
+    store.bot_open(&item.bot).find_map(|other| {
+        (other.status != "needs_you"
+            && other
+                .wait
+                .as_ref()
+                .is_none_or(|w| w.text.trim() != PAUSED_WORKER)
+            && check_key(&other.title).as_ref() == Some(&key))
+        .then_some(other.number)
+    })
+}
+
 /// One line of an item in a list.
 fn item_line(item: &ItemRecord) -> String {
     let mut line = format!("- #{} [{}] {}", item.number, item.bot_status(), item.title);
@@ -1948,6 +1990,7 @@ impl AgentControl {
                 "made",
                 Some(args.status.as_deref().unwrap_or(status)),
             );
+            let related = related_check(&store, &item);
             let item = store.add(item).map_err(item_store_error)?;
             drop(store);
             self.emit_item(caller, &item);
@@ -1960,6 +2003,11 @@ impl AgentControl {
                 item.title,
                 item.bot_status()
             );
+            if let Some(number) = related {
+                text.push_str(&format!(
+                    "\nCompare open #{number} before dispatch. If the same check, reuse it via momo_item set (title, description, done_means, wait). Cancel only a confirmed duplicate."
+                ));
+            }
             if item.status == "planned" {
                 text.push_str(&self.parallel_hint(caller, Some(&item.id)));
             }

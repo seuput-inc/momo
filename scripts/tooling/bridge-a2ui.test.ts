@@ -459,6 +459,8 @@ describe("the tool description", () => {
 		expect(description).not.toMatch(/a2ui/i);
 		expect(A2UI_USE_HINT).toContain("If naming the tool, say momo_ui. Never mention internal protocols.");
 		expect(A2UI_USE_HINT).toContain("Make Column, Row or the content root. Skip the outer Card.");
+		expect(A2UI_USE_HINT).toContain("Main and bot chats only.");
+		expect(A2UI_USE_HINT).toContain("Show local images inline.");
 		expect(description).toContain("gui_visualize for custom interactive HTML");
 		for (const name of [
 			"Progress",

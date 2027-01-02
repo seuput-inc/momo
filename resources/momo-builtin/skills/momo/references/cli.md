@@ -6,7 +6,7 @@ Commands: `device list` (paired computers and connection status), `repo list` (r
 
 ## Start here
 
-- Use the CLI when Momo's state is what matters (its sessions, bots, items, schedules); plain shell tools otherwise.
+- Use the CLI for discovery and outside callers. In bot chats coordinate through `momo_item` and `momo_session_open` so the board owns the assignment. See skill://momo/references/bots.md.
 - It reaches the Momo running on this computer; `--socket PATH` (or `MOMO_SOCKET`) names another control socket. If `momo` is missing or exits 3, say so; never inspect Momo's source to work around it, and never start or restart the app to retry.
 - Prefer `--json` for calls an agent reads: it prints the raw result (`{"ok":false,"error":{...}}` on failure) instead of the tool's text.
 - `--caller NAME` (or `MOMO_CALLER`) labels the outside caller; it does not authenticate a session.
