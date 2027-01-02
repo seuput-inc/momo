@@ -1720,6 +1720,7 @@ describe("a room's work rail (#1049)", () => {
 			const sheet = $('[data-sheet-kind="work-rail"]');
 			expect(sheet?.textContent).toContain("Ada");
 			expect(sheet?.textContent).toContain("Working");
+			expect(sheet?.textContent).not.toContain("Ada · Offline");
 			expect(sheet?.textContent).not.toContain("No items yet");
 		} finally {
 			width.mockRestore();

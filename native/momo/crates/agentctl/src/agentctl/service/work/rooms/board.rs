@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::super::super::ptc::{self, OpStatus};
+use super::super::super::sessions::queue::item_starts;
 use super::super::super::types::ItemArgs;
+use super::super::items::{active_reviews, active_workers, board_item};
 use super::super::rooms_shared::members_of;
 use super::{AgentControl, ControlTab, Fail, MEMBERS_MAX, Member, R, fail};
 use crate::agentctl::journal::items::ItemRecord;
@@ -47,6 +49,8 @@ struct Row {
     version: u32,
     title: String,
     status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_workers: Option<usize>,
     done_means: Option<String>,
     wait: Option<String>,
     until: Option<String>,
@@ -74,7 +78,11 @@ struct Board {
 impl AgentControl {
     fn local_rows(&self, bots: &[String], filter: &Filter) -> Vec<Row> {
         let now = self.now();
-        self.items()
+        let state = self.host.state();
+        let starts = item_starts(self);
+        let registry = self.bots();
+        let store = self.items();
+        store
             .visible(now)
             .filter(|item| bots.contains(&item.bot) && filter.matches(item))
             .map(|item| Row {
@@ -84,6 +92,12 @@ impl AgentControl {
                 version: item.version,
                 title: item.title.clone(),
                 status: item.bot_status().to_owned(),
+                active_workers: {
+                    let item = board_item(&store, item);
+                    let bot = registry.all().iter().find(|b| b.id == item.bot);
+                    let reviews = active_reviews(&state, &item, bot, &store);
+                    active_workers(&state, &item, &reviews, starts.get(&item.id).copied())
+                },
                 done_means: item.done_means.clone(),
                 wait: item.wait.as_ref().map(|w| w.text.clone()),
                 until: item.wait.as_ref().and_then(|w| w.until.clone()),

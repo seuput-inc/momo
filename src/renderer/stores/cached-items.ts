@@ -88,6 +88,7 @@ const row: Fields = {
 	startup,
 	reviewPassed: maybeTrue,
 	landing: maybe(is(...ITEM_LANDINGS)),
+	activeWorkers: maybe(nat),
 	workerPresence: maybe(is(...ITEM_WORKER_PRESENCE)),
 	id: key,
 	bot: key,

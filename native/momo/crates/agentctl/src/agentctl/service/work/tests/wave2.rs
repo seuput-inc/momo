@@ -1169,7 +1169,12 @@ async fn direct_api_parent_dispatches_one_managed_item_open_from_its_own_convers
 #[tokio::test]
 async fn idle_item_workers_finish_once_with_or_without_progress_on_every_backend() {
     for backend in worker_backends() {
-        for reply in ["Checked.\nResult: ok", "Checked.", ""] {
+        for reply in [
+            "Checked.\nResult: ok",
+            "Checked.",
+            "",
+            "Result: problem — failed",
+        ] {
             let root = Scratch::new();
             let receiver = Receiver::default();
             let (control, asked, _) = ada(
@@ -1228,7 +1233,14 @@ async fn idle_item_workers_finish_once_with_or_without_progress_on_every_backend
                 "{backend} {reply}"
             );
             let row = control.items().get(&id).unwrap().clone();
-            assert_eq!(row.status, "working");
+            assert_eq!(
+                row.bot_status(),
+                if reply.contains("problem") {
+                    "waiting"
+                } else {
+                    "review"
+                }
+            );
             assert_eq!(
                 row.events
                     .iter()
@@ -1239,7 +1251,11 @@ async fn idle_item_workers_finish_once_with_or_without_progress_on_every_backend
             let seed = control
                 .items_query_from(&json!({"action":"itemsFeed","protocol":2}))
                 .unwrap();
-            assert_eq!(seed["open"][0]["workerDone"], true, "{seed}");
+            assert_eq!(
+                seed["open"][0]["workerDone"] == true,
+                !reply.contains("problem"),
+                "{seed}"
+            );
             receiver.lock().unwrap().take();
             control.host.port().close();
         }
@@ -1297,6 +1313,8 @@ async fn missing_worker_wakes_home_in_one_batch_per_absence_even_across_restarts
         ("Review", "review"),
         ("Merge", "merge"),
         ("Finished", "working"),
+        ("Waiting", "waiting"),
+        ("Owner", "working"),
     ] {
         item_call(
             &control,
@@ -1313,11 +1331,17 @@ async fn missing_worker_wakes_home_in_one_batch_per_absence_even_across_restarts
             .id
             .clone()
     };
+    let owner = id("#8");
+    control
+        .items()
+        .change(&owner, |row| row.status = "needs_you".into())
+        .unwrap();
     let sleeping = id("#2");
+    let idle = id("#3");
     let finished = id("#6");
     for (id, session) in [
         (&sleeping, "/s/work.jsonl"),
-        (&id("#3"), "/s/sender.jsonl"),
+        (&idle, "/s/sender.jsonl"),
         (&finished, "/s/closed.jsonl"),
     ] {
         control
@@ -1343,36 +1367,39 @@ async fn missing_worker_wakes_home_in_one_batch_per_absence_even_across_restarts
     let show = |control: &AgentControl, version, world: &Value| {
         crate::ports::apply_state(control.host.port(), version, &world.to_string()).unwrap();
     };
+    control.bots().change(&bot.id, |b| b.paused = true).unwrap();
     show(&control, 1, &world);
     settled_pass(&control).await;
-    const HALF_HOUR: u64 = 30 * 60_000;
-    clock.fetch_add(HALF_HOUR - 1, Ordering::SeqCst);
-    settled_pass(&control).await;
-    assert_eq!(notices(&asked, "momo_item done").len(), 1);
-    assert!(notices(&asked, "30 minutes").is_empty());
-    // A busy Home defers delivery without restarting the clock.
+    assert!(notices(&asked, "Resume interrupted work").is_empty());
+    control
+        .bots()
+        .change(&bot.id, |b| b.paused = false)
+        .unwrap();
     world["tabs"][1]["busy"] = json!(true);
     show(&control, 2, &world);
-    clock.fetch_add(1, Ordering::SeqCst);
     settled_pass(&control).await;
-    assert!(notices(&asked, "30 minutes").is_empty());
+    assert!(notices(&asked, "Resume interrupted work").is_empty());
     world["tabs"][1]["busy"] = json!(false);
     show(&control, 3, &world);
     settled_pass(&control).await;
     settled_pass(&control).await;
-    let mail = notices(&asked, "30 minutes");
+    let mail = notices(&asked, "Resume interrupted work");
     assert_eq!(mail.len(), 1, "{mail:?}");
     assert_eq!(mail[0]["tabId"], "bot1");
     assert_eq!(mail[0]["delivery"]["triggerTurn"], true);
     let content = mail[0]["content"].as_str().unwrap();
     assert!(
-        content.contains("#1") && content.contains("#2"),
+        content.contains("#1") && content.contains("#2") && content.contains("#3"),
         "{content}"
     );
-    for excluded in ["#3", "#4", "#5", "#6", "momo_item done"] {
+    for excluded in ["#4", "#5", "#6", "#7", "#8", "momo_item done"] {
         assert!(!content.contains(excluded), "{content}");
     }
     assert_eq!(control.items().get(&sleeping).unwrap().status, "working");
+    assert_eq!(
+        control.items().get(&finished).unwrap().bot_status(),
+        "review"
+    );
     control.host.port().close();
     quit(control).await;
     let (control, asked) = start();
@@ -1383,28 +1410,55 @@ async fn missing_worker_wakes_home_in_one_batch_per_absence_even_across_restarts
         json!({"action":"set","item":"1","title":"Edited"}),
     )
     .await;
-    clock.fetch_add(HALF_HOUR, Ordering::SeqCst);
+    clock.fetch_add(30 * 60_000, Ordering::SeqCst);
     settled_pass(&control).await;
-    assert!(notices(&asked, "30 minutes").is_empty());
-    // An old item which just lost its worker needs a full new 30 minutes.
+    assert!(notices(&asked, "Resume interrupted work").is_empty());
+    // A real return to work arms a new wake. Quick flaps of the same
+    // assignment must not start another turn, even over a restart.
     world["tabs"][3]["status"] = json!("ready");
+    world["tabs"][3]["busy"] = json!(true);
     show(&control, 2, &world);
     settled_pass(&control).await;
-    world["tabs"].as_array_mut().unwrap().pop();
+    world["tabs"][3]["busy"] = json!(false);
     show(&control, 3, &world);
     settled_pass(&control).await;
-    clock.fetch_add(HALF_HOUR - 1, Ordering::SeqCst);
+    assert_eq!(notices(&asked, "Resume interrupted work").len(), 1);
+    world["tabs"][3]["busy"] = json!(true);
+    show(&control, 4, &world);
     settled_pass(&control).await;
-    assert!(notices(&asked, "30 minutes").is_empty());
+    world["tabs"].as_array_mut().unwrap().pop();
+    show(&control, 5, &world);
+    clock.fetch_add(29_999, Ordering::SeqCst);
+    settled_pass(&control).await;
+    assert_eq!(notices(&asked, "Resume interrupted work").len(), 1);
     clock.fetch_add(1, Ordering::SeqCst);
     settled_pass(&control).await;
-    let mail = notices(&asked, "30 minutes");
-    assert_eq!(mail.len(), 1);
-    let content = mail[0]["content"].as_str().unwrap();
+    let mail = notices(&asked, "Resume interrupted work");
+    assert_eq!(mail.len(), 2);
+    let content = mail[1]["content"].as_str().unwrap();
     assert!(
         !content.contains("#1") && content.contains("#2"),
         "{content}"
     );
+    // A different generation does not inherit its predecessor's receipt.
+    control
+        .items()
+        .change(&idle, |row| {
+            row.work.as_mut().unwrap().generation += 1;
+        })
+        .unwrap();
+    settled_pass(&control).await;
+    let mail = notices(&asked, "Resume interrupted work");
+    assert_eq!(mail.len(), 3);
+    assert!(mail[2]["content"].as_str().unwrap().contains("#3"));
+    world["tabs"][1]["lastRun"] = json!({"id":1,"stopReason":"stop"});
+    show(&control, 6, &world);
+    settled_pass(&control).await;
+    assert_eq!(
+        control.items().get(&sleeping).unwrap().bot_status(),
+        "waiting"
+    );
+    assert_eq!(notices(&asked, "Resume interrupted work").len(), 3);
     assert_eq!(count(&asked, "spawn", None), 0);
 }
 

@@ -92,6 +92,8 @@ export const botItemsEn: Record<string, string> = {
 	"bots.items.status.merge": "Ready to merge",
 	"bots.items.status.done": "Done",
 	"bots.items.paused": "Paused",
+	"bots.items.worker.running": "Running {count}",
+	"bots.items.worker.unknown": "Unavailable",
 	"bots.items.worker.idle": "Worker idle",
 	"bots.items.worker.missing": "No worker",
 	"bots.items.worker.notStarted": "Worker not started",

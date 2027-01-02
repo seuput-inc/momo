@@ -663,6 +663,9 @@ pub(super) fn decorate_board_row(
     let mut any_session_done = false;
     let detail = row.get("sessionLinks").is_none();
     let reviews = active_reviews(state, item, bot, store);
+    if let Some(count) = super::items::active_workers(state, item, &reviews, pending) {
+        row["activeWorkers"] = json!(count);
+    }
     if detail {
         row["links"] = json!(board_links(state, item, reviews));
         // The worker roster may not include the holder. Distinguish this
@@ -1133,6 +1136,22 @@ impl AgentControl {
             busy_tabs.entry(tab.tab_id.as_str()).or_insert(tab);
         }
 
+        // The visible worker list is bounded. Include older running workers in the
+        // total without querying them for meters or sending their session details.
+        let active_workers = bot
+            .workers
+            .iter()
+            .filter_map(|worker| worker_tab(worker, &state.tabs))
+            .chain(
+                working_items
+                    .iter()
+                    .flat_map(|item| item.sessions.iter().map(|(tab, ..)| tab)),
+            )
+            .filter(|tab| super::items::running_worker(&state, tab))
+            .map(|tab| &tab.tab_id)
+            .collect::<HashSet<_>>()
+            .len();
+
         // Collect live tabs belonging to this bot (home/chat tabs + active workers + working items)
         // for background job inspection, including idle tabs that may still have background jobs running (#159).
         let mut bg_tabs: HashMap<String, (ControlTab, bool)> = HashMap::new();
@@ -1256,6 +1275,7 @@ impl AgentControl {
             "protocol": 2,
             "bot": bot.id,
             "workers": workers_json,
+            "activeWorkers": active_workers,
             "live": live,
             "routines": routines,
             "backgroundTasks": background_tasks,

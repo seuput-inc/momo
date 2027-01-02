@@ -92,6 +92,8 @@ export const botItemsKo: Record<string, string> = {
 	"bots.items.status.merge": "병합대기",
 	"bots.items.status.done": "완료",
 	"bots.items.paused": "일시정지",
+	"bots.items.worker.running": "실행 중 {count}",
+	"bots.items.worker.unknown": "확인 불가",
 	"bots.items.worker.idle": "작업자 쉬는 중",
 	"bots.items.worker.missing": "작업자 없음",
 	"bots.items.worker.notStarted": "작업자 시작 전",

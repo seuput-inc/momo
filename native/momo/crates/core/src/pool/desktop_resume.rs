@@ -1164,15 +1164,13 @@ mod tests {
                 ("empty", "no interrupted turn"),
             ] {
                 let item = store.get(id).unwrap();
+                assert_eq!(item.status, "waiting", "{id}");
                 let mut events = item.events.iter().rev();
-                if id == "denied" {
-                    // Confirmed release moves the item to waiting after the blocked report.
-                    assert_eq!(item.status, "waiting");
-                    let status = events.next().unwrap();
-                    assert_eq!(status.kind, "status");
-                    assert_eq!(status.text.as_deref(), Some("waiting"));
-                }
+                let status = events.next().unwrap();
+                assert_eq!(status.kind, "status");
+                assert_eq!(status.text.as_deref(), Some("waiting"));
                 let event = events.next().unwrap();
+                assert_eq!(event.kind, "worker");
                 assert_eq!(event.state.as_deref(), Some("blocked"));
                 assert!(event.text.as_deref().unwrap().contains(reason), "{event:?}");
             }

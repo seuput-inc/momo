@@ -158,3 +158,78 @@ it("shares background status between two groups before either list opens and dro
 	await act(async () => useBotsStore.setState({ hostLive }));
 	expect(members()).toEqual(["ada", "ada"]);
 });
+
+it("filters live member boards and distinguishes offline from zero", async () => {
+	const items = bots.map((bot, i) => ({
+		id: `i${i + 1}`,
+		bot: bot.id,
+		device: bot.device,
+		number: i + 1,
+		session: bot.home ?? "",
+		title: `Task ${i + 1}`,
+		status: "working" as const,
+		activeWorkers: i,
+		links: [],
+		events: [],
+		version: 1,
+		createdAt: local.createdAt,
+		updatedAt: local.createdAt,
+	}));
+	const original = window.omp.bots.itemsV2;
+	window.omp.bots.itemsV2 = async (device, request) => {
+		if (!device || request.action !== "botHome") return original(device, request);
+		return parseItemsV2Reply(request, {
+			protocol: 2,
+			bot: remote.id,
+			live: [],
+			routines: [],
+			identity: { soulExists: true, memoryExists: true },
+			workers: (["idle", "working"] as const).map(state => ({
+				session: state,
+				title: state,
+				cwd: "/",
+				branch: null,
+				since: local.createdAt,
+				state,
+				itemId: "i2",
+			})),
+		});
+	};
+	useBotsStore.setState({ hostLive: () => true, state: { bots, items } });
+	await show();
+	const badges = () => [...container.querySelectorAll("[data-member-workers]")].map(el => el.textContent);
+	expect(badges()).toEqual(["Ada · Running 0", "Rex · Running 1"]);
+	expect(container.textContent).toContain("Task 1");
+	expect(container.textContent).toContain("Task 2");
+	const buttons = container.querySelectorAll<HTMLElement>("[data-member-workers]");
+	act(() => buttons[1].click());
+
+	expect(badges()).toEqual(["Rex · Running 1"]);
+	expect(container.textContent).not.toContain("Task 1");
+	act(() => useBotsStore.setState({ hostLive: () => false, state: { bots, items } }));
+	expect(badges()).toEqual(["Rex · Offline"]);
+});
+
+it("keeps a roster-only peer visible without reading another bot's board", async () => {
+	useBotsStore.setState({ state: { bots: [local], rooms: [room], items: [] } });
+	await mountWithI18n(root, <RoomItems active bots={[local]} onOpen={vi.fn()} owner="crew" />);
+	expect(container.textContent).toContain("Rex · Offline");
+	expect(reads.mock.calls).toEqual([[null, local.id]]);
+});
+
+it("uses the host's active count even when its recent worker rows are all idle", async () => {
+	window.omp.bots.itemsV2 = async (_device, request) => {
+		if (request.action !== "botHome") throw new Error(request.action);
+		return parseItemsV2Reply(request, {
+			protocol: 2,
+			bot: request.bot,
+			activeWorkers: 2,
+			workers: [],
+			live: [],
+			routines: [],
+			identity: { soulExists: true, memoryExists: true },
+		});
+	};
+	await show();
+	expect(container.textContent).toContain("Ada · Running 2");
+});

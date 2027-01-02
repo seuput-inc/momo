@@ -96,7 +96,11 @@ struct Receipt {
 struct Absence {
     generation: u64,
     since: f64,
-    notified: bool,
+    // Old passive reminders are not recovery attempts.
+    #[serde(default)]
+    wake: Option<u64>,
+    #[serde(default)]
+    resumed: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -800,14 +804,21 @@ impl AgentControl {
     // No free worker slot is needed to collect an existing result. Reuse
     // the ready-set journal, keeping receipts only for open assignments.
     async fn nudge_work(&self, bot: &str, home: &str, held: bool) {
-        const ABSENCE_MS: f64 = 30.0 * 60_000.0;
         let state = self.host.state();
         let now = self.now();
         let ledger = journal(self);
         let starts = item_starts(self);
+        let home_turn = state
+            .tabs
+            .iter()
+            .find(|tab| tab.device.is_none() && tab.session_path.as_deref() == Some(home))
+            .and_then(|tab| tab.last_run.as_ref()?.id);
         let mut notices = Vec::new();
+        let mut recovery = Vec::new();
+        let mut changes = Vec::new();
+        let refresh;
         {
-            let store = self.items();
+            let mut store = self.items();
             let mut book = ledger.relock();
             let key = format!("finish/{bot}");
             let mut announced = book.announced.get(&key).cloned().unwrap_or_default();
@@ -818,57 +829,100 @@ impl AgentControl {
             for row in store.bot_open(bot) {
                 let id = format!("finish-{}-{}", row.id, row.evidence_generation());
                 live.insert(id.clone());
-                if announced.contains(&id) {
+                let activity = if starts.contains_key(&row.id) {
+                    None
+                } else {
+                    row.recovery_activity(&state, &store, now)
+                };
+                if !held && activity == Some(false) && row.uncollected_result() {
+                    let mut item = row.clone();
+                    item.reconcile_worker(now, None);
+                    changes.push(item);
                     continue;
                 }
                 if let Some(text) = row.finish_notice(&state, now) {
-                    if held {
+                    if !held && !announced.contains(&id) {
+                        announced.push(id.clone());
+                        notices.push(Mail::new(
+                            &id,
+                            "momo",
+                            "Momo",
+                            "",
+                            MailKind::Note,
+                            &text,
+                            now,
+                        ));
+                    }
+                    continue;
+                }
+                if row.bot_status() != "working" {
+                    continue;
+                }
+                let generation = row.evidence_generation();
+                let prior = previous
+                    .and_then(|rows| rows.get(&row.id))
+                    .filter(|old| old.generation == generation);
+                // First loss and a new generation wake immediately. A worker
+                // flapping on the same assignment can wake at most once per 30s.
+                const COOLDOWN_MS: f64 = 30_000.0;
+                if let Some(old) = prior.filter(|old| old.wake.is_some()) {
+                    let mut receipt = old.clone();
+                    receipt.resumed |= activity == Some(true);
+                    if !receipt.resumed || now - receipt.since < COOLDOWN_MS {
+                        if !held
+                            && activity == Some(false)
+                            && !receipt.resumed
+                            && home_turn > receipt.wake
+                            && row.touched <= receipt.since
+                        {
+                            let mut item = row.clone();
+                            item.reconcile_worker(now, Some("Recovery ended without a running worker. Check the saved work before retrying."));
+                            changes.push(item);
+                        } else {
+                            absences.insert(row.id.clone(), receipt);
+                        }
                         continue;
                     }
-                    announced.push(id.clone());
-                    notices.push(Mail::new(
-                        &id,
-                        "momo",
-                        "Momo",
-                        "",
-                        MailKind::Note,
-                        &text,
-                        now,
-                    ));
-                } else if !starts.contains_key(&row.id) && row.missing_worker(&state, &store, now) {
-                    // Measure observed absence, never the age of the item. A busy
-                    // Home delays delivery but still observes recovery and loss.
-                    let generation = row.evidence_generation();
-                    let mut absence = previous
-                        .and_then(|rows| rows.get(&row.id))
-                        .filter(|old| old.generation == generation)
-                        .cloned()
-                        .unwrap_or(Absence {
+                }
+                if !held && activity == Some(false) {
+                    absences.insert(
+                        row.id.clone(),
+                        Absence {
                             generation,
                             since: now,
-                            notified: false,
-                        });
-                    if !held && !absence.notified && now - absence.since >= ABSENCE_MS {
-                        absence.notified = true;
-                        missing.push(format!("- #{} “{}”", row.number, row.title));
-                    }
-                    absences.insert(row.id.clone(), absence);
+                            wake: Some(home_turn.unwrap_or_default()),
+                            resumed: false,
+                        },
+                    );
+                    missing.push(format!("#{}", row.number));
                 }
             }
             if !missing.is_empty() {
                 let text = format!(
-                    "These in-progress items have had no started worker for at least 30 minutes. Check their status before deciding how to proceed.\n{}",
-                    missing.join("\n")
+                    "Resume interrupted work now: {}. Read each item again with momo_item show. Skip paused, snoozed, waiting, needs_you, changed or already active work. For working items, check the saved result and resume the assigned worker with momo_session_send, or dispatch once if unassigned. Before yielding, verify it is running or set review, merge, waiting with the blocker, or done as appropriate.",
+                    missing.join(", ")
                 );
-                notices.push(Mail::new(
-                    &Self::queue_notice_id("missing-worker"),
-                    "momo",
-                    "Momo",
-                    "",
-                    MailKind::Note,
-                    &text,
-                    now,
+                recovery.push((
+                    home.to_owned(),
+                    Mail::new(
+                        &Self::queue_notice_id("missing-worker"),
+                        "momo",
+                        "Momo",
+                        "",
+                        MailKind::Blocked,
+                        &text,
+                        now,
+                    ),
                 ));
+            }
+            refresh = !changes.is_empty();
+            // The item outbox survives a missing Home or a failed delivery.
+            if (!recovery.is_empty() || refresh)
+                && let Err(error) =
+                    store.commit_owner_scoped(changes, None, None, &recovery, &[], &[])
+            {
+                eprintln!("[items] recovery not saved: {error}");
+                return;
             }
             let changed = previous.map_or(!absences.is_empty(), |old| old != &absences);
             if changed {
@@ -884,6 +938,12 @@ impl AgentControl {
                 book.announced.insert(key, announced);
                 book.save();
             }
+        }
+        if refresh {
+            self.items_changed(true);
+        }
+        if !recovery.is_empty() {
+            self.deliver_item_mail(home).await;
         }
         for mail in notices {
             self.mail_session(home, mail, true).await;

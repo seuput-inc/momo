@@ -110,6 +110,20 @@ it("keeps the bot section in sync with the native sidecar fixtures", () => {
 	expect(other.startsWith(`${common}\n\nYou are the bot "Ben"`)).toBe(true);
 });
 
+it("requires durable fixes and one board per assignment in bot and worker instructions", async () => {
+	const prompts = [botSection({ ...cases.planned.context.bot, firstRun: false }, null)];
+	for (const fields of [{ worktree: true }, { worktree: false }, { worktree: false, bot: true }]) {
+		const worker = chat([]);
+		await worker.mark(fields);
+		prompts.push(worker.prompt());
+	}
+	for (const prompt of prompts) {
+		expect(prompt).toContain("Fix root causes to prevent recurrence. Avoid temporary workarounds.");
+		expect(prompt).toContain("only on the assigned bot's board");
+		expect(prompt).toMatch(/never mirror/i);
+	}
+});
+
 it("guides workers and bots to propose reusable Home knowledge only with their own passing checks", () => {
 	const bot = botSection({ id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false, paused: false }, null);
 	for (const prompt of [WORKER_CONTRACT, bot]) {
@@ -410,6 +424,13 @@ it("keeps related work together unless parallel workers or separate deployments 
 		expect(source).toContain("Split only for independent parallel workers or separate deployments");
 		expect(source).not.toContain("Log each task/plan step");
 	}
+});
+
+it("keeps delegated group items on the assigned bot's board across bot chats", () => {
+	const common = botSection({ ...cases.planned.context.bot, firstRun: false }, null).split("\n\nYou are the bot ")[0];
+	const rule = common.split("\n").find(line => line.includes("momo_item list scope=group"));
+	expect(rule).toContain("only on the assigned bot's board");
+	expect(rule).toContain("Leaders never mirror");
 });
 
 it("requires advance registration, immediate reconciliation and recovery from the board across bot guides", () => {
