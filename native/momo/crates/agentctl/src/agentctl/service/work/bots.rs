@@ -1539,6 +1539,7 @@ impl AgentControl {
             if any_bot {
                 self.watch_failed_workers_without_home();
             }
+            self.reconcile_local_workers(None).await;
             if let Err(error) = self.recover_released_workers() {
                 eprintln!("[items] cannot recover released workers: {error}");
             }
@@ -3066,7 +3067,7 @@ impl AgentControl {
                     }
                     if let Some((item, generation)) = assignment {
                         self.owner_item_for(
-                            &json!({"id":item,"wait":"일시정지"}),
+                            &json!({"id":item,"wait":super::items::PAUSED_WORKER}),
                             false,
                             Some(generation),
                         )

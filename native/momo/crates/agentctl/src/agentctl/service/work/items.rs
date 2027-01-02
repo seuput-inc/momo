@@ -26,6 +26,7 @@ use super::super::a2ui::snapshot_files;
 use super::super::fail::{Fail, R, fail};
 use super::super::host::HostState;
 use super::super::ptc::{self, OpStatus};
+use super::super::sessions::queue::item_starts;
 use super::super::text::check_invocation;
 use super::super::types::ReportCheck;
 use super::super::types::{ControlTab, DeviceState, ItemArgs, StoredWork, TabStatus};
@@ -420,8 +421,11 @@ impl ReviewTarget {
 
 /// The tab matching `work`'s device, `accepted_tab`/`former_ids`, or `work.session`, regardless of `released`.
 fn matches_work(tab: &ControlTab, work: &ItemWork) -> bool {
+    !tab.viewing && identifies_worker(tab, work)
+}
+
+fn identifies_worker(tab: &ControlTab, work: &ItemWork) -> bool {
     tab.device == work.device
-        && !tab.viewing
         && (work
             .accepted_tab
             .as_ref()
@@ -430,6 +434,72 @@ fn matches_work(tab: &ControlTab, work: &ItemWork) -> bool {
                 .session
                 .as_ref()
                 .is_some_and(|path| same_worker_session(tab, path)))
+}
+
+fn worker_still_present(
+    state: &HostState,
+    work: &ItemWork,
+    idle_ok: bool,
+    closing: Option<&str>,
+) -> bool {
+    let device = work.device.as_deref();
+    let inactive = |status| status == TabStatus::Exited || idle_ok && status == TabStatus::Ready;
+    // A view cannot grant access to a worker, but a live view is a reason
+    // to keep the assignment while the owning host catches up.
+    let paired_open = |tab: &str| {
+        device.is_some()
+            && work.session.is_none()
+            && tab.strip_prefix("item-") == Some(work.effect_key.as_str())
+    };
+    let tab_present = state.tabs.iter().any(|tab| {
+        let tagged =
+            device.is_none() && work.process_tag.is_some() && work.process_tag == tab.process_tag;
+        let opening = tab.device == work.device && paired_open(&tab.tab_id);
+        if Some(tab.tab_id.as_str()) == closing
+            || !(tagged || opening || identifies_worker(tab, work))
+        {
+            return false;
+        }
+        !inactive(tab.status)
+            || tab.reconnecting
+            || tab.busy
+            || tab.recovering()
+            || tab.session_held
+            || tab.session_moved
+            || tab.setup_pending
+            || !tab.asks.is_empty()
+            || tab.status == TabStatus::Exited
+                && tab
+                    .lane_tab
+                    .as_deref()
+                    .is_some_and(crate::sidecar::has_live_lane)
+    });
+    tab_present
+        || state.summaries(device).iter().any(|row| {
+            let unsaved = row.session_path.strip_prefix("tab:");
+            let same_tab = paired_open(&row.tab_id)
+                || unsaved.is_some_and(paired_open)
+                || work
+                    .accepted_tab
+                    .as_deref()
+                    .is_some_and(|id| row.tab_id == id || unsaved == Some(id));
+            let same_session = work.session.as_deref().is_some_and(|path| {
+                row.session_path == path
+                    || row.session_id.as_deref() == Some(path)
+                    || device.is_none()
+                        && crate::agentctl::journal::items::same_local_worker(
+                            &row.session_path,
+                            path,
+                        )
+                    || crate::agentctl::journal::items::lists_conversation(&row.session_path, path)
+                    || crate::agentctl::journal::items::lists_conversation(path, &row.session_path)
+            });
+            (same_tab || same_session)
+                && (!inactive(row.status)
+                    || row.ask.is_some()
+                    || row.settling
+                    || super::super::types::running_agent_count(Some(row)) > 0)
+        })
 }
 
 fn worker_tab<'a>(state: &'a HostState, work: &ItemWork) -> Option<&'a ControlTab> {
@@ -700,6 +770,7 @@ fn record_worker_event(
     item.touched = now;
 }
 
+pub(super) const PAUSED_WORKER: &str = "일시정지";
 pub(super) const WORKER_CLOSED: &str =
     "The worker closed without a result. Check the saved work before reassigning this item.";
 
@@ -2467,82 +2538,167 @@ impl AgentControl {
         }
     }
 
-    // A local tab can be just a view. Only a known summary from the online
-    // execution host can corroborate a close or an idle terminal assignment.
-    // Keep reservations and pending native ids until the binding is certain.
+    // An item's work receipt lives in current_json, even after the item ages
+    // out of the board. Never infer exit from the board filter or age alone.
+    fn inactive_worker(
+        &self,
+        state: &HostState,
+        item: &ItemRecord,
+        work: &ItemWork,
+        moving: bool,
+        closing: Option<(&str, &super::super::types::ReleasedSession)>,
+    ) -> bool {
+        let device = work.device.as_deref();
+        let accepted = work.accepted_tab.as_deref();
+        let path = work.session.as_deref();
+        if device.is_some_and(|id| {
+            state
+                .device(id)
+                .is_none_or(|d| d.state != DeviceState::Online)
+                || !state.summaries_known(device)
+        }) || path
+            .is_some_and(|p| p.is_empty() || crate::agent::journal::is_pending_native_id(p))
+            || accepted == Some("")
+            || self
+                .mem()
+                .item_stops
+                .contains_key(&(item.id.clone(), work.generation))
+        {
+            return false;
+        }
+        if let Some((tab, session)) = closing
+            && (session.device != work.device
+                || Some(session.path.as_str()) != path
+                || work
+                    .accepted_tab
+                    .as_ref()
+                    .is_none_or(|id| id != tab && !session.former_ids.contains(id)))
+        {
+            return false;
+        }
+        // A paired open always accepts item-<effect>. An unbound receipt
+        // with a different tab cannot be checked against the host reliably.
+        if device.is_some()
+            && path.is_none()
+            && accepted.is_some_and(|id| id.strip_prefix("item-") != Some(work.effect_key.as_str()))
+        {
+            return false;
+        }
+        let ended = matches!(item.status.as_str(), "done" | "canceled");
+        // Preserve #1430's exception for an idle paired holder. A local
+        // ready tab or any live reservation always retains its assignment.
+        let idle_ok = device.is_some()
+            && path.is_some()
+            && closing.is_none()
+            && (ended || (moving && item.status == "waiting"));
+        if worker_still_present(state, work, idle_ok, closing.map(|(tab, _)| tab)) {
+            return false;
+        }
+        // A deliberate pause or an interrupted working turn may resume.
+        // Outside an explicit move, require its own close or deletion receipt.
+        ended
+            || moving
+            || closing.is_some()
+            || work.session.is_none()
+            || item.status == "planned"
+            || item.status == "waiting"
+                && item.wait.as_ref().is_none_or(|w| w.text != PAUSED_WORKER)
+            || path.is_some_and(|path| {
+                state.deleted_at_path(path, device).is_some()
+                    || self.fates().of(path, device).is_some_and(|f| {
+                        work.accepted_tab
+                            .as_ref()
+                            .is_some_and(|id| f.session.ids.contains(id))
+                    })
+            })
+    }
+
+    pub(super) async fn reconcile_local_workers(
+        &self,
+        moving: Option<&std::collections::BTreeSet<String>>,
+    ) {
+        let candidates = {
+            let store = self.items();
+            let state = self.host.state();
+            let starts = item_starts(self);
+            store
+                .held_workers()
+                .filter(|(item, work)| {
+                    work.device.is_none()
+                        && moving.is_none_or(|bots| bots.contains(&item.bot))
+                        && !starts.contains_key(&item.id)
+                        && self.inactive_worker(&state, item, work, moving.is_some(), None)
+                })
+                .map(|(item, work)| (item.id.clone(), work.clone()))
+                .collect::<Vec<_>>()
+        };
+        let mut changed = false;
+        for (id, mut work) in candidates {
+            // Observe a pending exit and its tagged descendants. Reconciliation
+            // must never stop processes, including a worker restored mid-check.
+            if work.session.is_some()
+                && !matches!(
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(35),
+                        self.host.ask::<()>(
+                            "exited",
+                            json!({"tabId":work.accepted_tab,"session":work.session})
+                        ),
+                    )
+                    .await,
+                    Ok(Ok(()))
+                )
+            {
+                continue;
+            }
+            if let Some(tag) = &work.process_tag
+                && !crate::procs::item_worker_gone(tag).await
+            {
+                continue;
+            }
+            // OpeningItem registers its flight under bot_moves after saving
+            // the reservation. Recheck the exact generation and live host too.
+            let Ok(_guard) = self.bot_moves.try_read() else {
+                continue;
+            };
+            let mut store = self.items();
+            let Some(item) = store.get(&id) else { continue };
+            if item.work.as_ref() != Some(&work)
+                || item_starts(self).contains_key(&id)
+                || !self.inactive_worker(&self.host.state(), item, &work, moving.is_some(), None)
+            {
+                continue;
+            }
+            work.revoked = true;
+            work.released = true;
+            match store.commit_work(&id, work) {
+                Ok(()) => changed = true,
+                Err(error) => eprintln!("[items] local worker release not saved: {error}"),
+            }
+        }
+        if changed {
+            self.items_changed(true);
+        }
+    }
+
     pub(in crate::agentctl::service) fn reconcile_remote_workers(
         &self,
         closing: Option<(&str, &super::super::types::ReleasedSession)>,
         moving: Option<&std::collections::BTreeSet<String>>,
     ) {
+        let Ok(_guard) = self.bot_moves.try_read() else {
+            return;
+        };
         let mut store = self.items();
         let state = self.host.state();
+        let starts = item_starts(self);
         let changes = store
             .held_workers()
             .filter_map(|(item, work)| {
-                let device = work.device.as_deref()?;
-                let accepted = work.accepted_tab.as_ref()?;
-                let path = work.session.as_deref()?;
-                if accepted.is_empty()
-                    || path.is_empty()
-                    || crate::agent::journal::is_pending_native_id(path)
-                    || self.mem().item_opens.contains_key(&item.id)
-                    || state.device(device)?.state != DeviceState::Online
-                    || !state.summaries_known(Some(device))
-                    || moving.is_some_and(|ids| !ids.contains(&item.bot))
-                {
-                    return None;
-                }
-                if let Some((tab, session)) = closing
-                    && (session.device != work.device
-                        || session.path != path
-                        || (accepted != tab && !session.former_ids.contains(accepted)))
-                {
-                    return None;
-                }
-                // A paused worker can resume with its assignment. Only a move
-                // may retire it while the host still lists an idle session.
-                let ended = matches!(item.status.as_str(), "done" | "canceled");
-                let idle_ok =
-                    closing.is_none() && (ended || (moving.is_some() && item.status == "waiting"));
-                if state.tabs.iter().any(|tab| {
-                    matches_work(tab, work)
-                        && closing.is_none_or(|(id, _)| tab.tab_id != id)
-                        && (!idle_ok
-                            || tab.reconnecting
-                            || tab.busy
-                            || tab.recovering()
-                            || tab.session_held
-                            || tab.session_moved
-                            || !tab.asks.is_empty()
-                            || tab.status != TabStatus::Ready)
-                }) || state.summaries(Some(device)).iter().any(|row| {
-                    (row.tab_id == *accepted
-                        || row.session_path == path
-                        || row.session_id.as_deref() == Some(path)
-                        || crate::agentctl::journal::items::lists_conversation(
-                            &row.session_path,
-                            path,
-                        )
-                        || crate::agentctl::journal::items::lists_conversation(
-                            path,
-                            &row.session_path,
-                        ))
-                        && (!idle_ok
-                            || row.status != TabStatus::Ready
-                            || row.ask.is_some()
-                            || row.settling
-                            || super::super::types::running_agent_count(Some(row)) > 0)
-                }) {
-                    return None;
-                }
-                if !ended
-                    && closing.is_none()
-                    && moving.is_none()
-                    && !self
-                        .fates()
-                        .of(path, Some(device))
-                        .is_some_and(|f| f.session.ids.contains(accepted))
+                work.device.as_ref()?;
+                if moving.is_some_and(|ids| !ids.contains(&item.bot))
+                    || starts.contains_key(&item.id)
+                    || !self.inactive_worker(&state, item, work, moving.is_some(), closing)
                 {
                     return None;
                 }
@@ -2566,7 +2722,7 @@ impl AgentControl {
     }
 
     /// Confirmed teardown can outlive the process that recorded it. Repair old releases
-    /// in the same pass as new ones. A missing tab alone never frees or reassigns work.
+    /// in the same pass as new ones.
     pub(super) fn recover_released_workers(&self) -> std::io::Result<()> {
         self.reconcile_remote_workers(None, None);
         let state = self.host.state();

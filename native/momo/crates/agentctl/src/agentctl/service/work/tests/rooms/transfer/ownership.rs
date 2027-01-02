@@ -1747,3 +1747,54 @@ async fn transfer_1449_exit_rechecks_retry_and_persists_before_preview() {
     source.items().set_fail_writes(false).unwrap();
     check_repaired_move(&fixture, &id).await;
 }
+
+#[tokio::test]
+async fn transfer_1449_exit_confirmation_cannot_release_a_new_generation() {
+    let root = Scratch::new();
+    let slot = Arc::new(Mutex::new(None::<AgentControl>));
+    let callback = slot.clone();
+    let (control, _) = rig_files(
+        world(&Chats::default()),
+        Caps::default(),
+        &kept_files(&root),
+        bots_main(Mails::default(), move |method, _| {
+            if method == "exited" {
+                let ctl = callback.lock().unwrap().take().unwrap();
+                ctl.items()
+                    .change("task", |item| {
+                        let work = item.work.as_mut().unwrap();
+                        work.generation += 1;
+                        work.effect_key = "next".into();
+                        work.session = None;
+                        work.accepted_tab = None;
+                    })
+                    .unwrap()
+                    .unwrap();
+            }
+            None
+        }),
+    );
+    *slot.lock().unwrap() = Some(control.clone());
+    control
+        .items()
+        .add(ItemRecord {
+            id: "task".into(),
+            bot: "bot".into(),
+            session: "home".into(),
+            status: "waiting".into(),
+            work: Some(
+                serde_json::from_value(json!({
+                    "generation":1, "effectKey":"old", "requestedBy":"home",
+                    "session":"old-session", "acceptedTab":"old-tab"
+                }))
+                .unwrap(),
+            ),
+            ..Default::default()
+        })
+        .unwrap();
+    control.reconcile_local_workers(None).await;
+    let work = control.items().committed_get("task").unwrap().work.unwrap();
+    assert_eq!(work.generation, 2);
+    assert!(work.authorized());
+    control.host.port().close();
+}
