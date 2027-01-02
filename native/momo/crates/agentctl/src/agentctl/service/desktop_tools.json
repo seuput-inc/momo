@@ -215,7 +215,7 @@
     {
       "name": "momo_session_open",
       "label": "Open Momo session",
-      "description": "Open independent workers via momo_session_open { sessions: [...] }. Give new bot workers item, folder and message. Queued opens start automatically.",
+      "description": "Open independent workers via momo_session_open { sessions: [...] }.\nGive each bot worker item, folder and message. Queued opens start automatically.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -298,7 +298,7 @@
           },
           "throwaway": {
             "type": "boolean",
-            "description": "One-off including failures. No reopen. Bot reviews retire by default. Requires delivery, idle, untouched, no pending asks and a clean merged checkout."
+            "description": "One-offs, even failures. Default for bot reviews. No reopen. Retire only after delivery, idle, untouched, no pending asks and a clean merged checkout."
           },
           "item": {
             "type": "string",
@@ -456,7 +456,7 @@
     {
       "name": "momo_report",
       "label": "Report to Momo opener",
-      "description": "Report to your opener between steps. Progress is coalesced. Done includes summary, files and checks. Review when ready. For question or blocked wait for a decision, never guess. Done, review, question and blocked wake idle sessions. Use note with to for siblings or shared-checkout peers. Reports end waits without interrupting tools. Attachments optional. See skill://momo.",
+      "description": "Report milestones or blockers to your opener. Include the assigned dispatch.\nProgress is coalesced. For question or blocked wait for a decision, never guess. Use note with to for siblings or shared-checkout peers. Your final Result line delivers done automatically. Include summary, files and checks. Never send a separate done report. Done, review, question and blocked wake idle sessions. Reports end waits without interrupting tools. Workers cannot call momo_ui. Send permitted media to your opener via attachments. See skill://momo.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1113,7 +1113,7 @@
     {
       "name": "momo_app",
       "label": "Momo app action",
-      "description": "Run a momo_app_list action. For MCP use extensions.mcp_servers, extensions.install_mcp, extensions.mcp_manage or extensions.mcp_sign_in. Never edit backend configs. Changes show undo. Mandatory user prompts apply regardless of settings for actions such as erasing data, installing code, sign-in, proxy changes, exposing the computer or ending work. Some actions are unavailable. See skill://momo/references/app-control.md.",
+      "description": "Run a momo_app_list action. For MCP use extensions.mcp_servers, extensions.install_mcp, extensions.mcp_manage or extensions.mcp_sign_in. Never edit backend configs. Changes show undo. Respect mandatory prompts. Never infer consent from a missing card for erasing data, installing code, sign-in, proxy changes, exposing the computer or ending work. Some actions are unavailable. See skill://momo/references/app-control.md.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1136,7 +1136,7 @@
     {
       "name": "momo_bot",
       "label": "Momo bot",
-      "description": "Manage bots. home_chat and new_chat share one Home.\noffer needs owner approval on its card. create makes a folder without messaging and asks first if agent session management is off. rename moves only default folders to free paths. pause holds messages and blocks sends until resume. set changes model, routine approvals, stale_days and reach. Only the owner deletes bots or sets chat approvals.\nhand sets Home as a session's opener. Emergency restart_self interrupts and reloads only this bot chat. If MCP fails use MOMO_CLI_COMMAND bot restart-self. In bot chats use connectors (access), reply and offer_connector. See skill://momo/references/bots.md.",
+      "description": "Manage bots. home_chat and new_chat share Home.\noffer requires owner approval. create makes a folder silently, asking if session management is off. rename moves only default folders to free paths. pause holds reports and blocks sends until resume. set changes model, routine approvals, stale_days and reach. Only owners delete bots or set chat approvals.\nhand makes Home the opener. Repeated connection errors? restart_self once ends this turn and reloads only this chat. No MCP? See CLI recovery. Bot chats support connectors, reply and offer_connector. See skill://momo/references/bots.md.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1276,7 +1276,7 @@
     {
       "name": "momo_item",
       "label": "Bot item",
-      "description": "Manage bot work by item number or id. Workers may only claim their own assignment.\nClaim requires immutable item id and generation. Add defaults to planned, list to open. For read-only group boards use list or show with scope group or room. Returns members with availability and items with bot, status, wait and done_means. Use item ids across boards. Only change your own items. For owner-only decisions set ask with options and recommended, or asks for up to five questions. Show pictures via images, never as paths in the question. Wait for the owner's answer. Done and cancel close with optional monthly journal note. See skill://momo/references/bots.md.",
+      "description": "Manage your bot's board. Before add, list open items and reuse related work.\nPrefix titles by kind, e.g. [조사] for investigation. Keep one item per recurring or post-release/deploy check. Use set to replace title, description, done_means and any stale wait. Compare suggested matches before dispatch. Never mirror another bot's items.\nAdd defaults to planned, list to open. Only change your own items. List/show with scope group or room are read-only. Check member availability and use item ids across boards. Workers can only claim their assignment by immutable id and generation.\nFor owner decisions set ask with options and recommended, or asks for up to five questions. Show pictures via images, never as paths. Keep dependent work blocked until answered. Done/cancel close with an optional note. See skill://momo/references/bots.md.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1324,7 +1324,7 @@
           "title": {
             "type": "string",
             "maxLength": 200,
-            "description": "add, set: a short title."
+            "description": "add, set: kind tag, target and task. Keep status separate."
           },
           "description": {
             "type": "string",
@@ -1334,7 +1334,7 @@
           "done_means": {
             "type": "string",
             "maxLength": 20000,
-            "description": "add, set: what done means for it."
+            "description": "add, set: observable outcome and checks."
           },
           "status": {
             "type": "string",
@@ -1378,7 +1378,7 @@
           "wait": {
             "type": "string",
             "maxLength": 8000,
-            "description": "set waiting reason (waiting)."
+            "description": "set: replace the blocker and next step. When resolved, change status or close now."
           },
           "until": {
             "type": "string",
@@ -1684,7 +1684,7 @@
     {
       "name": "momo_room",
       "label": "Bot room",
-      "description": "Create or list groups, invite bots, read, post or request a group transfer (그룹 이전).\nOn owner request in a local member chat or local main chat with full control, preview {room,target,moveBots?,leader?,projects?}, check blockers, then apply {room,token} for owner approval. End your turn and let Momo finish.\nIn a bot chat, use create {name,members?,leader?} or invite {room,bot}. You join your group and lead by default. Each bot belongs to one group at a time. Use bot ids, names or name@device for a connected paired computer that allows access. Inviting a member again leaves the group unchanged. List shows your groups. Read shows 20 posts by default. Use post {room,text?,images?,uiMessages?} even from Home. @Name requests a reply. Without a mention, a member's post goes to the leader. See skill://momo/references/bots.md.",
+      "description": "Create or list groups, invite bots, read, post or request a group transfer (그룹 이전).\nOn owner request in a local member chat or local main chat with full control, preview {room,target,moveBots?,leader?,projects?}, check blockers, then apply {room,token} for owner approval. End your turn and let Momo finish.\nIn a bot chat, use create {name,members?,leader?} or invite {room,bot}. You join your group and lead by default. Each bot belongs to one group at a time. Use bot ids, names or name@device for a connected paired computer that allows access. Inviting a member again leaves the group unchanged. List shows your groups. Read shows 20 posts by default. Use post {room,text?,images?,uiMessages?} even from Home. Show local results directly. Use images for photos or uiMessages for one ImageCompare, Stat or Table. Never hand off paths for display. @Name requests a reply. Without a mention, a member's post goes to the leader. See skill://momo/references/bots.md.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1748,7 +1748,7 @@
               "minLength": 1,
               "maxLength": 4096
             },
-            "description": "post only. Local PNG, JPEG, GIF or WebP paths."
+            "description": "post only. Non-sensitive local PNG, JPEG, GIF or WebP paths. Multiple images form a Gallery."
           },
           "uiMessages": {
             "type": "array",
@@ -1756,7 +1756,7 @@
             "items": {
               "type": "object"
             },
-            "description": "post only. Self-contained momo_ui messages to show directly in this room."
+            "description": "post only. Self-contained momo_ui messages for this room. Compare before/after here."
           },
           "attachments": {
             "type": "array",

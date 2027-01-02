@@ -38,6 +38,63 @@ impl Team {
 }
 
 #[tokio::test]
+async fn add_suggests_one_open_check_on_the_same_board_without_changing_either_item() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Rex"]).await;
+    let ada = team.home("Ada").await;
+    let rex = team.home("Rex").await;
+    let add = |title: &str| json!({"action":"add", "title":title});
+    let title = "[조사] Web v2.1.0 배포 후 확인";
+    let newer = "[조사] Web v2.2.0 배포 후 확인";
+    team.board_call(&rex, add(title), false).await;
+    let first = team.board_call(&ada, add(title), false).await;
+    assert!(!first.contains("Compare open"), "{first}");
+    team.board_call(
+        &ada,
+        json!({"action":"set","item":"1","wait":"smoke test"}),
+        false,
+    )
+    .await;
+    let reply = team.board_call(&ada, add(newer), false).await;
+    assert!(reply.starts_with("Added item #2"), "{reply}");
+    assert!(reply.contains("Compare open #1"), "{reply}");
+    assert!(reply.contains("momo_item set"), "{reply}");
+    let list = team.board_call(&ada, json!({"action":"list"}), false).await;
+    assert!(list.contains(&format!("#1 [waiting] {title} — waits on smoke test")));
+    assert!(list.contains(&format!("#2 [planned] {newer}")));
+    team.board_call(&ada, json!({"action":"done","item":"1"}), false)
+        .await;
+    team.board_call(
+        &ada,
+        json!({"action":"set","item":"2","wait":"일시정지"}),
+        false,
+    )
+    .await;
+    team.board_call(
+        &ada,
+        json!({"action":"add","title":newer,"status":"needs_you"}),
+        false,
+    )
+    .await;
+    for other in [
+        title,
+        "[조사] API v2.1.0 배포 후 확인",
+        "[조사] Web v2.1.0 오류 분석",
+        "[조사] Web v2.2.0 오류 분석",
+        "Verify server 1",
+        "Verify server 2",
+        "Verify web round 1",
+    ] {
+        let reply = team.board_call(&ada, add(other), false).await;
+        assert!(!reply.contains("Compare open"), "{reply}");
+    }
+    let reply = team
+        .board_call(&ada, add("Verify web round 2"), false)
+        .await;
+    assert!(reply.contains("Compare open"), "{reply}");
+}
+
+#[tokio::test]
 async fn group_board_limits_reads_to_members_and_rejects_scoped_writes() {
     let root = Scratch::new();
     let team = Team::new(&root, &["Ada", "Rex", "Sol", "Jim"]).await;

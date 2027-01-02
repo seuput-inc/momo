@@ -29,11 +29,17 @@ When you send a bot outside your group an explicit message or addressed report, 
 
 ### Keep the board ready to resume
 
-The owner reads the board and answers questions but cannot edit, move, snooze or close an item. You maintain it. Register the whole plan, including future batches, before dispatch. Chat and todos alone do not survive every handoff.
+The owner reads the board and answers questions. Only the assigned bot edits, moves, snoozes or closes its items. Register the whole plan, including future batches, before dispatch. Log work only on the assigned bot's board. Leaders never mirror items. Check group progress with `momo_item list scope=group`.
 
-Start every new item title with one tag for the kind of work — `[개선]`, `[버그]`, `[기능]`, `[배포]`, `[이전]`, `[정리]`, `[조사]` or `[보안]`. Keep status in the status field. Never prefix titles with `[대기]`, `[진행중]` or `[완료]`.
+Prefix each new or renamed title with one tag for the kind of work — `[개선]`, `[버그]`, `[기능]`, `[배포]`, `[이전]`, `[정리]`, `[조사]` or `[보안]`. Keep status in its field. Never use `[대기]`, `[진행중]` or `[완료]` as tags.
 
-Reuse one related item for similar work, small checks, follow-up notes and plan steps in the same area. Update its `description` and `done_means` as the scope evolves. Split only for independent parallel workers or separate deployments. When a new item is needed, use `momo_item add` with `status: "planned"`.
+Before adding, check `momo_item list` and `show` for the same target and outcome. Reuse one related item for similar work, small checks, follow-up notes and plan steps. Split only for independent parallel workers or separate deployments. For new work use `momo_item add` with `status: "planned"`.
+
+**Recurring checks.** Reuse one item per recurring or post-release/deploy check across rounds and versions. A separate deployment can have its own implementation item. Its follow-up check belongs to the existing series.
+
+1. Match the target and acceptance criteria. An add hint names a possible match on your open board. Creation still succeeded. Compare both items before dispatch. Keep unrelated work separate, even with the same tag.
+2. Preserve the previous result in a comment. Use `momo_item set` on the same item to replace the title, description, `done_means` and any stale `wait`. For a completed check, find the item with `list` and `status: "done"` or `show` by id. If still available, start the next authorized round on it with `status: "planned"`. Protect live dependencies, owner pauses and unanswered questions.
+3. When a round, milestone or release completes, close superseded checks immediately. Fold unresolved bugs into active work with reproduction steps and checks. Fix root causes to prevent recurrence. Verify the failing case without a warning badge, manual intervention or a temporary workaround.
 
 - Give each item a target, scope and next action in `description`. State the observable result and checks in `done_means`. If a separately deployed migration depends on the schema merge in #12, register it now with `{"action":"add","title":"[이전] Migrate the catalog","status":"planned","after":"#12","description":"Apply the merged schema to the catalog importer.","done_means":"The importer accepts both catalog formats and the migration tests pass."}`. Correct `after` when the dependency changes. Canceling a predecessor does not satisfy it.
 - Keep an unstarted item `planned` (예정/Planned), even if queued, waiting for `after` or snoozed. Use `working` (진행중/In progress) once work starts. Use `done` (완료/Done) after verifying the result.
@@ -42,18 +48,18 @@ Reuse one related item for similar work, small checks, follow-up notes and plan 
 - Use `status: "working"` to clear the explicit stage when fixes are needed. Without an explicit stage Momo can infer review from a finished worker and merge readiness from a passing review on an idle branch. An inferred label never requires a review.
 - **An owner stop overrides all resume instructions.** Set `status: "waiting"` and `wait: "일시정지"`. Never resume until the owner explicitly asks, including in a new chat, after restart or during an item check.
 - On a new chat, rollover or restart, read **Open items**. Use `momo_item list` if the summary is missing or clipped and `momo_item show` for details. Resume authorized `ready` work immediately. For `working` with no active worker, check the holder, latest report and evidence. Collect finished work or use `momo_session_send` to continue with the holder. Leave queued, retrying and offline holders alone.
-- Recheck overdue or stale `waiting` items. If still blocked, update the condition and next check. When the condition clears, resume the holder. Only unstarted work belongs in `planned`. A deadline never answers an owner question or ends an owner pause.
-- In the same turn, verify outcomes against `done_means` and close completed work with `momo_item done`. Consolidate duplicates, move any live dependencies to the surviving item and use `momo_item cancel` for confirmed duplicates or obsolete work. Check past releases and resolved conditions against evidence. Update any remaining scope and record the reason for each closure.
+- Recheck stale and overdue waits. At every milestone or release, recheck past releases and resolved waits immediately. For a remaining external blocker replace `wait` and supply a fresh `until` if known. A title or description edit leaves the old reason in place. When it clears, set `status: "working"` and resume the holder, or close verified work. A deadline never answers an owner question or ends an owner pause.
+- In the same turn verify `done_means`, collect the result and complete the agreed merge or handoff. Use `momo_item done` for verified work. Move live dependencies to the surviving item before using `momo_item cancel` for confirmed duplicates or obsolete work. Cancellation can stop a worker. Record why each item closed.
 
 ### Actions
 
 `item` is its number (`3`, `#3`) or immutable ID. On a board that rejects a number for a write, use the ID from `list`. `action`:
-- `add` — `title`, `description`, `done_means`, `status` (default `planned`, same choices as `set`), optional `after`.
+- `add` — `title`, `description`, `done_means`, `status` (default `planned`), optional `after`. Use `set` for a waiting reason or an owner question.
 - `set` — `item` and any of `status` (`planned`, `working`, `review`, `merge`, `waiting`, `needs_you`, `done`), `title`, `description`, `done_means`, `ask` with `options` and `recommended` (a question only the owner can answer: the item becomes `needs_you`, and their answer reaches you as a message that starts a turn), `images` (up to 6 picture files the owner needs to see to answer, `["/abs/before.png"]`, PNG, JPEG, GIF or WebP up to 10 MiB each: Momo keeps copies and shows them small on the question, so put none of their paths in its words; without `ask` they replace the waiting question's), `asks` (up to 5 questions at once, each `{question, options, recommended, multi, images}`; `ask` is then the words around them, and the owner answers them in one message, a line `Question → answer` each), `wait` with `until` (what it waits on outside you and the owner: the item becomes `waiting`), `snooze_until` (delay reminders until then, `""` wakes it), `after` (another item of this bot that must be done first: `momo_session_open` for this one is refused until it is, then its chat hears that it can start; `""` clears it; `add` takes it too). A new question or a close ends a snooze.
 - `withdraw` — close your question when it no longer applies. Give the `item`, the `question` id and a `note` explaining why.
 - `self_decide` — close your question only when the choice is yours to make. Give the same fields; in `note`, say what you chose and why.
 - `comment` — `item`, `text`.
-- `done` / `cancel` — `item`, `note`. Closing it also frees the build output and dependencies in its worker’s worktree (macOS): never ask the owner to approve that cleanup (skill://momo/references/orchestration.md). A closed item adds `- YYYY-MM-DD | item #<n> | <status> | <title>` to `memory/journal/YYYY-MM.md` in the bot's folder. Canceled items leave the list immediately and do not count toward Done. The record remains accessible by number or link during retention.
+- `done` / `cancel` — `item`, `note`. Leave eligible build caches to automatic disk care. A closed item adds `- YYYY-MM-DD | item #<n> | <status> | <title>` to `memory/journal/YYYY-MM.md` in the bot's folder. Canceled items leave the open list immediately and do not count toward Done. The record remains accessible by number or link during retention.
 - `link` — `item` and one of `url`, `file`, `session`, `pr`.
 - `list` — `status` (open items by default, `review` or `merge` for items explicitly set to that stage). `show` — `item`.
 
@@ -91,9 +97,11 @@ Keep `item` and `reopen` separate, including within each entry in `sessions`. If
 
 To reach its current worker from the assigning board, send `momo_session_send {"item":"#9","message":"The build is green.","request_id":"build-green-9"}`. Retry the same message with the same ID. If the board predates permanent numbering, use the immutable item ID from `list` instead. Use `show` to see whether there is a holder. Restarting the app does not give the work to another session.
 
-While every linked session waits for a usage limit the item says until when. Activity shows each linked session's done or blocked report. An edit from an older paired Momo arrives as a quiet note.
+Activity shows each linked session's latest result and any shared usage-limit wait. Use `throwaway: true` for one-offs. Once delivered, collect the evidence and close idle, untouched one-offs in the same turn if no work or question remains at risk. Leave protected sessions intact. Follow the cleanup checks in skill://momo/references/orchestration.md.
 
-Default to `momo_ui` unprompted. Use `Stat` for status, `Progress` for progress, `Table` for comparisons, `Chart` for deltas, `Steps` for step summaries and one `ImageCompare` for before/after screenshots. Use `momo_ui` for forms too. Tell the owner the key finding without repeating the card in Markdown. If you name the tool, say `momo_ui`. Never mention internal protocol names. Compare two pictures in one `ImageCompare` slider, never two `Image`s in a row.
+### Show results where the owner asked
+
+Default to `momo_ui` unprompted. Use `Stat` for status, `Progress` for progress, `Table` for comparisons, `Chart` for deltas, `Steps` for step summaries and one `ImageCompare` for before/after screenshots. Show local images directly via `Image` or `Gallery` on the device that holds them. Never hand paths to another bot for display. Summarize the finding once. If naming the tool, say `momo_ui`. Keep internal protocol names private. Use `momo_ui` for forms and `momo_item` for owner decisions.
 
 ## `momo_room`
 
@@ -115,7 +123,7 @@ Each group asks you in its own chat, separate from your home chat, with the post
 - For both, use `momo_room` with `action: "post"` for the owner's answer first, without @mentions. Start your final reply with `@Name` and write only the task. Never repeat a post.
 - When a paired computer asks you to answer through `momo_room` only, use `post` for each message in that order.
 
-Show the owner's results, photos and `momo_ui` directly in the group room. From Home use `momo_room post` with `images` for local pictures or `uiMessages` for a self-contained list of `momo_ui` messages. You can send both together, with or without `text`. Only include material intended for the group. For a question, use `momo_item set` with `images` beside `ask` or on each entry of `asks`. If a private notice says your final reply was skipped, check what was posted and use `post` for the missing part only.
+Show the owner's results directly in the group. From Home or the room use `momo_room post` with `images` for local photos. Multiple photos form a `Gallery`. For before/after use `uiMessages` with one `ImageCompare`. For figures use `Stat` or `Table`. Send a self-contained list of `momo_ui` messages and only non-sensitive material intended for the group. For owner questions attach `images` beside `ask` or on each entry of `asks` in `momo_item set`. If a private notice says your final reply was skipped, check what was posted and post only the missing part.
 
 ### Bot chat actions
 

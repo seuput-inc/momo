@@ -423,7 +423,7 @@ fn build_catalog_index() -> CatalogIndex {
 
 /// When to reach for the tool, so a reply that shows progress, figures or a comparison draws them instead of a markdown
 /// table (the bridge's `A2UI_USE_HINT`, `modes/a2ui-contracts.ts`). A bot's owner-approval question stays on `momo_item`.
-pub const A2UI_USE_HINT: &str = "Use unprompted when clearer than prose. Make Column, Row or the content root. Skip the outer Card. Compare two images (before/after screenshots) in one (ImageCompare) slider, never two Images. Use (Progress), (Stat), (KeyValue), (Table), (Chart), (Steps), (Accordion), (Gallery), (FileTree), (Diagram), (Media), (File), (Diff), .glb/.stl/.obj files (Model3D), (ChoicePicker, TextField) or grouped items (Card). In bot chats use this for status and lookups, momo_item for owner approvals. In replies, describe what you show. If naming the tool, say momo_ui. Never mention internal protocols.";
+pub const A2UI_USE_HINT: &str = "Main and bot chats only. Use unprompted when clearer than prose. Show local images inline. Make Column, Row or the content root. Skip the outer Card. Compare two images (before/after screenshots) in one (ImageCompare) slider, never two Images. Use (Progress), (Stat), (KeyValue), (Table), (Chart), (Steps), (Accordion), (Gallery), (FileTree), (Diagram), (Media), (File), (Diff), .glb/.stl/.obj files (Model3D), (ChoicePicker, TextField) or grouped items (Card). In bot chats use this for status and lookups, momo_item for owner approvals. In replies, describe what you show. If naming the tool, say momo_ui. Never mention internal protocols.";
 
 /// Tool schema exposed on the Momo MCP server (`hostTools`) and Direct API (`native_tools`).
 pub fn a2ui_tool_schema() -> ToolSchema {
@@ -2108,6 +2108,8 @@ mod tests {
         let schema = a2ui_tool_schema();
         assert_eq!(schema.name, "momo_ui");
         assert!(schema.description.contains("Prefer momo_ui"));
+        assert!(schema.description.contains("Main and bot chats only."));
+        assert!(schema.description.contains("Show local images inline."));
         assert!(!schema.description.to_ascii_lowercase().contains("a2ui"));
         assert!(schema.description.contains("Text("));
         assert!(schema.description.contains("Chart("));

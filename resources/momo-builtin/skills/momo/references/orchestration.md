@@ -1,12 +1,12 @@
 # Running parallel sessions
 
-The coordinator's and the child's rules, and the turnaround defaults every brief carries: skill://momo/references/coordinator.md
+For coordinator and child duties, checks and review limits see skill://momo/references/coordinator.md.
 
 ## Dispatch independent workers
 
-In bot chats, register the whole plan before dispatch. Immediately reuse or create an item for every task, plan step, follow-up and future batch. Use `momo_item add` with `status: "planned"` and a concrete `done_means` naming the target and checks. Assign disjoint files. Use `after` only for a required merge or file conflict. Record external blockers with `momo_item set`, `wait` and, when known, `until`. Put owner decisions on the item with `ask`.
+In bot chats, register the whole plan before dispatch on the assigned bot's board only. Group related steps, follow-ups and future batches on the existing item. Split only for independent parallel workers or separate deployments. Use `momo_item add` with `status: "planned"` and a testable `done_means` only for new work. Use `after` only for a required merge or file conflict. Record external blockers with `momo_item set`, `wait` and, when known, `until`. Put owner decisions on the item with `ask`.
 
-On a new chat, rollover or restart, read **Open items** and resume authorized `ready` work immediately. An owner stop overrides this rule. Keep `status: "waiting"` with `wait: "일시정지"` until the owner explicitly asks to resume, even after an item check. Use `momo_item list` if incomplete. For idle work and overdue or stale waits, check `momo_item show` for the holder, last result and next action. Resume existing workers by item. Leave queued opens and retries in place. See skill://momo/references/bots.md for recovery and dependency changes.
+On a new chat, rollover or restart, read **Open items** and resume authorized `ready` work immediately. An owner stop overrides this rule. Keep `status: "waiting"` with `wait: "일시정지"` until the owner explicitly asks to resume, even after an item check. Use `momo_item list` if incomplete. For idle work and overdue or stale waits, check `momo_item show` for the holder, last result and next action. Resume existing workers by item. Leave queued opens and retries in place. See skill://momo/references/bots.md for recurring checks, recovery and dependency changes.
 
 **Parallel by default.** Start all independent ready items in the same turn, never one at a time. Use one direct `momo_session_open { sessions: [...] }` call with `item`, `folder` and `message` per worker. Batch newly ready items immediately.
 
@@ -51,7 +51,9 @@ All other deletion requires owner approval, including unmerged worktrees or bran
 
 Before you open: say which parts you will run. Write each first message with the brief template in SKILL.md. When the child writes files, give it `worktree: true` or Ownership no other child shares, so two sessions never edit one file. A `task` subagent is no substitute: it works in your checkout whatever folder you name, so a git worktree you make by hand and hand to it isolates nothing.
 
-Keep the brief light, and say so in it: the project's targeted check for the changed files once at the end, never after every edit, and full suites left to the one run per candidate (skill://momo/references/coordinator.md); one release per piece of work; the parity e2e on a paired device and the phone only when the UI changed; a reproduction once before the fix and once after; independent items as parallel sessions rather than one long one; a narrow, mechanical implementation opened with `model` set to the role name `task` (`model` takes a role name, `task`, `smol`, … resolved to the model it runs on at open time, as well as `provider/id`; never write a model id down). A child's done report ends with `Pace: wall 22 min · model+between-calls 20 min (156 calls, median 4.0 s) · tools 2 min · checks ×3 61 s (51% of tools) · errors 6` (`checks`: the tests, type checks, lints, builds and CI watches it ran, and the tool time one of them was running; left out when it ran none), and `· waste: read src/x.ts ×14` or `· waste: 2.1 model calls per tool call` when the session re-read one file ten times or more, or made 1.5 or more model calls per tool call over ten or more tool calls, or `· waste: polled ×12 (sleep ×9, gh-run ×3)` from five polls. Name that waste in the next brief to that child or its successor, with what to do instead (keep what it read, act instead of thinking twice, background the job and wait). `momo_sessions` and `momo_session_result` carry the short form (`pace 22 min, 156 calls, median 4.0 s, checks ×3 61 s (51% of tools)`).
+Keep the brief light. Run targeted checks on the completed change and full checks once per candidate (skill://momo/references/coordinator.md). Check UI parity on affected devices for UI changes. For a narrow mechanical edit you may select the `task` model role in `momo_session_open`. Publishing and deployment require owner authorization.
+
+Read the `Pace:` line on completion. It includes wall and tool time, checks and repeated reads or polls. Address reported waste in the next brief by keeping prior results, narrowing reads or waiting for a job.
 
 Never poll (sleep-then-check, `gh run list/view`, `proc://` reads). Background the job and wait, or schedule a check.
 
@@ -59,13 +61,13 @@ Every brief forbids installing compilers, toolchains, SDKs, drivers, or system o
 
 Every brief tells the child to close every app, window, document, dev server and process it opened for testing before reporting done, and list what it closed. Only what it opened. What was open before stays. A document it made closes without saving, so an editor's autosave does not bring it back.
 
-Every brief that changes code says who owns it. In a repository the user left you and your sessions to build, write "This codebase is yours: how it's built is your call, and you'll keep building on it." When the user wants the smallest change, say that instead.
+Give each writer an explicit file scope and preserve the user's constraints. Fix root causes to prevent recurrence. Reproduce the defect, correct the underlying behavior and verify the same case without a workaround.
 
 Never read diffs or review code yourself. Use the worker's report and check results. Merge low-risk work without review once targeted checks pass. Only for risks of data loss, a security or permission breach, a crash or a broken core feature, delegate to a separate worker on the same bot item with `model: "review"` and `throwaway: true`. Follow skill://momo/references/coordinator.md for verdicts and review limits.
 
 Keep file ownership disjoint and submit the whole batch even when slots are full. Concurrency, build parallelism and queueing are managed automatically by Momo's resource guard and the bot harness to fit this computer: a `momo_session_open` beyond the host's current worker budget comes back `queued` and starts by itself when a slot frees; never cap the number of workers or set build job counts (`CARGO_BUILD_JOBS`, `-j`, `--jobs`, test threads) by hand.
 
-Track what you dispatched in `todo`: one item per session you open, named by its title, marked done when its `done` report arrives (dropped when you stop it), so the list on the user's work board is the work in flight, not an earlier task's steps.
+Track dispatched sessions in your local `todo` if available. Mark a step done on verified completion and remove stopped steps. A session or todo step alone never calls for another board item.
 
 In a bot chat, call `momo_session_open` with the item numbers from your board. Outside a bot chat, omit `item`.
 
@@ -78,11 +80,11 @@ In a bot chat, call `momo_session_open` with the item numbers from your board. O
 
 ## Collect
 
-In a bot chat, update the board in the same turn as each result, even with `NO_REPLY`. Use `momo_item set` with `status: "review"` during review or `status: "merge"` when only the merge remains. Both keep the item open. After verification and the agreed merge or handoff, close completed work with `momo_item done`. Reconcile past releases and resolved waits immediately. Use `momo_item cancel` for confirmed duplicates or obsolete work and note the reason. Keep remaining scope, `done_means`, `after`, `wait` and the next step current so another chat can continue.
+In a bot chat update the board in the same turn as each result, even with `NO_REPLY`. Use `momo_item set` with `status: "review"` during review or `status: "merge"` when only integration remains. After verification and the agreed merge or handoff, close completed work with `momo_item done`. At every milestone reconcile past releases and resolved waits immediately. For recurring checks reuse the same item as described in skill://momo/references/bots.md. Keep scope, `done_means`, `after`, `wait` and next steps current. Use `momo_item cancel` only for confirmed duplicates or obsolete work and record why.
 
 Children tell you: each report (`momo_report`) lands in your session as a quiet line between your steps while you work, ends a `wait` you are in, and a `done`, `review`, `question` or `blocked` wakes you when you are idle; so end your turn (or wait on your own jobs) after dispatching instead of polling. To block on them now, one `momo_session_result` with `sessions: [ids]` and `wait: true`; `until: "any"` returns at the first finish. Never poll `momo_sessions` in a loop.
 
-- a `question` or `blocked` report: answer with `momo_session_send` (the child waits for it); a choice only the user can make goes to the user. It shows on the user's work board as waiting until you answer.
+- For a child's `question` or `blocked` report, reply with `momo_session_send`. In bot chats use `momo_item set` with `ask` for owner decisions. Keep only dependent work blocked.
 - a `blocked` report Momo sent for the child (its turn ended with an error nothing retries, or its omp stopped): decide what it does next. Send the same work again or a corrected instruction at most twice; when it fails a third time, stop it and tell the user what failed instead of retrying.
 - quiet notes Momo sends for the child (no turn): it retries a failed model request, waits for a usage limit or a timed retry, its own background work has run 20 minutes past its turn, the user closed its tab, or a question it asked you was answered or withdrawn in its session. They need nothing unless you plan around them; do not answer a question that is gone.
 - you end your turn with a child's question or blocker unanswered: the user is notified, and a child that reported it is told nobody answered yet.
@@ -108,7 +110,9 @@ With sessions you did not open: look first (`momo_sessions`, then `momo_session_
 
 ## Finish
 
-Synthesize per session: what it found or changed, conflicts and overlaps, what is left. A child that ended well, nobody uses and whose work landed closes itself; when its clean worktree goes with it, its saved session is deleted too, so take what you need from its report (skill://momo/references/worktrees-review.md). Use `throwaway: true` for a one-off lookup or check: once its final answer or failure reaches you and its work is safe to remove, Momo deletes its saved session too, so take what you need from the report. After a one-off worker reports done, collect its result. If it is still listed and is idle, untouched by the person, and has no uncommitted or unmerged work, use `momo_session_stop` with its original tab id and `delete: true`. Delete a code-changing session only after checking that its branch tip is an ancestor of the target (or the same commits landed there) and telling the user. Never claim work landed without checking. Report the sessions you kept and why.
+Collect each result and its evidence before cleanup. In bot chats show local results directly with `momo_ui` or `momo_room post` using `images` or `uiMessages` (skill://momo/references/bots.md). Report conflicts, remaining work and sessions kept open with the reason.
+
+Use `throwaway: true` for one-offs. Momo retires them after delivery, including failures, when safe. Close remaining one-offs in the same turn with `momo_session_stop` and `close: true` only after verifying they are idle, untouched by the user and have no pending questions or uncommitted or unmerged work. Before deleting a code-changing session, verify its branch tip is an ancestor of the target or the same commits landed there, and tell the user. Follow skill://momo/references/worktrees-review.md for landing and disk care.
 
 Never stop, close or delete a session the user or another agent opened unless the user asked. A session the user typed into, or one you did not open that they look at, allows cleanup only in a turn the user's own message started. Otherwise Momo keeps the refused call as a pending cleanup and lists it when their next message starts your turn. Make the ones still wanted then. A session you opened that the user only looks at is not held back.
 
@@ -117,5 +121,5 @@ Never stop, close or delete a session the user or another agent opened unless th
 
 ```json
 momo_session_open
-{"folder": "/Users/me/work/api-server", "model": "worker", "mode": "goal", "message": "Add rate limiting to the public routes until every route test passes.", "show": "split-right"}
+{"folder": "<absolute project folder>", "model": "worker", "mode": "goal", "message": "Add rate limiting to the public routes until every route test passes.", "show": "split-right"}
 ```

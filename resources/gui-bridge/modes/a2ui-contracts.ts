@@ -32,7 +32,7 @@ export const A2UI_ANSWER_MAX_CHARS = 65_536;
  * (agentctl `service/a2ui.rs`, byte-equal; chats there also get it in their Tools section, `sidecar/bot_rules.rs`).
  */
 export const A2UI_USE_HINT =
-	"Use unprompted when clearer than prose. Make Column, Row or the content root. Skip the outer Card. Compare two images (before/after screenshots) in one (ImageCompare) slider, never two Images. Use (Progress), (Stat), (KeyValue), (Table), (Chart), (Steps), (Accordion), (Gallery), (FileTree), (Diagram), (Media), (File), (Diff), .glb/.stl/.obj files (Model3D), (ChoicePicker, TextField) or grouped items (Card). In bot chats use this for status and lookups, momo_item for owner approvals. In replies, describe what you show. If naming the tool, say momo_ui. Never mention internal protocols.";
+	"Main and bot chats only. Use unprompted when clearer than prose. Show local images inline. Make Column, Row or the content root. Skip the outer Card. Compare two images (before/after screenshots) in one (ImageCompare) slider, never two Images. Use (Progress), (Stat), (KeyValue), (Table), (Chart), (Steps), (Accordion), (Gallery), (FileTree), (Diagram), (Media), (File), (Diff), .glb/.stl/.obj files (Model3D), (ChoicePicker, TextField) or grouped items (Card). In bot chats use this for status and lookups, momo_item for owner approvals. In replies, describe what you show. If naming the tool, say momo_ui. Never mention internal protocols.";
 
 /** Match direct calls and Momo's own MCP names, including ACP titles. A suffix alone can belong to another server. */
 export function isA2uiToolName(name: string): boolean {

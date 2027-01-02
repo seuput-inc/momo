@@ -477,9 +477,61 @@ it("keeps related work together unless parallel workers or separate deployments 
 
 it("keeps delegated group items on the assigned bot's board across bot chats", () => {
 	const common = botSection({ ...cases.planned.context.bot, firstRun: false }, null).split("\n\nYou are the bot ")[0];
-	const rule = common.split("\n").find(line => line.includes("momo_item list scope=group"));
-	expect(rule).toContain("only on the assigned bot's board");
-	expect(rule).toContain("Leaders never mirror");
+	for (const source of [common, guide("bots")]) {
+		const rule = source.split("\n").find(line => line.includes("momo_item list scope=group"));
+		expect(rule).toContain("only on the assigned bot's board");
+		expect(rule).toContain("Leaders never mirror");
+	}
+});
+
+it("replaces a recurring check in place and reconciles stale waits when a milestone finishes", () => {
+	const item = desktop.hostTools.find(tool => tool.name === "momo_item");
+	const guides = [cases.withSoul, guide("bots")];
+	for (const source of [...guides, item?.description]) {
+		const text = source?.replaceAll("`", "");
+		expect(text).toMatch(/one item per recurring or post-release\/deploy check/i);
+		expect(text).toMatch(/replace .*title, description, done_means and any stale wait/i);
+	}
+	expect(item?.description).toContain("Compare suggested matches before dispatch");
+	expect(item?.parameters.properties.wait?.description).toContain("change status or close");
+	for (const source of guides) {
+		expect(source).toMatch(/close superseded checks/i);
+		expect(source).toMatch(/fold unresolved bugs into active work/i);
+	}
+	const orchestration = guide("orchestration");
+	expect(orchestration).toMatch(/recurring checks reuse the same item .*skill:\/\/momo\/references\/bots\.md/i);
+	for (const source of [...guides, orchestration]) {
+		expect(source).toMatch(/milestone.*resolved waits immediately/i);
+		expect(source).not.toMatch(/item for every task|one item per session/i);
+	}
+});
+
+it("shows results on the device holding them and distinguishes a room comparison from a gallery", () => {
+	const room = desktop.hostTools.find(tool => tool.name === "momo_room");
+	for (const source of [cases.withSoul, guide("bots"), room?.description]) {
+		expect(source).toMatch(/show local .*directly/i);
+		expect(source).toMatch(/never hand .*paths .*display/i);
+		expect(source).toContain("ImageCompare");
+	}
+	expect(room?.description).toContain("uiMessages for one ImageCompare");
+	expect(room?.parameters.properties.images?.description).toContain("Gallery");
+	const report = desktop.hostTools.find(tool => tool.name === "momo_report");
+	for (const source of [report?.description, guide("across")]) {
+		expect(source?.replaceAll("`", "")).toMatch(/Workers cannot call momo_ui\..*opener.*attachments/);
+	}
+});
+
+it("keeps fixes, worker collection and release authority aligned with the bot contract", () => {
+	const skill = readFileSync("resources/momo-builtin/skills/momo/SKILL.md", "utf8");
+	for (const source of [cases.withSoul, skill, guide("bots"), guide("coordinator"), guide("orchestration")]) {
+		expect(source).toContain("Fix root causes to prevent recurrence");
+		expect(source).toMatch(/close .*one-offs/i);
+		expect(source).not.toMatch(/one release per piece|merges, releases|ships later/i);
+	}
+	expect(skill).toContain("owner authorization");
+	expect(desktop.hostTools.find(tool => tool.name === "momo_report")?.description).toContain(
+		"final Result line delivers done automatically",
+	);
 });
 
 it("requires advance registration, immediate reconciliation and recovery from the board across bot guides", () => {
