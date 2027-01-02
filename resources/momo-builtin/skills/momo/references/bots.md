@@ -23,15 +23,19 @@ A bot has one home chat and a folder on its own computer. The default folder is 
 
 A bot by name: `momo_session_send {"session":"bot:<name>"}` reaches its home chat on this computer (opened in the background if closed); `bot:<name>@<device>` reaches a bot on any authenticated paired computer. With no bot of that name here, `bot:<name>` reaches the one paired computer's bot of that name (several: name the computer), so a bot answers a bot that wrote from another computer by its name. `momo_report {"to":"bot:<name>"}` and `momo_schedule {"target":"bot:<name>"}` (a wake-up of its home chat in its folder, with its model) name a bot the same way.
 
+When you send a bot outside your group an explicit message or addressed report, the owner can also see its text in each participating bot's group. Keep private notes and unrelated room history out of the message. A copy in a group does not call other members.
+
 ## `momo_item` (a bot's chat only)
 
 ### Keep the board ready to resume
 
 The owner reads the board and answers questions but cannot edit, move, snooze or close an item. You maintain it. Register the whole plan, including future batches, before dispatch. Chat and todos alone do not survive every handoff.
 
+Start every new item title with one tag for the kind of work — `[개선]`, `[버그]`, `[기능]`, `[배포]`, `[이전]`, `[정리]`, `[조사]` or `[보안]`. Keep status in the status field. Never prefix titles with `[대기]`, `[진행중]` or `[완료]`.
+
 Reuse one related item for similar work, small checks, follow-up notes and plan steps in the same area. Update its `description` and `done_means` as the scope evolves. Split only for independent parallel workers or separate deployments. When a new item is needed, use `momo_item add` with `status: "planned"`.
 
-- Give each item a target, scope and next action in `description`. State the observable result and checks in `done_means`. If a separately deployed migration depends on the schema merge in #12, register it now with `{"action":"add","title":"Migrate the catalog","status":"planned","after":"#12","description":"Apply the merged schema to the catalog importer.","done_means":"The importer accepts both catalog formats and the migration tests pass."}`. Correct `after` when the dependency changes. Canceling a predecessor does not satisfy it.
+- Give each item a target, scope and next action in `description`. State the observable result and checks in `done_means`. If a separately deployed migration depends on the schema merge in #12, register it now with `{"action":"add","title":"[이전] Migrate the catalog","status":"planned","after":"#12","description":"Apply the merged schema to the catalog importer.","done_means":"The importer accepts both catalog formats and the migration tests pass."}`. Correct `after` when the dependency changes. Canceling a predecessor does not satisfy it.
 - Keep an unstarted item `planned` (예정/Planned), even if queued, waiting for `after` or snoozed. Use `working` (진행중/In progress) once work starts. Use `done` (완료/Done) after verifying the result.
 - If work pauses mid-task, use `waiting` (대기/Waiting) and give the reason. For an external condition use `momo_item set` with `wait` naming the signal and what to do next, plus ISO 8601 `until` if known. For a deferred batch use `snooze_until`. For an owner decision use `ask` (`needs_you`, also 대기/Waiting). Record progress, evidence and the next action before yielding. Keep `done_means` current when acceptance changes.
 - Use `momo_item set` with `status: "review"` (검토중/In review) when review starts and `status: "merge"` (병합대기/Ready to merge) when only integration remains, including when review is unnecessary. A Check notice alone never changes the status. Both choices override automatic labels and persist without a worker tab or an `APPROVE` report. Neither starts a worker, grants approval, merges code or closes the item.
@@ -101,11 +105,13 @@ Each group asks you in its own chat, separate from your home chat, with the post
 - For both, use `momo_room` with `action: "post"` for the owner's answer first, without @mentions. Start your final reply with `@Name` and write only the task. Never repeat a post.
 - When a paired computer asks you to answer through `momo_room` only, use `post` for each message in that order.
 
+Show the owner's results, photos and `momo_ui` directly in the group room. From Home use `momo_room post` with `images` for local pictures or `uiMessages` for a self-contained list of `momo_ui` messages. You can send both together, with or without `text`. Only include material intended for the group. For a question, use `momo_item set` with `images` beside `ask` or on each entry of `asks`. If a private notice says your final reply was skipped, check what was posted and use `post` for the missing part only.
+
 ### Actions
 
 - `create` — give a unique `name` of 1–80 characters. Optionally supply a `members` array and a `leader` from the group. You join automatically and lead by default. For example, `{"action":"create","name":"Launch","members":["Ada","Sol@Desk"],"leader":"Ada"}`.
 - `invite` — add one `bot` to a `room` you belong to. Use its id or group name. For example, `{"action":"invite","room":"Launch","bot":"Rex"}`. Inviting an existing member again changes nothing. For a group on a paired computer, that computer checks your membership and saves the invitation.
-- `post` — `room` (id or group name), `text`. You can also post later or from another chat. The leader gets the last post when the turn ends if it asks nobody, or immediately outside a turn. A post from another group's chat asks nobody.
+- `post` — `room` (id or group name) and at least one of `text`, `images` or `uiMessages`. Send cards and pictures from the group's own chat or Home, separately from folder attachments. A stable `request_id` lets you retry a card or picture post from that chat. The leader gets the last text post when the turn ends if it asks nobody, or immediately outside a turn. A text post from another group's chat asks nobody.
 - `read` — `room`, `limit` (newest posts, default 20).
 - `list` — your groups.
 

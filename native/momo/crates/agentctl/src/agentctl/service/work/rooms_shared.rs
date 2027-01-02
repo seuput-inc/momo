@@ -105,6 +105,8 @@ pub(super) fn from_host(rooms: Option<&Value>, device: &str) -> Option<Vec<Value
             // Only the owning journal can supply member delivery paths.
             if let Some(fields) = post.as_object_mut() {
                 fields.remove("memberFiles");
+                fields.remove("uiFiles");
+                fields.remove("directUi");
             }
             if let Some(ui) = post.get("uiMessages")
                 && (post["author"] == "owner" || RoomUi::visibility(ui).is_none())
@@ -127,6 +129,7 @@ pub(super) fn from_host(rooms: Option<&Value>, device: &str) -> Option<Vec<Value
                 if let Some(fields) = turn.as_object_mut() {
                     fields.remove("pendingUi");
                     fields.remove("pendingLayout");
+                    fields.remove("omission");
                 }
             }
         }

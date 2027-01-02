@@ -622,3 +622,262 @@ fn invalid_or_oversize_views_do_not_enter_the_room() {
         assert!(RoomUi::checked(&invalid).messages.is_empty());
     }
 }
+
+#[tokio::test]
+async fn direct_visuals_from_home_survive_replay_without_exporting_the_chat() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    let home = team.home("Ada").await;
+    let image = root.0.join("sample.png");
+    std::fs::write(&image, momo_base::fs::picture::pixel_png()).unwrap();
+    let request = json!({"action":"post","room":team.room, "request_id":"art",
+        "uiMessages":[card("scene")],"images":[image]});
+    team.tool(&home, request.clone()).await;
+    team.tool(&home, request).await;
+    std::fs::remove_file(&image).unwrap();
+    assert_eq!(team.record().messages.len(), 1);
+    let post = team.last();
+    assert_eq!(post.ui_messages.len(), 2);
+    assert_eq!(post.ui_messages[0], card("scene"));
+    let saved = &post.ui_messages[1]["createSurface"]["components"][0];
+    assert_eq!(saved["component"], "Image");
+    assert!(saved["url"].as_str().unwrap().starts_with("momo-image:"));
+    assert!(post.text.is_empty());
+    assert_eq!(RoomUi::visibility(&json!(post.ui_messages)), Some(true));
+    let view = team.control.rooms_view();
+    assert_eq!(
+        view[0]["messages"][0]["uiMessages"],
+        json!(post.ui_messages)
+    );
+    for bad in [
+        json!({"action":"post","room":team.room,"text":"bad","uiMessages":[update("absent")]}),
+        json!({"action":"post","room":team.room,"text":"bad","images":["../outside.png"]}),
+        json!({"action":"read","room":team.room,"uiMessages":[card("invalid")]}),
+    ] {
+        team.room_error(&home, bad).await;
+    }
+    assert_eq!(team.record().messages.len(), 1);
+}
+
+#[tokio::test]
+async fn direct_visuals_from_a_paired_home_are_kept_as_group_files() {
+    let mut three = paired::Three::new().await;
+    three.mac.group(&["Rex", "Uma"]).await;
+    let (room, host) = (&three.mac, &three.mini);
+    host.follows("Mini", "Mac", room).await;
+    let home = host.home("Rex").await;
+    let image =
+        std::path::PathBuf::from(&host.control.bot_named("Rex").unwrap().folder).join("sample.png");
+    let bytes = momo_base::fs::picture::noisy(900, 900, 255);
+    assert!(bytes.len() > 2 * 1024 * 1024);
+    std::fs::write(&image, &bytes).unwrap();
+    let gallery = json!({"version":"1.0","createSurface":{"surfaceId":"photos","components":[
+        {"id":"root","component":"Gallery","images":[{"url":image},{"url":image}]}
+    ]}});
+    host.tool(
+        &home,
+        json!({"action":"post","room":room.room,"uiMessages":[gallery]}),
+    )
+    .await;
+    std::fs::remove_file(&image).unwrap();
+    let uploaded = host.asked_there("roomPicture");
+    assert_eq!(uploaded.len(), bytes.len().div_ceil(2 * 1024 * 1024));
+    assert_eq!(uploaded[0]["index"], 0);
+    assert_eq!(uploaded.last().unwrap()["last"], true);
+    let post = room.last();
+    let shown = &post.ui_messages[0]["createSurface"]["components"][0]["images"];
+    let relative = shown[0]["url"].as_str().unwrap();
+    assert_eq!(shown[1]["url"], relative);
+    assert!(relative.starts_with(&format!("{}/", room.room)));
+    assert_eq!(
+        std::fs::read(room.control.room_files().unwrap().join(relative)).unwrap(),
+        bytes
+    );
+    assert_eq!(
+        room.control.rooms_view()[0]["messages"][0]["uiInRoom"],
+        true
+    );
+    assert!(!json!(post).to_string().contains("sample.png"));
+}
+
+#[tokio::test]
+async fn direct_visuals_reject_sensitive_files_links_and_untrusted_picture_receipts() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    let home = team.home("Ada").await;
+    let folder = root.0.join(".ssh");
+    std::fs::create_dir_all(&folder).unwrap();
+    let png = momo_base::fs::picture::pixel_png();
+    let picture = folder.join("private.png");
+    std::fs::write(&picture, &png).unwrap();
+    let post = |image: &std::path::Path| json!({"action":"post","room":team.room,"images":[image]});
+    team.room_error(&home, post(&picture)).await;
+    let link = root.0.join("link.png");
+    if crate::fs::disk::test_symlink(&picture, &link) {
+        team.room_error(&home, post(&link)).await;
+    }
+    team.room_error(&home,json!({"action":"post","room":team.room,"images":[format!("momo-image:{}", "a".repeat(64))]})).await;
+    assert!(team.record().messages.is_empty());
+
+    let mut three = paired::Three::new().await;
+    three.mac.group(&["Rex", "Uma"]).await;
+    let (room, host) = (&three.mac, &three.mini);
+    let bot = &host.ids["Rex"];
+    let hash = momo_base::sha256_hex(&png);
+    use base64::Engine;
+    let mut part = json!({"action":"roomPicture","room":room.room,"bot":bot,"index":0,"last":true,
+        "upload":"picture-test","dataBase64":base64::engine::general_purpose::STANDARD.encode(&png),
+        "sha256":"a".repeat(64)});
+    assert!(
+        room.control
+            .bots_from(part.clone(), "Mini", "Mini", None)
+            .await
+            .is_err()
+    );
+    part["sha256"] = json!(hash);
+    assert!(
+        room.control
+            .bots_from(part.clone(), "Desk", "Desk", None)
+            .await
+            .is_err()
+    );
+    let receipt = room
+        .control
+        .bots_from(part, "Mini", "Mini", None)
+        .await
+        .unwrap();
+    assert_eq!(receipt["sha256"], hash);
+    let mut request = json!({"action":"roomVisualPost","directUi":true,"room":room.room,"bot":bot,
+    "id":"sample","text":"","said":"unasked","roomPictures":{(hash.clone()):receipt["file"]},
+    "uiMessages":[{"version":"1.0","createSurface":{"surfaceId":"picture","components":[
+        {"component":"Image","id":"root","url":format!("momo-image:{hash}")}
+    ]}}]});
+    let stored = receipt["file"]["path"].as_str().unwrap();
+    request["roomPictures"][&hash]["path"] = json!("../escape.png");
+    assert!(
+        room.control
+            .bots_from(request.clone(), "Mini", "Mini", None)
+            .await
+            .is_err()
+    );
+    request["roomPictures"][&hash]["path"] = json!(stored);
+    let path = room.control.room_files().unwrap().join(stored);
+    std::fs::write(&path, vec![0; png.len()]).unwrap();
+    assert!(
+        room.control
+            .bots_from(request, "Mini", "Mini", None)
+            .await
+            .is_err()
+    );
+    assert!(room.record().messages.is_empty());
+}
+
+#[tokio::test]
+async fn direct_visuals_keep_each_room_post_and_never_fold_a_new_card_into_an_earlier_one() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    team.post("show").await;
+    team.working(&["Ada"], 1).await;
+    for key in ["first", "second"] {
+        team.tool(
+            &team.thread("Ada"),
+            json!({"action":"post","room":team.room,"uiMessages":[card(key)]}),
+        )
+        .await;
+    }
+    team.says("Ada", "NO_REPLY").await;
+    let posts = team.record().messages;
+    assert_eq!(posts.len(), 3);
+    assert_eq!(posts[1].ui_messages, [card("first")]);
+    assert_eq!(posts[2].ui_messages, [card("second")]);
+}
+
+#[tokio::test]
+async fn direct_visuals_keep_a_paired_rooms_automatic_slider_after_the_original_is_gone() {
+    let mut three = paired::Three::new().await;
+    three.mac.group(&["Rex", "Uma"]).await;
+    let (room, host) = (&three.mac, &three.mini);
+    room.post("compare").await;
+    let (chat, _) = three.asked("Rex").await;
+    let folder = host.control.bot_named("Rex").unwrap().folder;
+    let picture = std::path::Path::new(&folder).join("check.png");
+    let bytes = momo_base::fs::picture::pixel_png();
+    std::fs::write(&picture, &bytes).unwrap();
+    let mut cards = json!([{"version":"1.0","createSurface":{"surfaceId":"pair","components":[
+        {"component":"ImageCompare","id":"root","before":picture,"after":picture}
+    ]}}]);
+    let profile = host.control.bots().profile().unwrap().to_owned();
+    let original = cards[0].clone();
+    let snapshots =
+        crate::agentctl::service::a2ui::snapshot_images(&folder, &profile, &mut cards).unwrap();
+    std::fs::remove_file(picture).unwrap();
+    host.change_chat(&chat, |c| {
+        c.question(&room.mail(1, &host.ids["Rex"]));
+        c.shows(original);
+        c.messages.last_mut().unwrap()["details"] = json!({"imageSnapshots":snapshots});
+        c.last = json!({"id":7,"stopReason":"stop","reply":"NO_REPLY"});
+    });
+    room.until("final card", |r| !r.turn_of(1).open()).await;
+    let post = room.last();
+    let cmp = &post.ui_messages[0]["createSurface"]["components"][0];
+    assert_eq!(cmp["before"], cmp["after"]);
+    let saved = room
+        .control
+        .room_files()
+        .unwrap()
+        .join(cmp["before"].as_str().unwrap());
+    assert_eq!(std::fs::read(&saved).unwrap(), bytes);
+    assert_eq!(host.asked_there("roomPicture").len(), 1);
+    room.command(json!({"action":"roomDelete","id":room.room}))
+        .await;
+    assert!(!saved.exists());
+}
+
+#[tokio::test]
+async fn direct_visuals_are_independent_of_the_automatic_replay_in_the_same_turn() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    team.post("show").await;
+    team.working(&["Ada"], 1).await;
+    team.tool(
+        &team.thread("Ada"),
+        json!({"action":"post","room":team.room,
+        "text":"First","uiMessages":[card("first")]}),
+    )
+    .await;
+    team.change("Ada", |c| {
+        c.question(&team.mail(1, &team.ids["Ada"]));
+        c.shows(card("second"));
+    });
+    team.says("Ada", "NO_REPLY").await;
+    let posts = team.record().messages;
+    assert_eq!(posts.len(), 3);
+    assert_eq!(posts[1].text, "First");
+    assert_eq!(posts[1].ui_messages, [card("first")]);
+    assert_eq!(posts[2].ui_messages, [card("second")]);
+    assert!(posts[2].text.is_empty());
+}
+
+#[tokio::test]
+async fn direct_visuals_never_export_a_typed_profile_reference_or_sensitive_source() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    team.post("show").await;
+    team.working(&["Ada"], 1).await;
+    let reference = format!("momo-image:{}", "a".repeat(64));
+    team.change("Ada", |chat| {
+        chat.question(&team.mail(1, &team.ids["Ada"]));
+        for (id, url) in [("typed", reference.as_str()), ("private", ".ssh/photo.png")] {
+            chat.shows(
+                json!({"version":"1.0","createSurface":{"surfaceId":id,"components":[
+                    {"component":"Image","id":"root","url":url}
+                ]}}),
+            );
+        }
+        chat.messages.last_mut().unwrap()["details"] =
+            json!({"imageSnapshots":{"/0/createSurface/components/0/url":reference}});
+        chat.shows(card("public"));
+    });
+    team.says("Ada", "Shown.").await;
+    assert_eq!(team.last().ui_messages, [card("public")]);
+}

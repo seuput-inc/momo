@@ -1267,6 +1267,32 @@ mod tests {
     }
 
     #[test]
+    fn direct_visuals_and_new_item_titles_are_in_every_bots_rules() {
+        let rules = common_rules();
+        assert!(rules.len() <= 9_940);
+        for term in [
+            "momo_room post",
+            "images",
+            "uiMessages",
+            "directly",
+            "owner",
+            "[개선]",
+            "[버그]",
+            "[기능]",
+            "[배포]",
+            "[이전]",
+            "[정리]",
+            "[조사]",
+            "[보안]",
+            "[대기]",
+            "[진행중]",
+            "[완료]",
+        ] {
+            assert!(rules.contains(term), "missing bot guidance {term}");
+        }
+    }
+
+    #[test]
     fn fixed_instructions_stay_compact_without_counting_the_bots_identity() {
         // Compare the rendered UTF-8, including discovery and cleanup guidance.
         // The bot's SOUL.md, first run and per-turn data have separate budgets.

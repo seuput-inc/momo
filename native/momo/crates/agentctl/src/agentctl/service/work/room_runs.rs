@@ -33,17 +33,17 @@ use serde_json::{Value, json};
 use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
 use super::super::host::{Deadline, SessionPin};
-use super::super::text::{NEEDS_ACCOUNT, SIGN_IN, account_error};
-use super::super::types::{ControlTab, RunOutcome, TabStatus};
+use super::super::text::{NEEDS_ACCOUNT, SIGN_IN, account_error, content_text};
+use super::super::types::{Block, Content, ControlTab, RunOutcome, TabStatus};
 use super::bots::{WAKING, new_id, session_mail_details};
 use super::room_files::member_file_lines;
 use super::room_reviews::ReviewState;
-use super::room_ui::RoomUi;
+use super::room_ui::{RoomUi, turn_messages};
 use super::rooms::{GONE, Member, POST_MAX, ask_text, refuse, room_mail};
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::mail_outbox::{MailAnswer, OutboxMail};
 use crate::agentctl::journal::rooms::{
-    MemberFiles, RoomFile, RoomMessage, RoomRecord, RoomTurn, TOO_OLD,
+    MemberFiles, Omission, RoomFile, RoomLayout, RoomMessage, RoomRecord, RoomTurn, TOO_OLD,
 };
 use crate::agentctl::rules::mail::mail_text;
 use crate::agentctl::rules::pickup::says_finished;
@@ -55,7 +55,7 @@ use crate::aimemory::value::iso;
 use crate::routines::room_feeds;
 use crate::schedules::engine::{quiet_result, without_no_reply_tail};
 
-pub(super) const UNPOSTED: &str = "No reply was posted. Ask the bot to resend just the answer.";
+const UNPOSTED: &str = "No reply was posted. Ask the bot to resend just the answer.";
 pub(super) const QUIET_INSTRUCTION: &str =
     "Never append NO_REPLY to a message. If you have nothing to add, reply with NO_REPLY alone.";
 
@@ -64,7 +64,34 @@ pub(super) const QUIET_INSTRUCTION: &str =
 pub(super) enum RoomReply {
     Text(String),
     Quiet,
-    Withheld,
+    Withheld(Omission),
+}
+
+/// The owner's next question can pass an earlier report. Follow actual delivery order, never
+/// post order. Only acceptance of the next question advances this cursor, even after a restart.
+pub(super) fn omission_notice(room: &RoomRecord, bot: &str) -> Option<String> {
+    let previous = ask_at(room, bot, *room.asked.get(bot)?)?;
+    let turn = previous.turn;
+    let why = match turn.omission {
+        Some(Omission::QuietMarker) => "it mixed text with NO_REPLY",
+        Some(Omission::ExplicitPost) => "after an explicit post only a new @Name task can follow",
+        Some(Omission::Unavailable) => {
+            "the @Name task could not call another available member in that chain"
+        }
+        Some(Omission::Paired) => "this paired room requires an explicit post",
+        Some(Omission::Interrupted) => "Momo could not confirm which turn it belonged to",
+        None if turn.error.as_deref() == Some(UNPOSTED) => "Momo could not confirm it was public",
+        None => return None,
+    };
+    let what = if previous.from_owner && !turn.posted {
+        "Your previous answer to the owner was not posted"
+    } else {
+        "Momo kept the final text of your previous answer private"
+    };
+    Some(format!(
+        "\n\n{what} because {why}. If still relevant, send only the missing public part with \
+         momo_room post, without NO_REPLY. Keep private notes private. Never repeat a post or the work."
+    ))
 }
 
 /// How long a question whose run is nowhere (a relaunch, a chat that never came back) waits before it reads failed.
@@ -175,6 +202,17 @@ enum Look {
     Lost(String),
 }
 
+/// A backend can finish one step while the same chat is already working on
+/// the next. Never turn its tool preamble into the answer or advance the queue.
+pub(super) fn pending_step(tab: &ControlTab) -> bool {
+    tab.busy
+        && tab.last_run.as_ref().is_some_and(|last| {
+            last.stop_reason == "toolUse"
+                || last.stop_reason == "stop"
+                    && last.reply.as_deref().is_none_or(|s| s.trim().is_empty())
+        })
+}
+
 /// A turn that is not over: it goes on by itself.
 pub(super) fn goes_on(tab: &ControlTab) -> bool {
     tab.resuming || tab.scheduled_retry.is_some() || tab.awaiting_connection
@@ -196,7 +234,7 @@ fn look(run: &RoomRun, tab: Option<&ControlTab>, now: f64) -> Look {
         let why = tab.failure.clone().filter(|why| !why.trim().is_empty());
         return Look::Lost(why.unwrap_or_else(|| "Its chat stopped.".to_owned()));
     }
-    if goes_on(tab) {
+    if goes_on(tab) || pending_step(tab) {
         return Look::Wait;
     }
     if run.sent
@@ -647,7 +685,8 @@ impl AgentControl {
             if let Some(turn) = turn {
                 turn.delivered = true;
                 // A late receipt must not erase the reason a completed turn failed.
-                if turn.open() {
+                let current = turn.open();
+                if current {
                     turn.error = None;
                 }
                 turn.awaiting_receipt = false;
@@ -661,7 +700,7 @@ impl AgentControl {
                 let passed = record
                     .open_turns(Some(&ask.bot))
                     .any(|(message, turn)| message.seq != ask.seq && turn.delivered);
-                if !passed {
+                if current && !passed {
                     record.asked.insert(ask.bot.clone(), ask.seq);
                 }
             }
@@ -672,6 +711,16 @@ impl AgentControl {
     /// Ends one asked turn: nothing of its question waits any more, and the member's next one can go. What the turn
     /// posted last goes to the leader now, unless it was stopped.
     fn room_end(&self, ask: &RoomAsk, state: &str, error: Option<String>) {
+        self.room_end_with_notice(ask, state, error, None);
+    }
+
+    fn room_end_with_notice(
+        &self,
+        ask: &RoomAsk,
+        state: &str,
+        error: Option<String>,
+        omission: Option<Omission>,
+    ) {
         let error = error.map(|why| {
             if why.contains("[needs_auth]") {
                 SIGN_IN.into()
@@ -696,6 +745,7 @@ impl AgentControl {
             {
                 state.clone_into(&mut turn.state);
                 turn.error.clone_from(&error);
+                turn.omission = omission;
                 turn.awaiting_receipt = false;
                 turn.clear_pending_ui();
                 posted |= turn.posted;
@@ -703,6 +753,11 @@ impl AgentControl {
                 reached |= turn.delivered || turn.posted;
             }
             if ended {
+                // A tool post can finish the turn before its receipt is back. A late
+                // receipt must never make this the last delivery a second time.
+                if reached {
+                    record.asked.insert(ask.bot.clone(), ask.seq);
+                }
                 record.end_carried(&ask.bot, ask.seq, state, reached);
             }
             if posted {
@@ -1043,7 +1098,7 @@ impl AgentControl {
             let received: Vec<_> = room
                 .messages
                 .iter()
-                .filter(|post| post.seq > ask.seq && post.author == ask.bot)
+                .filter(|post| post.relay.is_none() && post.seq > ask.seq && post.author == ask.bot)
                 .map(|post| &post.id)
                 .collect();
             if !received.is_empty() {
@@ -1126,11 +1181,11 @@ impl AgentControl {
             if post["id"].as_str().is_none_or(str::is_empty) {
                 return fail("The host did not identify its post.");
             }
-            self.bots_room_post(&json!({
+            self.receive_member_post(&json!({
                 "device":device, "room":ask.room, "bot":ask.bot, "mailId":ask.mail_id(),
                 "id":post["id"], "text":post["text"],
-                "uiMessages":post["uiMessages"], "uiOffsets":post["uiOffsets"],
-            }))
+                "uiMessages":post["uiMessages"], "uiOffsets":post["uiOffsets"], "roomPictures":post["roomPictures"],
+            }),post["directUi"]==true)
             .await?;
         }
         let Some(turn) = self.room_turn(ask).filter(RoomTurn::open) else {
@@ -1165,11 +1220,16 @@ impl AgentControl {
                     .find(|member| member.id == ask.bot && member.device.as_deref() == Some(device))
             {
                 let reply = if unposted {
-                    RoomReply::Withheld
+                    let why = serde_json::from_value(answer["unpostedReason"].clone())
+                        .unwrap_or(Omission::Paired);
+                    RoomReply::Withheld(why)
                 } else {
                     RoomReply::Quiet
                 };
-                self.finish_reply(&member, ask, reply, RoomUi::from_post(&answer));
+                let ui = self
+                    .received_room_ui(device, &room.id, &member.id, &answer, false)
+                    .await?;
+                self.finish_reply(&member, ask, reply, ui);
                 return Ok(None);
             }
         }
@@ -1774,6 +1834,9 @@ impl AgentControl {
         else {
             return fail("That bot is not in the group.");
         };
+        if (ui.direct || !ui.files.is_empty()) && author.is_none() {
+            return fail("The picture or card sender no longer matches this group.");
+        }
         if let Some(files) = &files {
             if let Some(old) = current.messages.iter().find(|post| post.id == id) {
                 if old.author == bot.id
@@ -1795,14 +1858,15 @@ impl AgentControl {
             {
                 return fail("The group or its attachments changed.");
             }
-            if let Said::Answer(seq) = said
-                && !ask_at(current, &bot.id, seq).is_some_and(|base| {
-                    base.turn.state == "replied"
-                        || base.turn.open() && (base.turn.with_member() || with_it.contains(&seq))
-                })
-            {
-                return fail("That question is no longer accepting attachments.");
-            }
+        }
+        if (files.is_some() || ui.direct || !ui.files.is_empty())
+            && let Said::Answer(seq) = said
+            && !ask_at(current, &bot.id, seq).is_some_and(|base| {
+                base.turn.state == "replied"
+                    || base.turn.open() && (base.turn.with_member() || with_it.contains(&seq))
+            })
+        {
+            return fail("That question is no longer accepting attachments.");
         }
         rooms.change(&room.id, |record| {
             let duplicate = record.messages.iter().find(|message| message.id == id);
@@ -1850,7 +1914,8 @@ impl AgentControl {
             let duplicate = duplicate.is_some();
             // A repeated id can bring cards that a text-only notice missed. Keep the original
             // owner's answer even if the bot subsequently posted a separate hand-off (#1055).
-            if !ui.messages.is_empty()
+            if !ui.direct
+                && !ui.messages.is_empty()
                 && let Some(base) = &base
                 && (base.turn.open() || duplicate && base.turn.state == "replied")
                 && base.turn.posted
@@ -1945,6 +2010,9 @@ impl AgentControl {
                 author: bot.id.clone(),
                 name: bot.name.clone(),
                 text,
+                direct_ui: ui.direct,
+                ui_in_room: !ui.files.is_empty(),
+                ui_files: ui.files,
                 ui_messages: ui.messages,
                 ui_offsets: ui.layout.offsets,
                 hops: base.as_ref().map_or(0, |base| base.hops + 1),
@@ -1958,7 +2026,7 @@ impl AgentControl {
                 && base.as_ref().is_some_and(|base| base.from_owner)
             {
                 let owner = task.owner_text();
-                if !owner.is_empty() || ui.visible {
+                if !owner.is_empty() || ui.visible && !ui.direct {
                     ui.owner(task.lead.encode_utf16().count(), &owner);
                     record.post(post(
                         new_id("post"),
@@ -2327,49 +2395,83 @@ impl AgentControl {
             }
             _ => {}
         }
-        let reply = for_session(tab.pin(), self.last_words(tab, outcome)).await;
-        let ui = self
-            .room_ui(tab, &ask.mail_id(), &turn.pending_ui, &turn.pending_layout)
+        let (reply, ui) = self
+            .room_result(
+                tab,
+                &ask.mail_id(),
+                &turn.pending_ui,
+                &turn.pending_layout,
+                Some(outcome),
+            )
             .await;
         self.finish_reply(member, ask, reply, ui);
     }
 
     /// Finish a local turn or the final receipt from its paired host. Even a quiet turn can have cards.
     fn finish_reply(&self, member: &Member, ask: &RoomAsk, reply: RoomReply, mut ui: RoomUi) {
-        let end = |state: &str| {
-            self.room_end(ask, state, None);
-            self.bots_changed();
-        };
         // A stop that came first keeps its word: nothing is posted for a turn that is no longer open.
         let Some(base) = self.room_base(ask).filter(|base| base.turn.open()) else {
             return;
         };
-        let turn = base.turn;
+        let turn = &base.turn;
+        let end = |omission: Option<Omission>| {
+            let failed = omission.is_some() && base.from_owner && !turn.posted;
+            let state = if failed {
+                "failed"
+            } else if turn.posted {
+                "replied"
+            } else {
+                "passed"
+            };
+            self.room_end_with_notice(ask, state, failed.then(|| UNPOSTED.into()), omission);
+            self.bots_changed();
+        };
         let words = match &reply {
             RoomReply::Text(text) => text.as_str(),
             RoomReply::Quiet => "",
-            RoomReply::Withheld => {
-                if base.from_owner && !turn.posted {
-                    self.room_end(ask, "failed", Some(UNPOSTED.into()));
-                    self.bots_changed();
-                    return;
+            RoomReply::Withheld(why) => {
+                if !turn.posted {
+                    return end(Some(*why));
                 }
                 ui.layout = Default::default();
                 ""
             }
         };
-        let words = if turn.posted && (turn.handed != 0 || !words.starts_with('@')) {
-            ""
-        } else {
-            words
+        // Check after merging any card continuation. A repeated post or a paragraph
+        // already visible beside a card is not a missing answer.
+        let skipped = || match &reply {
+            RoomReply::Withheld(why) => Some(*why),
+            RoomReply::Quiet => None,
+            RoomReply::Text(text) => {
+                let shown = self.rooms().find(&ask.room).is_some_and(|room| {
+                    room.messages.iter().any(|post| {
+                        reply_to(post, &ask.bot, &base)
+                            && post
+                                .text
+                                .strip_suffix(text)
+                                .is_some_and(|lead| lead.is_empty() || lead.ends_with('\n'))
+                    })
+                });
+                (!shown).then_some(if text.starts_with('@') {
+                    Omission::Unavailable
+                } else {
+                    Omission::ExplicitPost
+                })
+            }
         };
+        // A previous handoff may have called *another* member. Only the chain
+        // in member_post knows whether this new task can still reach someone.
         let words = if turn.posted {
-            words.to_owned()
+            if words.starts_with('@') {
+                words.to_owned()
+            } else {
+                String::new()
+            }
         } else {
             ui.complete(words)
         };
         if words.is_empty() && !ui.visible && (!turn.posted || ui.messages.is_empty()) {
-            return end(if turn.posted { "replied" } else { "passed" });
+            return end(skipped());
         }
         let id = format!("reply-{}-{}-{}", ask.room, ask.seq, ask.bot);
         let said = Said::Final(ask.seq);
@@ -2385,7 +2487,7 @@ impl AgentControl {
             },
         ) {
             // The address after a tool post did not reach anyone. Finish with the post we already have.
-            Ok(asked) if turn.posted && asked.is_empty() => end("replied"),
+            Ok(asked) if turn.posted && asked.is_empty() => end(skipped()),
             Ok(_) => {}
             Err(error) => eprintln!(
                 "[rooms] {}'s answer was not posted: {}",
@@ -2395,42 +2497,87 @@ impl AgentControl {
         }
     }
 
-    /// The whole of a turn's last words: the outcome carries their start, the chat has them all.
-    pub(super) async fn last_words(&self, tab: &ControlTab, outcome: &RunOutcome) -> RoomReply {
-        let start = outcome.reply.as_deref().unwrap_or("").trim();
-        if start.is_empty() {
-            return RoomReply::Quiet;
-        }
-        let whole = self
-            .host
-            .command(
-                &tab.tab_id,
-                &json!({ "type": "get_last_assistant_text" }),
-                Deadline::Ms(self.tuning.state_timeout_ms),
+    /// Read the transcript once, after the last-text query. A later turn can have
+    /// taken over either the short outcome or that query, including with the same prefix.
+    pub(super) async fn room_result(
+        &self,
+        tab: &ControlTab,
+        mail: &str,
+        saved: &[Value],
+        layout: &RoomLayout,
+        outcome: Option<&RunOutcome>,
+    ) -> (RoomReply, RoomUi) {
+        let start = outcome
+            .and_then(|last| last.reply.as_deref())
+            .unwrap_or("")
+            .trim();
+        let deadline = || Deadline::Ms(self.tuning.state_timeout_ms);
+        let whole = if start.is_empty() {
+            None
+        } else {
+            let command = json!({ "type": "get_last_assistant_text" });
+            for_session(
+                tab.pin(),
+                self.host.command(&tab.tab_id, &command, deadline()),
             )
             .await
             .ok()
+            .filter(|answer| answer.success)
             .and_then(|answer| answer.data)
-            .and_then(|data| data["text"].as_str().map(str::to_owned));
-        // Another turn may have begun: its words are not this one's. The outcome inserts newlines
-        // between text blocks, while the agent lane concatenates them. Only use that looser match
+            .and_then(|data| data["text"].as_str().map(str::to_owned))
+        };
+        let history = self.ui_transcript(tab, deadline()).await;
+        let ui = RoomUi::replay(&history, mail, saved, layout);
+        let reply =
+            if !start.is_empty() && outcome.is_some_and(|last| last.stop_reason == "toolUse") {
+                RoomReply::Withheld(Omission::Interrupted)
+            } else if outcome.is_some() {
+                Self::last_words(start, whole.as_deref(), &history, mail)
+            } else {
+                RoomReply::Quiet
+            };
+        (reply, ui)
+    }
+
+    fn last_words(start: &str, whole: Option<&str>, history: &[Value], mail: &str) -> RoomReply {
+        let mut scoped = None;
+        if let Some((turn, later)) = turn_messages(history, mail) {
+            // An intervening tool call with no assistant prose cannot supply the outcome's text.
+            let replaced = later.iter().any(|m| {
+                m["role"] == "assistant"
+                    && (m["content"].is_string()
+                        || m["content"]
+                            .as_array()
+                            .is_some_and(|parts| parts.iter().any(|p| p["type"] == "text")))
+            });
+            scoped = recorded_final(turn, start, replaced);
+            if replaced && scoped.is_none() {
+                return RoomReply::Withheld(Omission::Interrupted);
+            }
+        }
+        // The outcome inserts newlines between blocks. The lane concatenates them. Only use that match
         // to suppress the same quiet reply, never to post different words. Check before truncation.
-        let whole = whole.as_deref().map(str::trim);
-        let words = whole
-            .filter(|whole| whole.starts_with(start))
+        let whole = whole.map(str::trim);
+        let words = scoped
+            .as_deref()
+            .map(str::trim)
+            .or_else(|| whole.filter(|whole| whole.starts_with(start)))
             .unwrap_or(start);
+        if words.is_empty() {
+            return RoomReply::Quiet;
+        }
         let quiet = quiet_result(words).then_some(words).or_else(|| {
             whole.filter(|text| {
-                start.contains('\n')
+                words.contains('\n')
                     && quiet_result(text)
-                    && text.replace('\n', "") == start.replace('\n', "")
+                    && text.replace('\n', "") == words.replace('\n', "")
             })
         });
         if let Some(text) = quiet {
             return if without_no_reply_tail(text).trim().is_empty() {
                 RoomReply::Quiet
             } else {
-                RoomReply::Withheld
+                RoomReply::Withheld(Omission::QuietMarker)
             };
         }
         RoomReply::Text(match words.char_indices().nth(POST_MAX - 1) {
@@ -2593,6 +2740,40 @@ impl AgentControl {
     }
 }
 
+/// Only a completed final in the question's own slice can stand in for a missing or
+/// replaced outcome. Older histories without a stop reason must match a nonempty prefix.
+fn recorded_final(turn: &[Value], start: &str, replaced: bool) -> Option<String> {
+    let last = turn.iter().rfind(|m| m["role"] == "assistant")?;
+    let complete = last["stopReason"] == "stop";
+    if !complete && (!replaced || !last["stopReason"].is_null() || start.is_empty()) {
+        return None;
+    }
+    let content: Content = Content::deserialize(&last["content"]).ok()?;
+    if let Content::Blocks(blocks) = &content {
+        if blocks
+            .iter()
+            .any(|block| matches!(block, Block::ToolCall { .. }))
+        {
+            return None;
+        }
+        // The marker itself may be split and the live last-text query may already
+        // belong to a later turn. Joining without separators can suppress, never publish.
+        let together: String = blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        if quiet_result(&together) {
+            return Some(together);
+        }
+    }
+    let words = content_text(Some(&content));
+    let text = words.trim();
+    (!text.is_empty() && (complete && replaced || text.starts_with(start))).then_some(words)
+}
+
 /// Who may still be asked, both when a turn starts and after it posts its answer to the owner.
 pub(super) fn available_members(
     room: &RoomRecord,
@@ -2671,7 +2852,8 @@ fn names_leader(mode: &str, members: &[Member], called: &Mentions<'_>) -> bool {
 
 /// A member has one turn of a room at a time: its newest posts in the chain answer this question.
 fn reply_to(post: &RoomMessage, bot: &str, base: &Base) -> bool {
-    post.author == bot
+    post.relay.is_none()
+        && post.author == bot
         && post.root == base.root
         && post.hops == base.hops + 1
         && post.seq > base.seq
@@ -2680,10 +2862,45 @@ fn reply_to(post: &RoomMessage, bot: &str, base: &Base) -> bool {
 /// A delayed notice may fill a missing card. Only the completed turn can replace an existing one,
 /// so a replay of an older post cannot undo a later update or deletion.
 fn update_reply(record: &mut RoomRecord, base: &Base, ui: RoomUi, complete: bool) -> bool {
+    // A later momo_ui call has its own replay. It cannot replace a self-contained
+    // card from a tool post or re-publish that post's words.
+    let relevant = |post: &RoomMessage| reply_to(post, &base.turn.bot, base);
+    let first = record.messages.iter().find(|p| relevant(p));
+    if complete
+        && ui.visible
+        && let Some(first) = first.filter(|p| p.direct_ui)
+        && record
+            .messages
+            .iter()
+            .filter(|p| relevant(p))
+            .all(|p| p.direct_ui)
+    {
+        if record
+            .messages
+            .iter()
+            .any(|p| relevant(p) && p.ui_messages == ui.messages)
+        {
+            return false;
+        }
+        let owner = RoomMessage {
+            id: new_id("post"),
+            at: first.at.clone(),
+            author: first.author.clone(),
+            name: first.name.clone(),
+            root: first.root,
+            hops: first.hops,
+            ui_messages: ui.messages,
+            ui_in_room: !ui.files.is_empty(),
+            ui_files: ui.files,
+            ..RoomMessage::default()
+        };
+        record.post(owner);
+        return true;
+    }
     let Some(reply) = record
         .messages
         .iter_mut()
-        .filter(|post| reply_to(post, &base.turn.bot, base))
+        .filter(|post| !post.direct_ui && relevant(post))
         .max_by_key(|post| (!post.ui_messages.is_empty(), post.turns.is_empty()))
     else {
         return false;
@@ -2727,6 +2944,8 @@ fn update_reply(record: &mut RoomRecord, base: &Base, ui: RoomUi, complete: bool
             hops: reply.hops,
             text: ui.layout.text,
             ui_offsets: ui.layout.offsets,
+            ui_in_room: !ui.files.is_empty(),
+            ui_files: ui.files,
             ui_messages: ui.messages,
             ..RoomMessage::default()
         };

@@ -324,10 +324,18 @@ describe("protocol 2 across host versions", () => {
 			ownerSeen: 1,
 			messages: [
 				{ ...plain.messages[0], root: 1, attachments },
-				{ ...plain.messages[0], id: "m2", seq: 2, root: 1, author: "far", name: "Far", uiMessages },
+				{ ...plain.messages[0], id: "m2", seq: 2, root: 1, author: "far", name: "Far", uiMessages, uiInRoom: true },
 				{ ...plain.messages[0], id: "m3", seq: 3, author: "far", text: "A🍑B", uiMessages, uiOffsets: [3] },
+				{
+					...plain.messages[0],
+					id: "m4",
+					seq: 4,
+					author: "far",
+					text: "Sent",
+					relay: { direction: "outgoing", peer: "Guest" },
+				},
 			],
-			lastSeq: 3,
+			lastSeq: 4,
 		};
 		const seed = {
 			protocol: 2,

@@ -5,9 +5,11 @@
  */
 
 import type { ComponentNode } from "@a2ui/web_core";
-import type { ComponentType } from "react";
+import { type ComponentType, useContext } from "react";
 import { Skeleton } from "../../../components/common";
+import { SessionRuntimeProvider } from "../../../stores/session-runtime-context";
 import { useT } from "../../i18n";
+import { ImageRuntime } from "../image-runtime";
 import { useSignal } from "../use-signal";
 import { ChartView } from "./Chart";
 import { IconView, ImageView, TextView } from "./content";
@@ -90,6 +92,7 @@ function isRowBlock(type: string, variant: unknown): boolean {
 /** `inline`: inside a button or a dialog trigger, where a Text is the label's words and a Button its label. */
 export function NodeView({ node, inline, inRow }: { node: ComponentNode; inline?: boolean; inRow?: boolean }) {
 	const t = useT();
+	const images = useContext(ImageRuntime);
 	const props = useSignal(node.props);
 	if (node.state === "pending") return <Skeleton className="h-5 w-full" />;
 	if (node.state === "cyclic") return null;
@@ -102,7 +105,13 @@ export function NodeView({ node, inline, inRow }: { node: ComponentNode; inline?
 		);
 	}
 	const weight = typeof props.weight === "number" && props.weight > 0 ? props.weight : undefined;
-	const view = <View inline={inline} node={node} props={props} />;
+	const content = <View inline={inline} node={node} props={props} />;
+	const view =
+		images && (node.type === "Image" || node.type === "Gallery" || node.type === "ImageCompare") ? (
+			<SessionRuntimeProvider runtime={images}>{content}</SessionRuntimeProvider>
+		) : (
+			content
+		);
 	// A weighted meter needs the row's wrap threshold. A zero basis alone can leave
 	// less room than the percentage when the image beside it grows.
 	if (inRow && (isRowBlock(node.type, props.variant) || (node.type === "Progress" && weight))) {

@@ -74,7 +74,7 @@ export function namedPictures(
 
 /**
  * What the ask shows at `step`: the words around the questions and their pictures with the first, and the question
- * itself (`decision`, unless it is those same words) with its own. A file attached is not drawn again for its path.
+ * itself (`decision`) with its own. A file attached is not drawn again for its path.
  */
 export function shownQuestion(
 	question: ItemQuestion,

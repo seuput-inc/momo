@@ -6,6 +6,7 @@
 import { Folder, X } from "lucide-react";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { botFilesTab, roomFilesTab } from "../../../../shared/ipc-types";
+import { ImageRuntime } from "../../../lib/a2ui/image-runtime";
 import { uiLocale } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { activeTabCommand, type SessionRuntime, SessionRuntimeProvider } from "../../../stores/session-runtime-context";
@@ -20,8 +21,9 @@ import { type RoomDraftFile, roomPictures } from "./room-drafts";
  * The files the tab id `tabId` names for the cards, pictures and links inside, with a preview of their own: whatever
  * tab the window shows, they are read there (`FileCard`, its preview and menu).
  */
-function FilesScope({ tabId, children }: { tabId: string; children: ReactNode }) {
+function FilesScope({ tabId, children, imagesOnly }: { tabId: string; children: ReactNode; imagesOnly?: boolean }) {
 	const runtime = useMemo<SessionRuntime>(() => ({ tabId, command: activeTabCommand, stores: new Map() }), [tabId]);
+	if (imagesOnly) return <ImageRuntime.Provider value={runtime}>{children}</ImageRuntime.Provider>;
 	return (
 		<SessionRuntimeProvider runtime={runtime}>
 			<ChatFilePreview>{children}</ChatFilePreview>
@@ -30,8 +32,20 @@ function FilesScope({ tabId, children }: { tabId: string; children: ReactNode })
 }
 
 /** The files of the groups `device` keeps (none: this computer). */
-export function RoomFilesScope({ device, children }: { device: string | undefined; children: ReactNode }) {
-	return <FilesScope tabId={roomFilesTab(device)}>{children}</FilesScope>;
+export function RoomFilesScope({
+	device,
+	children,
+	imagesOnly,
+}: {
+	device: string | undefined;
+	children: ReactNode;
+	imagesOnly?: boolean;
+}) {
+	return (
+		<FilesScope tabId={roomFilesTab(device)} imagesOnly={imagesOnly}>
+			{children}
+		</FilesScope>
+	);
 }
 
 /** The files a bot writes of are on the computer it is on, `device` (none: this one), whichever keeps the group. */

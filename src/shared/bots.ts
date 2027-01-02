@@ -575,6 +575,10 @@ export interface RoomMessage {
 	uiMessages?: unknown[];
 	/** One UTF-16 offset in text per uiMessages entry. Older posts put all cards after the text. */
 	uiOffsets?: number[];
+	/** Image components use copies kept on the group's computer. Other files stay with the author. */
+	uiInRoom?: true;
+	/** An explicit message between this member and a bot outside the group. */
+	relay?: { direction: "incoming" | "outgoing"; peer: string };
 	/** The files the owner attached. */
 	attachments?: RoomFile[];
 	/** The members it asked to reply. */

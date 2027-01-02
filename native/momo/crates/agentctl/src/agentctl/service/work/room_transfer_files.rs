@@ -54,7 +54,7 @@ fn memory_path(rel: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
 
-fn attachment_path(room: &str, file: &RoomFile) -> R<()> {
+pub(super) fn attachment_path(room: &str, file: &RoomFile) -> R<()> {
     let mut parts = file.path.split('/');
     let (Some(id), Some(upload), Some(name), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
@@ -78,7 +78,7 @@ fn attachment_path(room: &str, file: &RoomFile) -> R<()> {
 
 // bot_files::inside checks each component before walking it. Check the handle as
 // well, including hard links and a final component changed between stat and open.
-fn read(root: &Path, rel: &str, limit: usize) -> R<Option<Vec<u8>>> {
+pub(super) fn read(root: &Path, rel: &str, limit: usize) -> R<Option<Vec<u8>>> {
     let path = bot_files::inside(root, rel).map_err(|_| invalid())?;
     let mut options = fs::File::options();
     options.read(true);
@@ -131,7 +131,7 @@ fn read(root: &Path, rel: &str, limit: usize) -> R<Option<Vec<u8>>> {
 
 /// No replacement, even when an editor wins the race after preflight. Stage in the
 /// same directory so an interrupted write never leaves a truncated destination.
-fn publish(root: &Path, rel: &str, bytes: &[u8]) -> R<()> {
+pub(super) fn publish(root: &Path, rel: &str, bytes: &[u8]) -> R<()> {
     let path = bot_files::prepare_file(root, rel).map_err(|_| invalid())?;
     let parent = path.parent().ok_or_else(invalid)?;
     let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(io_error)?;

@@ -9,6 +9,9 @@
 //!   into this computer's folder of the host's upload store. The question then names them there, and the host makes the
 //!   pictures ready. A file that does not get there fails the question with why: it never goes without.
 
+mod pictures;
+pub(super) use pictures::PICTURES_MAX;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -563,7 +566,12 @@ impl AgentControl {
         let text = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or("");
         let bot = self.bot_named(text("id"))?;
         Self::takes_messages(&bot)?;
-        let (upload, name) = (text("upload"), text("name"));
+        self.receive_room_part(request, device, text("name")).await
+    }
+
+    async fn receive_room_part(&self, request: &Value, device: &str, name: &str) -> R<Value> {
+        let text = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or("");
+        let upload = text("upload");
         let index = request["index"].as_u64().filter(|index| *index < 1 << 32);
         let data = text("dataBase64");
         let (Some(index), Some(last)) = (index, request["last"].as_bool()) else {

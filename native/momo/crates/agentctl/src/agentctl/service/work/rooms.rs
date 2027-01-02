@@ -32,7 +32,9 @@ use super::bots::new_id;
 use super::bots_share::Across;
 use super::room_files::file_line;
 use super::room_reviews::review_words;
-use super::room_runs::{MemberPost, RoomAsk, Said, UNPOSTED, asked_by, available_members, goes_on};
+use super::room_runs::{
+    MemberPost, RoomAsk, Said, asked_by, available_members, goes_on, omission_notice,
+};
 use super::room_ui::RoomUi;
 use crate::agentctl::journal::bots::{BotRecord, specialty};
 use crate::agentctl::journal::rooms::{
@@ -331,6 +333,7 @@ pub(super) fn ask_text(
                 && message.seq != seq
                 && !along.iter().any(|post| post.seq == message.seq)
                 && (seen.is_none() || message.author != bot.id)
+                && message.relay.is_none()
                 && RoomUi::show_post(message)
         })
         .collect();
@@ -366,21 +369,8 @@ pub(super) fn ask_text(
         )),
         previous: previous_question(room, seq, &bot.id),
     };
-    // Tell only this member on its next owner question, without waking it or retrying work.
-    if post.author == "owner"
-        && let Some(previous) = room
-            .messages
-            .iter()
-            .rev()
-            .filter(|m| m.author == "owner" && m.seq < seq)
-            .find_map(|m| m.turns.iter().find(|turn| turn.bot == bot.id))
-        && previous.state == "failed"
-        && previous.error.as_deref() == Some(UNPOSTED)
-    {
-        text.push_str(
-            "\n\nYour previous answer to the owner was not posted. If still relevant, send only the public answer \
-             with momo_room post, without NO_REPLY. Keep private notes private. Do not repeat the work.",
-        );
+    if let Some(notice) = omission_notice(room, &bot.id) {
+        text.push_str(&notice);
     }
     if let Some(told) = review_words(room, post, bot) {
         text.push_str(&format!("\n\n{told}"));
@@ -877,7 +867,10 @@ impl AgentControl {
             .attachments
             .as_ref()
             .is_some_and(|list| !list.is_empty());
-        if (attached || args.request_id.is_some()) && args.action != "post" {
+        if args.has_visual() && attached {
+            return fail("Post pictures and cards separately from member folders.");
+        }
+        if (attached || args.has_visual() || args.request_id.is_some()) && args.action != "post" {
             return fail("Only a group post can carry attachments or a request id.");
         }
         if matches!(args.action.as_str(), "create" | "invite") {
@@ -974,13 +967,16 @@ impl AgentControl {
                     None => self.room_file_path(file),
                     Some(_) => None,
                 };
-                let shown: Vec<String> = room
+                let mut shown: Vec<String> = room
                     .messages
                     .iter()
-                    .skip(room.messages.len().saturating_sub(limit))
+                    .rev()
+                    .filter(|post| post.relay.is_none())
+                    .take(limit)
                     .filter(|post| RoomUi::show_post(post))
                     .map(|message| format!("#{} {}", message.seq, line_of(message, &place)))
                     .collect();
+                shown.reverse();
                 if own {
                     self.rooms().change(&room.id, |record| {
                         record.seen.insert(bot.id.clone(), record.last_seq);
@@ -992,7 +988,7 @@ impl AgentControl {
                 Ok(shown.join("\n"))
             }
             "post" => {
-                let text = post_text(args.text.as_deref())?;
+                let text = args.member_text()?;
                 let said = match (&bot.device, own) {
                     (_, true) => Said::During,
                     (Some(device), false) => self.said_by_remote(&room, device, caller),
@@ -1005,7 +1001,13 @@ impl AgentControl {
                 } else {
                     (said, MemberPost::default())
                 };
-                let mut ui = if own
+                let mut ui = if args.has_visual() {
+                    if said == Said::Elsewhere {
+                        return fail("Post cards only from this group's own chat or Home.");
+                    }
+                    post.id = args.visual_id(&room.id, &bot, caller);
+                    self.direct_room_ui(caller, &args).await?
+                } else if own
                     && let Some((ask, _)) = self.room_current(&room, &bot.id)
                     && let Some(turn) = self.room_turn(&ask)
                     && !turn.posted
@@ -1027,7 +1029,7 @@ impl AgentControl {
                 };
                 let text = ui.complete(text);
                 post.ui = ui;
-                let id = post.id.clone();
+                let id = post.files.as_ref().and(post.id.clone());
                 let handed = self.member_post(&room.id, &bot, &text, said, post)?;
                 let mut answer = match handed.len() {
                     0 if said == Said::Elsewhere => format!(
@@ -1065,7 +1067,7 @@ impl AgentControl {
         let Some(room) = self.rooms().find(&room.id).cloned() else {
             return receipt;
         };
-        let Some((ask, turn)) = room.open_turns(Some(&bot.id)).find(|(_, turn)| turn.posted) else {
+        let Some((ask, _)) = room.open_turns(Some(&bot.id)).find(|(_, turn)| turn.posted) else {
             return receipt;
         };
         let members = self.room_members_of(&room);
@@ -1078,10 +1080,7 @@ impl AgentControl {
                 members[at].name
             ));
         }
-        if bot.device.is_none()
-            && turn.handed == 0
-            && !available_members(&room, ask.seq, bot, &members).is_empty()
-        {
+        if bot.device.is_none() && !available_members(&room, ask.seq, bot, &members).is_empty() {
             receipt.push_str(
                 " To ask an available member, start your final reply with @Name and give only the task. Otherwise reply with NO_REPLY alone."
             );
@@ -1140,9 +1139,8 @@ impl AgentControl {
                 group.name, group.device_name
             )),
             "post" => {
-                let text = post_text(args.text.as_deref())?;
-                // Only the chat for this question may export cards. A home chat or a different
-                // group's chat that posts here has no turn to export.
+                let text = args.member_text()?;
+                // Only this question's chat can replay its calls. Home can send a fresh batch.
                 let asked = self
                     .across()
                     .asked
@@ -1158,7 +1156,17 @@ impl AgentControl {
                         && caller.session_path.as_deref() == Some(&turn.chat)
                         && self.still_asked_in(&bot.id, &turn.chat, true)
                 });
-                let mut ui = if let Some(turn) = first {
+                let mut ui = if args.has_visual() {
+                    if first.is_none()
+                        && self.speaks_for_a_group(&bot.id, caller)
+                        && !asked.iter().flat_map(|a| &a.turns).any(|t| {
+                            t.room_chat && t.sent && caller.session_path.as_deref() == Some(&t.chat)
+                        })
+                    {
+                        return fail("Post cards only from this group's own chat or Home.");
+                    }
+                    self.direct_room_ui(caller, args).await?
+                } else if let Some(turn) = first {
                     self.room_ui(caller, &turn.mail, &turn.pending_ui, &turn.pending_layout)
                         .await
                 } else {
@@ -1168,8 +1176,23 @@ impl AgentControl {
                     "room": group.room,
                     "bot": bot.id,
                     "text": text,
-                    "id": new_id("post"),
+                    "id": args.visual_id(&group.room,bot,caller).unwrap_or_else(||new_id("post")),
                 });
+                let direct = ui.direct;
+                if ui.visible {
+                    ui.complete(text);
+                    let messages = json!(&ui.messages);
+                    if let Some(receipts) = self
+                        .send_room_pictures(&group.device, &group.room, &bot.id, &messages)
+                        .await?
+                    {
+                        post["roomPictures"] = receipts;
+                    }
+                    if direct {
+                        post["directUi"] = json!(true);
+                        post["uiMessages"] = messages;
+                    }
+                }
                 let last = caller.last_run.as_ref();
                 let mut queued = false;
                 let answers = caller.session_path.as_deref().and_then(|chat| {
@@ -1186,8 +1209,7 @@ impl AgentControl {
                         && !turn.stopped
                         && !turn.over
                     {
-                        if first.is_some_and(|turn| turn.mail == *mail) && ui.visible {
-                            ui.complete(text);
+                        if !direct && first.is_some_and(|turn| turn.mail == *mail) && ui.visible {
                             // Acknowledging a text-only notice can discard its queued post. Keep
                             // the bridge's copy for the final receipt even if the chat is gone.
                             if turn.pending_ui.is_empty() {
@@ -1211,7 +1233,15 @@ impl AgentControl {
                 }
                 // Pick one transport before sending. A refusal or lost receipt must never
                 // turn into a second attempt through the older one-way notice.
-                let sent = if standalone && group.confirms_posts {
+                let sent = if direct || post.get("roomPictures").is_some() {
+                    post["action"] = json!("roomVisualPost");
+                    let id = post["id"].clone();
+                    match self.host.bots_on(&group.device,&post).await {
+                        Ok(answer) if answer["room"]==group.room && answer["id"]==id => Ok(true),
+                        Ok(answer) => return fail(answer["refused"].as_str().unwrap_or("The group did not confirm its pictures. Update Momo on both computers.")),
+                        Err(error)=>Err(error),
+                    }
+                } else if standalone && group.confirms_posts {
                     post["action"] = json!("roomMemberPost");
                     let reply = self.room_command_on(&group.device, post).await?;
                     if reply["room"] != group.room {
@@ -1238,7 +1268,7 @@ impl AgentControl {
                         group.device_name
                     ));
                 }
-                let receipt = if standalone && !group.confirms_posts {
+                let receipt = if !direct && standalone && !group.confirms_posts {
                     format!(
                         "Sent to {} on {}. That version of Momo cannot confirm the post.",
                         group.name, group.device_name
@@ -1263,6 +1293,10 @@ impl AgentControl {
     /// `botsRoomPost {device, room, bot, text, id, mailId?, said?}`): kept as that member's post, once by its id. It
     /// answers the question `mailId`, or none (`said`); a host that names neither is an older one.
     pub async fn bots_room_post(&self, post: &Value) -> R<Value> {
+        self.receive_member_post(post, false).await
+    }
+
+    pub(super) async fn receive_member_post(&self, post: &Value, direct: bool) -> R<Value> {
         let text = |key: &str| post.get(key).and_then(Value::as_str).unwrap_or("");
         let Some(room) = self
             .rooms()
@@ -1284,8 +1318,18 @@ impl AgentControl {
             // A question the room no longer keeps has no chain to hand on in.
             (mail, _) => asked_by(&room, &member.id, mail).map_or(Said::Elsewhere, Said::Answer),
         };
-        let ui = if matches!(said, Said::Answer(_)) {
-            RoomUi::from_post(post)
+        if direct && matches!(said, Said::Elsewhere | Said::Remote) {
+            return fail("That post is not from this group's chat or Home.");
+        }
+        let ui = if direct || matches!(said, Said::Answer(_)) {
+            let mut ui = self
+                .received_room_ui(text("device"), &room.id, &member.id, post, direct)
+                .await?;
+            ui.direct = direct;
+            if direct && !ui.visible {
+                return fail("Invalid group cards.");
+            }
+            ui
         } else {
             RoomUi::default()
         };
@@ -1305,6 +1349,107 @@ impl AgentControl {
             },
         )?;
         Ok(json!({ "posted": true }))
+    }
+}
+
+impl RoomArgs {
+    fn has_visual(&self) -> bool {
+        !self.ui_messages.is_empty() || !self.images.is_empty()
+    }
+
+    fn member_text(&self) -> R<&str> {
+        if self.has_visual() && self.text.as_deref().is_none_or(|t| t.trim().is_empty()) {
+            return Ok("");
+        }
+        post_text(self.text.as_deref())
+    }
+
+    fn visual_id(&self, room: &str, bot: &Member, caller: &ControlTab) -> Option<String> {
+        self.request_id
+            .as_ref()
+            .filter(|_| self.has_visual())
+            .map(|request| {
+                format!(
+                    "visual-{}",
+                    version((room, &bot.id, &caller.session_path, request))
+                )
+            })
+    }
+}
+
+impl AgentControl {
+    /// Never infer which private Home cards to share. Only the caller-supplied batch is posted.
+    async fn direct_room_ui(&self, caller: &ControlTab, args: &RoomArgs) -> R<RoomUi> {
+        use super::super::a2ui::{check_a2ui_call, check_room_images};
+        let mut batch = args.ui_messages.clone();
+        if !args.images.is_empty() {
+            if args
+                .images
+                .iter()
+                .any(|url| super::super::a2ui::is_http_url(url))
+            {
+                return fail("Use local picture paths in images.");
+            }
+            if args.images.len() > super::room_files::PICTURES_MAX {
+                return fail("A group gallery takes up to 24 images.");
+            }
+            let root = if let [path] = args.images.as_slice() {
+                json!({"component":"Image","id":"root","url":path})
+            } else {
+                let images: Vec<_> = args.images.iter().map(|url| json!({"url":url})).collect();
+                json!({"component":"Gallery","id":"root","images":images})
+            };
+            batch.push(json!({"version":"1.0","createSurface":{"surfaceId":new_id("photos"),"components":[root]}}));
+        }
+        let batch = Value::Array(batch);
+        let check = check_a2ui_call(Some(&batch), &[]);
+        if let Some(error) = check.errors.first() {
+            return fail(format!(
+                "Invalid uiMessages at {}: {}",
+                error.path, error.message
+            ));
+        }
+        if check.touched.is_empty() || !check_room_images(&batch) {
+            return fail("Use a visible card and non-sensitive local pictures.");
+        }
+        let prepared = self
+            .prepare_ui_images(caller, batch)
+            .await
+            .map_err(|error| Fail::Tool(error.message))?;
+        let mut ui = RoomUi::checked(&prepared.messages);
+        if !ui.visible {
+            return fail("The saved group cards are invalid.");
+        }
+        ui.direct = true;
+        Ok(ui)
+    }
+
+    /// A separate acknowledged command lets older hosts reject a new card atomically.
+    /// The older notice without a question remains text-only.
+    pub(super) async fn room_visual_post(&self, mut post: Value, device: &str) -> R<Value> {
+        let filled = |key: &str| {
+            post[key]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty() && s.len() <= 200)
+        };
+        let direct = post["directUi"] == true;
+        let addressed = if post.get("mailId").is_some() {
+            filled("mailId") && post.get("said").is_none()
+        } else {
+            direct && post["said"] == "unasked"
+        };
+        if !addressed
+            || !filled("room")
+            || !filled("bot")
+            || !filled("id")
+            || !post["text"].is_string()
+            || RoomUi::visibility(&post["uiMessages"]) != Some(true)
+        {
+            return fail("Invalid group visual post.");
+        }
+        post["device"] = json!(device);
+        self.receive_member_post(&post, direct).await?;
+        Ok(json!({"room":post["room"],"id":post["id"]}))
     }
 }
 

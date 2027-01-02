@@ -239,9 +239,18 @@ fn refined(tool: &str, v: &Value) -> bool {
         "momo_room" => match v["action"].as_str() {
             Some("create") => {
                 has("name")
-                    && !["room", "bot", "text", "limit", "attachments", "request_id"]
-                        .iter()
-                        .any(|k| has(k))
+                    && ![
+                        "room",
+                        "bot",
+                        "text",
+                        "limit",
+                        "attachments",
+                        "request_id",
+                        "images",
+                        "uiMessages",
+                    ]
+                    .iter()
+                    .any(|k| has(k))
             }
             Some("invite") => {
                 has("room") && has("bot") && v.as_object().is_some_and(|o| o.len() == 3)
@@ -252,7 +261,11 @@ fn refined(tool: &str, v: &Value) -> bool {
                     && !has("members")
                     && !has("leader")
                     && !has("bot")
-                    && (post || !has("attachments") && !has("request_id"))
+                    && (post
+                        || !has("attachments")
+                            && !has("request_id")
+                            && !has("images")
+                            && !has("uiMessages"))
                     && (!has("attachments")
                         || v["text"]
                             .as_str()
@@ -442,6 +455,26 @@ fn home_tools_require_current_refs_and_structured_bounded_proposals() {
             let mut altered = args.clone();
             altered[key] = value;
             assert!(!valid(Tool::HomePropose, altered), "{key}");
+        }
+    }
+}
+
+#[test]
+fn direct_visuals_use_the_same_post_schema_from_home_and_a_room_chat() {
+    let card = json!({"version":"1.0","createSurface":{"surfaceId":"one",
+        "components":[{"id":"root","component":"Text","text":"Check"}]}});
+    let args = json!({"action":"post","room":"Crew","uiMessages":[card],"images":["sample.png"]});
+    for loose in [true, false] {
+        let room = |args: Value| parse(&json!({"tool":"momo_room","args":args,"loose":loose}));
+        assert_eq!(room(args.clone())["args"], args);
+        for invalid in [
+            json!({"action":"create","name":"Crew","images":["p.png"]}),
+            json!({"action":"read","room":"Crew","uiMessages":[card]}),
+            json!({"action":"post","room":"Crew","uiMessages":[false]}),
+            json!({"action":"post","room":"Crew","images":[" "]}),
+            json!({"action":"post","room":"Crew","images":vec!["a";25]}),
+        ] {
+            assert_eq!(room(invalid.clone())["ok"], false, "{invalid}");
         }
     }
 }

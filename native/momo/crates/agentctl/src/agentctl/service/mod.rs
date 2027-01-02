@@ -1936,7 +1936,12 @@ impl AgentControl {
             }
         }
         if let Some(text) = display {
-            self.remember_room_ui(caller, &prior_messages, &prepared.messages);
+            self.remember_room_ui(
+                caller,
+                &prior_messages,
+                &args["messages"],
+                &prepared.messages,
+            );
             return ToolOutcome {
                 text,
                 is_error: false,
@@ -1981,7 +1986,12 @@ impl AgentControl {
                 is_error: true,
             };
         }
-        self.remember_room_ui(caller, &prior_messages, &prepared.messages);
+        self.remember_room_ui(
+            caller,
+            &prior_messages,
+            &args["messages"],
+            &prepared.messages,
+        );
         if data
             .and_then(|d| d.get("cancelled"))
             .and_then(Value::as_bool)

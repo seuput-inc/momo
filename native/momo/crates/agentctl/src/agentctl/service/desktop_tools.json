@@ -1684,7 +1684,7 @@
     {
       "name": "momo_room",
       "label": "Bot room",
-      "description": "In a bot chat, create a group, invite a bot, list your groups, read or post.\nUse create {name,members?,leader?} or invite {room,bot}. You join your group and lead by default. Each bot belongs to one group at a time. Use bot ids, names or name@device for a connected paired computer that allows access. Inviting a member again leaves the group unchanged. Read shows 20 posts by default. Use post {room,text} for useful replies. @Name requests a reply. Without a mention, a member's post goes to the leader. See skill://momo/references/bots.md.",
+      "description": "In a bot chat, create a group, invite a bot, list your groups, read or post.\nUse create {name,members?,leader?} or invite {room,bot}. You join your group and lead by default. Each bot belongs to one group at a time. Use bot ids, names or name@device for a connected paired computer that allows access. Inviting a member again leaves the group unchanged. Read shows 20 posts by default. Use post {room,text?,images?,uiMessages?} even from Home. @Name requests a reply. Without a mention, a member's post goes to the leader. See skill://momo/references/bots.md.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1736,6 +1736,25 @@
             "type": "string",
             "maxLength": 20000,
             "description": "post only. What you say in the room, up to 20,000 characters."
+          },
+          "images": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 24,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "description": "post only. Local PNG, JPEG, GIF or WebP paths."
+          },
+          "uiMessages": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object"
+            },
+            "description": "post only. Self-contained momo_ui messages to show directly in this room."
           },
           "attachments": {
             "type": "array",
@@ -4033,6 +4052,24 @@
           "minLength": 1,
           "maxLength": 20000,
           "x-trim": true
+        },
+        "images": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 24,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "x-trim": true
+          }
+        },
+        "uiMessages": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object"
+          }
         },
         "attachments": {
           "type": "array",

@@ -2,7 +2,7 @@
  * What one bot writes to another in a room, under a thin rule down its left. While it is being written it is one line
  * (`RoomWriting`), so the room does not grow and shrink with it; posted, it is folded to its first lines when it is
  * longer than those (`RoomFold`), with Show more at the end of the last. The lines are counted as they are laid out, so
- * a narrow window folds what a wide one shows whole.
+ * a narrow window folds what a wide one shows whole. A post with attachments always starts with its words alone.
  */
 import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../../../lib/i18n";
@@ -61,11 +61,14 @@ let observer: ResizeObserver | undefined;
 export function RoomFold({
 	text,
 	startOpen,
+	preview,
 	children,
 	remember,
 }: {
 	text: string;
 	startOpen: boolean;
+	/** A hand-off with attachments renders this instead until first opened, even if it has no words. */
+	preview?: ReactNode;
 	children: ReactNode;
 	remember: (open: boolean) => void;
 }) {
@@ -73,10 +76,12 @@ export function RoomFold({
 	const id = useId();
 	const [open, setOpen] = useState(startOpen);
 	const [long, setLong] = useState(() => text.split("\n").filter(line => line.trim()).length > FOLD_LINES);
+	const attached = preview !== undefined;
+	const collapsible = attached || long;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reobserve replaced text even at the same size
 	useLayoutEffect(() => {
 		const node = box.current;
-		if (!node) return;
+		if (!node || attached) return;
 		const measure = () => {
 			const lines = linesOf(node, FOLD_LINES);
 			if (lines !== null) setLong(lines > FOLD_LINES);
@@ -95,13 +100,18 @@ export function RoomFold({
 				observer = undefined;
 			}
 		};
-	}, [text]);
+	}, [text, attached]);
 	return (
 		<div className="omp-room-aside" data-bot-room-aside>
-			<div className="omp-room-fold omp-room-text" data-folded={(long && !open) || undefined} id={id} ref={box}>
-				{children}
+			<div
+				className="omp-room-fold omp-room-text min-h-lh"
+				data-folded={(collapsible && !open) || undefined}
+				id={id}
+				ref={box}
+			>
+				{attached && !open ? preview : children}
 			</div>
-			{long && (
+			{collapsible && (
 				<div className={open ? undefined : "omp-room-more omp-room-text"}>
 					<FoldToggle
 						controls={id}

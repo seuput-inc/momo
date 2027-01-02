@@ -30,8 +30,10 @@ mod images;
 mod schema;
 
 pub(crate) use images::bridge_images;
-pub(in crate::agentctl::service) use images::snapshot_files;
 pub use images::snapshot_images;
+pub(in crate::agentctl::service) use images::{
+    BATCH_BYTES, check_room_images, image_fields, snapshot_files,
+};
 
 /// Older OMP transcripts used the bridge's original name.
 pub const A2UI_BRIDGE_TOOL: &str = "a2ui";
@@ -964,7 +966,7 @@ fn local_asset_path(value: &str) -> Option<String> {
     .then(|| path.to_owned())
 }
 
-fn is_http_url(url: &str) -> bool {
+pub(super) fn is_http_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     let rest = if let Some(r) = lower.strip_prefix("https://") {
         r
@@ -1888,6 +1890,20 @@ pub fn prior_calls_from_messages(
     messages: &[Value],
     current_call_id: Option<&str>,
 ) -> Vec<PriorCall> {
+    prior_calls(messages, current_call_id, |_| true)
+}
+
+/// Only snapshots restored from the matching tool's result can travel to a group.
+/// A digest typed in the original call is not permission to send a profile image.
+pub(super) fn room_calls(messages: &[Value]) -> Vec<PriorCall> {
+    prior_calls(messages, None, check_room_images)
+}
+
+fn prior_calls(
+    messages: &[Value],
+    current_call_id: Option<&str>,
+    accepts: impl Fn(&Value) -> bool,
+) -> Vec<PriorCall> {
     let turn_start = messages
         .iter()
         .rposition(|m| m.get("role").and_then(Value::as_str) == Some("user"));
@@ -1901,7 +1917,8 @@ pub fn prior_calls_from_messages(
             && let Some(id) = msg["toolCallId"].as_str()
             && let Some(at) = unanswered.remove(id)
         {
-            calls[at].ok = msg["isError"] != true;
+            calls[at].ok =
+                msg["isError"] != true && calls[at].messages.as_ref().is_none_or(&accepts);
             if calls[at].ok
                 && let Some(batch) = &mut calls[at].messages
             {

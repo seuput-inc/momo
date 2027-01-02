@@ -33,6 +33,14 @@ pub(super) async fn configured_computer(
             .get(args["device"].as_str()?)
             .cloned()?;
         match method {
+            "botHome" => {
+                let name = args["name"].as_str()?.to_owned();
+                let from_bot = args["fromBot"] == true;
+                Some(Box::pin(async move {
+                    peer.bot_home(&name, me, Some(me), from_bot)
+                        .map_err(|e| e.message())
+                }))
+            }
             "botsCommand" => {
                 let request = args["request"].clone();
                 Some(Box::pin(async move {

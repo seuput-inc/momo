@@ -185,7 +185,7 @@ fn validate(room: &RoomRecord) -> Result<(), String> {
             || post.seq > room.last_seq
             || post.root > post.seq
             || post.author.is_empty()
-            || post.attachments.iter().any(|file| {
+            || post.room_files().any(|file| {
                 file.path.split('/').next() != Some(&room.id)
                     || file.path.contains('\\')
                     || file.at(Path::new("")).is_none()

@@ -390,6 +390,8 @@ const room = z.object({
 			text,
 			uiMessages: z.optional(z.array(z.unknown())),
 			uiOffsets: z.optional(z.array(nat)),
+			uiInRoom: z.optional(z.literal(true)),
+			relay: z.optional(z.object({ direction: z.enum(["incoming", "outgoing"]), peer: text })),
 			turns: z.array(
 				z.object({
 					bot: text,

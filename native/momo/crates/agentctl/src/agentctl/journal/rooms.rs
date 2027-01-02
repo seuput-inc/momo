@@ -59,6 +59,17 @@ impl RoomLayout {
     }
 }
 
+/// A private delivery receipt. Never keep the skipped words or accept an explanation from a peer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Omission {
+    QuietMarker,
+    ExplicitPost,
+    Unavailable,
+    Paired,
+    Interrupted,
+}
+
 /// One member asked to reply to a post.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -78,6 +89,8 @@ pub struct RoomTurn {
     /// It posted with `momo_room` in this turn, so its final words are not posted again.
     #[serde(skip_serializing_if = "is_false")]
     pub posted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub omission: Option<Omission>,
     /// A successful call can precede the answer, or a restart. Never sent in a group snapshot.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pending_ui: Vec<Value>,
@@ -221,6 +234,20 @@ pub struct OwnerFolders {
     pub proofs: Vec<String>,
 }
 
+/// An external direct message shown to the owner only. No session, device or other room identity.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RoomRelay {
+    pub direction: RelayDirection,
+    pub peer: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RelayDirection {
+    Incoming,
+    Outgoing,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RoomMessage {
@@ -233,12 +260,22 @@ pub struct RoomMessage {
     /// The bot's name when it posted; empty for the owner.
     pub name: String,
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relay: Option<RoomRelay>,
     /// Successful momo_ui calls in this reply, in transcript order. Replaying one post is self-contained.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ui_messages: Vec<Value>,
     /// UTF-16 offsets in `text`, one per envelope. Absent on old posts, which put all cards last.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ui_offsets: Vec<usize>,
+    /// Pictures stored under room-files, addressed by relative paths in the card.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ui_files: Vec<RoomFile>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub ui_in_room: bool,
+    /// An independent post, not the automatic replay that can change at the end of a turn.
+    #[serde(skip_serializing_if = "is_false")]
+    pub direct_ui: bool,
     /// The files the owner attached.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<RoomFile>,
@@ -254,6 +291,12 @@ pub struct RoomMessage {
     /// The member's question to the owner that this post brings to the leader (`work/room_reviews.rs`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<RoomReview>,
+}
+
+impl RoomMessage {
+    pub fn room_files(&self) -> impl Iterator<Item = &RoomFile> {
+        self.attachments.iter().chain(&self.ui_files)
+    }
 }
 
 /// Cloning a room for an async operation shares its history. Editing a turn or filling
@@ -379,17 +422,23 @@ impl Post {
 
     fn public_message(&self) -> Cow<'_, RoomMessage> {
         if self.member_files.is_some()
+            || !self.ui_files.is_empty()
+            || self.direct_ui
             || self.turns.iter().any(|turn| {
                 !turn.pending_ui.is_empty()
                     || !turn.pending_layout.is_empty()
+                    || turn.omission.is_some()
                     || turn.can_retry_start()
                     || turn.error.as_deref().is_some_and(|e| e.contains("acc_"))
             })
         {
             let mut shown = self.0.message.clone();
             shown.member_files = None;
+            shown.ui_files.clear();
+            shown.direct_ui = false;
             for turn in &mut shown.turns {
                 turn.retryable = shown.review.is_none() && turn.can_retry_start();
+                turn.omission = None;
                 if turn.error.as_deref().is_some_and(|e| e.contains("acc_")) {
                     turn.error = Some(crate::agentctl::service::text::NEEDS_ACCOUNT.into());
                 }
@@ -883,7 +932,7 @@ impl Rooms {
             .chain(self.transfers.parked())
             .flat_map(|room| room.messages.iter());
         let kept: HashSet<PathBuf> = named
-            .flat_map(|message| &message.attachments)
+            .flat_map(RoomMessage::room_files)
             .filter_map(|file| Some(file.at(&root)?.parent()?.to_owned()))
             .collect();
         for room in folders {
@@ -907,7 +956,7 @@ impl Rooms {
         let kept: HashSet<&str> = room
             .into_iter()
             .flat_map(|room| room.messages.iter())
-            .flat_map(|message| &message.attachments)
+            .flat_map(RoomMessage::room_files)
             .map(|file| file.path.as_str())
             .collect();
         for file in before
@@ -1131,7 +1180,7 @@ fn real_folder(path: &Path) -> bool {
 fn files_of(room: &RoomRecord) -> Vec<RoomFile> {
     let messages = room.messages.iter();
     messages
-        .flat_map(|message| message.attachments.iter().cloned())
+        .flat_map(|message| message.room_files().cloned())
         .collect()
 }
 

@@ -357,6 +357,8 @@ export const botItemsKo: Record<string, string> = {
 	"bots.groups.mention": "멤버 부르기",
 	"bots.groups.mentionOne": "{name} 멘션하기",
 	"bots.groups.to": "받는 봇",
+	"bots.groups.relay.incoming": "외부 수신 · {name}",
+	"bots.groups.relay.outgoing": "외부 발신 · {name}",
 	"bots.groups.more": "더 보기",
 	"bots.groups.less": "접기",
 	"bots.groups.model": "{name} 모든 봇의 모델",

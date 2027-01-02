@@ -1935,6 +1935,10 @@ pub struct RoomArgs {
     #[serde(default)]
     pub text: Option<String>,
     #[serde(default)]
+    pub images: Vec<String>,
+    #[serde(default, rename = "uiMessages")]
+    pub ui_messages: Vec<Value>,
+    #[serde(default)]
     pub limit: Option<u32>,
     #[serde(default)]
     pub attachments: Option<Vec<Attachment>>,

@@ -150,12 +150,43 @@ it("keeps group actions and arguments aligned across the bot prompt, guide and d
 	expect(Object.keys(schema ?? {}).sort()).toEqual(Object.keys(args).sort());
 	expect(schema?.name?.maxLength).toBe(args.name.maxLength);
 	expect(schema?.members?.maxItems).toBe(args.members.maxItems);
+	for (const source of [schema, args]) {
+		expect(source).toMatchObject({
+			images: { type: "array", minItems: 1, maxItems: 24, items: { type: "string" } },
+			uiMessages: { type: "array", minItems: 1, items: { type: "object" } },
+		});
+	}
 	const guideText = guide("bots").split("## `momo_room`")[1];
 	for (const text of [cases.withSoul, tool?.description, guideText]) {
 		for (const word of ["create", "members", "leader", "invite", "room", "bot", "name@device"]) {
 			expect(text).toContain(word);
 		}
 		expect(text).not.toMatch(/a2ui/i);
+	}
+});
+
+it("shows group results in the room and names new items by kind of work", () => {
+	const bot = botSection({ id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false, paused: false }, null);
+	for (const source of [bot, guide("bots")]) {
+		for (const term of [
+			"momo_room post",
+			"images",
+			"uiMessages",
+			"directly",
+			"[개선]",
+			"[버그]",
+			"[기능]",
+			"[배포]",
+			"[이전]",
+			"[정리]",
+			"[조사]",
+			"[보안]",
+			"[대기]",
+			"[진행중]",
+			"[완료]",
+		]) {
+			expect(source).toContain(term);
+		}
 	}
 });
 

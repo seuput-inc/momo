@@ -1051,6 +1051,7 @@ impl AgentControl {
             .as_ref()
             .and_then(|run| run.id);
         let accepted = || {
+            self.relay_bot_message(caller, target, &args.message, request_id.as_deref());
             let Some(n) = dispatch_number else { return };
             self.mailbox.issue(&target.tab_id, n as u64);
             if self
@@ -1656,6 +1657,11 @@ impl AgentControl {
             .map_err(Fail::other)?;
         if outcome == Posted::Delivered {
             self.arrive(&to);
+        }
+        if let Some(target) = &target
+            && matches!(outcome, Posted::Delivered | Posted::Queued)
+        {
+            self.relay_bot_message(caller, target, &args.text, Some(&mail.id));
         }
         // A finishing report sent while this turn still runs (build or e2e checks after it) reaches an opener that
         // cannot merge or collect yet: the turn's real end owes it one more wakeup (#447). Any later word to the
