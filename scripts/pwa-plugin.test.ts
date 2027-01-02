@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import type { Rollup } from "vite";
+import { build, type Rollup } from "vite";
 import { describe, expect, it } from "vitest";
 import { PRECACHE_LIMITS, selectPrecache } from "../src/renderer/web/sw-core";
 import { PWA_ICON_FILES } from "./brand-svgs";
@@ -209,6 +209,38 @@ describe("precache list", () => {
 });
 
 describe("the service worker bundle", () => {
+	it("keeps the named dialogs entry for retries when bot dialogs share transfer helpers", async () => {
+		// Bundle the real dialog imports. Mock chunks cannot detect Rollup dropping the facade.
+		const modules = new Set([
+			"on-demand-dialogs",
+			"OnDemandDialogs",
+			"BotDialogs",
+			"GroupDialog",
+			"GroupTransfer",
+			"room-transfer",
+			"TransferApproval",
+		]);
+		const result = await build({
+			configFile: false,
+			publicDir: false,
+			logLevel: "error",
+			build: {
+				write: false,
+				minify: false,
+				rollupOptions: {
+					input: path.resolve(PUBLIC_DIR, "../lib/on-demand-dialogs.ts"),
+					preserveEntrySignatures: "strict",
+					external: id => !modules.has(path.parse(id).name),
+				},
+			},
+		});
+		if (!("output" in result)) throw new Error("Expected one renderer output");
+		const entries = result.output.filter(
+			asset => asset.type === "chunk" && asset.facadeModuleId?.endsWith("/OnDemandDialogs.tsx"),
+		);
+		expect(entries).toEqual([expect.objectContaining({ isDynamicEntry: true, exports: ["OnDemandDialogs"] })]);
+	});
+
 	it("emits sw.js as one script with the build id and precache list baked in", async () => {
 		const markdown = "/repo/src/renderer/lib/markdown-pipeline.tsx";
 		const plugin = pwaPlugin({
