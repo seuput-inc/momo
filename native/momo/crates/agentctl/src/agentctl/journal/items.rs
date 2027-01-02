@@ -642,6 +642,8 @@ pub struct Items {
     items: Vec<ItemRecord>,
     by_id: HashMap<String, usize>,
     last_event: u64,
+    /// Events through this id were already on disk when the service started.
+    pub(crate) restored_through: u64,
     mail_cursor: String,
     unsaved_questions: Vec<QuestionEntry>,
     feed: queries::Feed,

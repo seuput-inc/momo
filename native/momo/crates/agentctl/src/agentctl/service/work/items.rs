@@ -700,10 +700,29 @@ fn record_worker_event(
     item.touched = now;
 }
 
-const WORKER_CLOSED: &str =
+pub(super) const WORKER_CLOSED: &str =
     "The worker closed without a result. Check the saved work before reassigning this item.";
 
 impl ItemRecord {
+    fn awaiting_replacement(&self, tab: &str) -> bool {
+        self.status == "waiting"
+            && self
+                .wait
+                .as_ref()
+                .is_some_and(|wait| wait.text == WORKER_CLOSED)
+            && self
+                .events
+                .iter()
+                .rev()
+                .find(|e| e.kind == "status")
+                .is_some_and(|e| e.actor == "bot" && e.text.as_deref() == Some("waiting"))
+            && self.work.as_ref().is_some_and(|work| {
+                work.authorized()
+                    && work.generation > 1
+                    && work.accepted_tab.as_deref() == Some(tab)
+            })
+    }
+
     fn can_recover(&self, now: f64) -> bool {
         self.bot_status() == "working" && self.question.is_none() && !self.snoozed(now)
     }
@@ -750,6 +769,7 @@ fn blocked_worker_mail(
     session: &str,
     report: &str,
     text: &str,
+    wait_reason: &str,
     now: f64,
 ) -> Mail {
     let mut mail = Mail::new(report, "momo", "Momo", "", MailKind::Blocked, text, now);
@@ -757,7 +777,7 @@ fn blocked_worker_mail(
         "Check the worker and its saved work before retrying or reassigning this item.".into(),
     );
     record_worker_event(item, session, "blocked", text, report, None, now);
-    item.settle_worker(now, Some(text));
+    item.settle_worker(now, Some(wait_reason));
     mail
 }
 
@@ -1301,6 +1321,36 @@ const FINISH_REMINDER: &str =
     "검토·병합이 끝나면 반드시 `momo_item done`으로 아이템을 닫아 보드를 최신화하세요.";
 
 impl ItemRecord {
+    /// A new assignment and a return from an owner or room question already
+    /// have a recipient. Give that turn a chance to start. An edit must not
+    /// extend the handoff, and a restart must not inherit it.
+    pub(in crate::agentctl::service) fn work_handoff(&self, store: &Items) -> Option<f64> {
+        self.events
+            .iter()
+            .rev()
+            .take_while(|e| e.id > store.restored_through)
+            .find(|e| match e.kind.as_str() {
+                "made" | "status" => e.text.as_deref() == Some("working"),
+                "linked" => e.text.as_deref().is_some_and(|target| {
+                    self.links
+                        .iter()
+                        .any(|link| link.kind == "session" && link.target == target)
+                        || self.work.as_ref().is_some_and(|work| work.names(target))
+                }),
+                _ => false,
+            })
+            .and_then(|e| parse_iso(&e.at))
+    }
+
+    /// The idle edge precedes the opener's automatic report sweep.
+    pub(in crate::agentctl::service) fn collecting_turn(&self, state: &HostState) -> Option<u64> {
+        let tab = work_tab(state, self.work.as_ref()?)?;
+        if !tab.auto_closable || tab.hidden || state.parent_of(&tab.tab_id).is_none() {
+            return None;
+        }
+        Some(tab.last_run.as_ref()?.id.unwrap_or_default())
+    }
+
     /// Only confirmed activity rearms recovery. Unknown or held work keeps
     /// any receipt, so reconnecting a viewer cannot start a second turn.
     pub(in crate::agentctl::service) fn recovery_activity(
@@ -2550,7 +2600,8 @@ impl AgentControl {
             } else {
                 let report = format!("released-{}-{}", row.id, work.generation);
                 let text = format!("Item #{} has no worker. {WORKER_CLOSED}", item.number);
-                let mail = blocked_worker_mail(&mut item, session, &report, &text, now);
+                let mail =
+                    blocked_worker_mail(&mut item, session, &report, &text, WORKER_CLOSED, now);
                 mails.push((work.requested_by.clone(), mail));
             }
             changes.push(item);
@@ -2930,7 +2981,7 @@ impl AgentControl {
                 work.accepted_tab.as_deref().unwrap_or(session),
             )
         };
-        let mail = blocked_worker_mail(&mut item, session, &report, &text, now);
+        let mail = blocked_worker_mail(&mut item, session, &report, &text, &text, now);
         let refresh = row.status != item.status;
         store.commit_owner_scoped(vec![item], None, None, &[(parent.clone(), mail)], &[], &[])?;
         drop(store);
@@ -3645,16 +3696,7 @@ impl AgentControl {
                 });
             }
             item.event(&at, "bot", "linked", Some(child_tab));
-            if item.status == "planned"
-                || (item.status == "waiting"
-                    && item
-                        .wait
-                        .as_ref()
-                        .is_some_and(|wait| wait.text == WORKER_CLOSED)
-                    && item.work.as_ref().is_some_and(|work| {
-                        work.authorized() && work.accepted_tab.as_deref() == Some(child_tab)
-                    }))
-            {
+            if item.status == "planned" || item.awaiting_replacement(child_tab) {
                 item.status = "working".to_owned();
             }
             settle_status(item, &before, &at, now, "bot", None, false);

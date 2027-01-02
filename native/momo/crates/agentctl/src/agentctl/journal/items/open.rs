@@ -301,6 +301,7 @@ fn load(db: Connection, writer: Option<MarkerLock>) -> io::Result<Items> {
         items,
         by_id,
         last_event,
+        restored_through: last_event,
         mail_cursor: String::new(),
         unsaved_questions: Vec::new(),
         #[cfg(any(test, feature = "test-support"))]
