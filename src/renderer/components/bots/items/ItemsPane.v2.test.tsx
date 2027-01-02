@@ -106,7 +106,7 @@ afterEach(async () => {
 	await act(async () => root.unmount());
 	remote.workers = undefined;
 	resetBotsForTest();
-	useItemsUi.setState({ open: {}, order: {}, drafts: {} });
+	useItemsUi.setState({ open: {}, order: {}, drafts: {}, only: {} });
 	vi.unstubAllGlobals();
 });
 
@@ -174,6 +174,7 @@ it("skips new arrays of the same workers and members but lists a newly added mem
 	expect.soft(regroup).toHaveBeenCalledTimes(0);
 
 	await show(true, [remote]);
+	expect(document.querySelector('[data-room-item-list] [aria-haspopup="menu"]')).toBeNull();
 	const sort = vi.spyOn(homeOrder, "homeItemOrder");
 	onTestFinished(() => sort.mockRestore());
 	await show(true, [remote]);
@@ -181,6 +182,12 @@ it("skips new arrays of the same workers and members but lists a newly added mem
 	await show(true, [remote, bot]);
 	expect(sort).toHaveBeenCalled();
 	expect(document.querySelector("[data-room-item-list]")?.textContent).toContain("Other host");
+	await click('[data-room-item-list] [aria-label="Filter"]');
+	await click('[role="menuitemcheckbox"]');
+	expect(useItemsUi.getState().order.room).toEqual([itemPlace(remote.id, remote.device, item.id)]);
+	expect(document.querySelector("[data-room-item-list]")?.textContent).not.toContain("Other host");
+	await click('[aria-label="Clear filters"]');
+	expect(useItemsUi.getState().order.room).toHaveLength(2);
 });
 
 it("keeps a group's combined list in place while inspecting a member's item", async ({ onTestFinished }) => {

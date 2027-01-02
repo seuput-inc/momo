@@ -103,6 +103,7 @@ export const botItemsKo: Record<string, string> = {
 	"bots.items.group.new": "새 항목 {count}개",
 	"bots.items.filter.label": "필터",
 	"bots.items.filter.labelOn": "필터 (켜짐)",
+	"bots.items.filter.selected": "필터 (봇 {count}개 선택)",
 	"bots.items.filter.needsYou": "확인 필요한 것만",
 	"bots.items.filter.clearAll": "필터 지우기",
 	"bots.items.filter.remove": "{name} 필터 빼기",

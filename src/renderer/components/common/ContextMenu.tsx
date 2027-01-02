@@ -26,6 +26,7 @@ import { Check, type LucideIcon } from "lucide-react";
 import {
 	type CSSProperties,
 	Fragment,
+	type ReactElement,
 	type KeyboardEvent as ReactKeyboardEvent,
 	type ReactNode,
 	useEffect,
@@ -55,8 +56,8 @@ export interface ContextMenuItem {
 	icon?: LucideIcon;
 	/** A color dot in the icon's place (a color choice), drawn by components.css from `data-device-color`. */
 	swatch?: string;
-	/** Right-aligned plain hint text (a count, a value). */
-	hint?: string;
+	/** Right-aligned, non-interactive value. Live hints mount only while the menu is open. */
+	hint?: string | ReactElement;
 	/** macOS-spelled shortcut, rendered as Kbd. */
 	shortcut?: string;
 	/** Toggle item: renders a check and role="menuitemcheckbox". */

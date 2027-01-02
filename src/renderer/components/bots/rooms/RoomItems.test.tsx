@@ -49,6 +49,14 @@ const reads = vi.fn();
 const show = () => mountWithI18n(root, <RoomItems active bots={bots} onOpen={vi.fn()} owner="crew" />);
 const rows = () => [...container.querySelectorAll("[data-inspector-background-task]")];
 
+const options = () => [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')];
+const hints = () => options().map(option => option.lastElementChild?.textContent);
+async function openFilter() {
+	const trigger = container.querySelector<HTMLElement>('[aria-haspopup="menu"]');
+	if (!trigger) throw new Error("Missing filter");
+	await act(async () => trigger.click());
+}
+
 beforeEach(() => {
 	({ root, container } = createDomRoot(document, createRoot));
 	Reflect.set(window, "omp", { bots: {} });
@@ -197,23 +205,51 @@ it("filters live member boards and distinguishes offline from zero", async () =>
 	};
 	useBotsStore.setState({ hostLive: () => true, state: { bots, items } });
 	await show();
-	const badges = () => [...container.querySelectorAll("[data-member-workers]")].map(el => el.textContent);
-	expect(badges()).toEqual(["Ada · Running 0", "Rex · Running 1"]);
+	expect(container.querySelector("[data-member-workers]")).toBeNull();
+	expect(container.textContent).not.toContain("Running");
 	expect(container.textContent).toContain("Task 1");
 	expect(container.textContent).toContain("Task 2");
-	const buttons = container.querySelectorAll<HTMLElement>("[data-member-workers]");
-	act(() => buttons[1].click());
-
-	expect(badges()).toEqual(["Rex · Running 1"]);
+	await openFilter();
+	expect(hints()).toEqual(["Running 0", "Running 1"]);
+	expect(options()[1].textContent).toContain("Rex");
+	await act(async () => options()[1].click());
+	expect(options()).toHaveLength(0);
+	expect(container.querySelector("[data-member-workers]")).toBeNull();
 	expect(container.textContent).not.toContain("Task 1");
-	act(() => useBotsStore.setState({ hostLive: () => false, state: { bots, items } }));
-	expect(badges()).toEqual(["Rex · Offline"]);
+	expect(container.textContent).toContain("Task 2");
+	await openFilter();
+	expect(options().map(option => option.getAttribute("aria-checked"))).toEqual(["false", "true"]);
+	expect(hints()).toEqual(["Running 0", "Running 1"]);
+	act(() => useBotsStore.setState({ hostLive: device => !device, state: { bots, items } }));
+	expect(hints()).toEqual(["Running 0", "Offline"]);
+	await act(async () => options()[1].click());
+	expect(container.textContent).toContain("Task 1");
+	expect(container.querySelector('[aria-label="Clear filters"]')).toBeNull();
+});
+
+it("reads a filtered-out member only in the menu and keeps failed reads distinct from zero", async () => {
+	showOnly("crew", [botPageKey(remote.id, remote.device)]);
+	window.omp.bots.itemsV2 = async () => {
+		reads();
+		throw new Error("No reply");
+	};
+	await show();
+	expect(reads).not.toHaveBeenCalled();
+	await openFilter();
+	expect(reads).toHaveBeenCalledTimes(1);
+	expect(hints()).toEqual(["Unavailable", "Offline"]);
+	await act(async () => options()[0].click());
+	expect(container.querySelector('[aria-label="Filter (2 selected)"]')).toBeTruthy();
+	await openFilter();
+	expect(options().map(option => option.getAttribute("aria-checked"))).toEqual(["true", "true"]);
 });
 
 it("keeps a roster-only peer visible without reading another bot's board", async () => {
 	useBotsStore.setState({ state: { bots: [local], rooms: [room], items: [] } });
 	await mountWithI18n(root, <RoomItems active bots={[local]} onOpen={vi.fn()} owner="crew" />);
-	expect(container.textContent).toContain("Rex · Offline");
+	await openFilter();
+	expect(options()[1].textContent).toContain("Rex");
+	expect(hints()[1]).toBe("Offline");
 	expect(reads.mock.calls).toEqual([[null, local.id]]);
 });
 
@@ -231,5 +267,6 @@ it("uses the host's active count even when its recent worker rows are all idle",
 		});
 	};
 	await show();
-	expect(container.textContent).toContain("Ada · Running 2");
+	await openFilter();
+	expect(hints()[0]).toBe("Running 2");
 });

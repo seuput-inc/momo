@@ -4,16 +4,17 @@
  * closed ones, the rest behind a fold. The filter at the top keeps chosen members (`useItemsUi.only`, which the Members
  * tab sets too).
  */
-import { ChevronDown, ChevronRight, ListChecks, ListFilter } from "lucide-react";
+import { ChevronDown, ChevronRight, ListChecks, ListFilter, X } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { type Bot, type RoomMember, workerKey } from "../../../../shared/bots";
 import type { ListedItem } from "../../../../shared/items-v2";
+import { useBotHome } from "../../../hooks/use-bot-home";
 import { useT } from "../../../lib/i18n";
 import { roomByKey, roomMembers } from "../../../lib/rooms";
 import { useListedBackground } from "../../../stores/bot-background";
 import { itemCounts, useBotsStore } from "../../../stores/bots";
-import { Button, Chip, type ContextMenuItem, EmptyState, MenuButton, WorkingArc } from "../../common";
+import { Button, type ContextMenuItem, EmptyState, IconButton, MenuButton, WorkingArc } from "../../common";
 import { BackgroundTasks } from "../BackgroundTasks";
 import { BotAvatar } from "../BotAvatar";
 import { homeItemOrder } from "../bot-home-order";
@@ -51,13 +52,25 @@ const closedAt = (item: ListedItem) => Date.parse(item.closedAt ?? item.updatedA
 
 const keyOf = (bot: RoomMember) => botPageKey(bot.id, bot.device);
 
-function memberWorkers(bot: RoomMember, list: HomeItems | undefined, t: ReturnType<typeof useT>) {
+function memberWorkers(
+	bot: RoomMember,
+	list: Pick<HomeItems, "home" | "online"> | undefined,
+	t: ReturnType<typeof useT>,
+) {
 	if (!list?.online) return t(bot.device ? "remote.state.offline" : "bots.items.worker.unknown");
 	const { home } = list;
 	if (!home.authoritative || !home.fresh) return t("bots.items.worker.unknown");
 	const count =
 		home.activeWorkers ?? home.workers.filter(worker => worker.state === "working" && !worker.startup).length;
 	return t("bots.items.worker.running", { count });
+}
+
+/** Filtered-out members have no mounted list. Read just their Home while the menu is open. */
+function HiddenMemberWorkers({ bot }: { bot: Bot }) {
+	const t = useT();
+	const online = useBotsStore(s => s.hostLive(bot.device));
+	const home = useBotHome(bot, { online, active: true, hasRunningWork: false });
+	return memberWorkers(bot, { home, online }, t);
 }
 
 export function RoomItems({
@@ -101,10 +114,13 @@ export function RoomItems({
 			return { members, roster, threads };
 		}),
 	);
-	const roster = useMemo(() => (room ? roomMembers(room, bots) : bots), [room, bots]);
-	const picked = roster.filter(bot => only?.includes(keyOf(bot)));
-	const visible = picked.length > 0 ? picked : roster;
-	const members = picked.length ? bots.filter(bot => only?.includes(keyOf(bot))) : bots;
+	const roster = useMemo(
+		() =>
+			room ? roomMembers(room, bots) : bots.map(bot => ({ id: bot.id, name: bot.name, device: bot.device, bot })),
+		[room, bots],
+	);
+	const picked = roster.map(keyOf).filter(key => only?.includes(key));
+	const members = picked.length ? bots.filter(bot => picked.includes(keyOf(bot))) : bots;
 	const shown = members.flatMap(bot => lists.get(keyOf(bot)) ?? []);
 	const listOf = new Map<ListedItem, HomeItems>();
 	for (const list of shown)
@@ -141,21 +157,19 @@ export function RoomItems({
 	const counts = useBotsStore(
 		useShallow(() => (active ? roster.map(bot => itemCounts(bot.device, bot.id)?.openCount) : [])),
 	);
-	const filter = useMemo(
-		() =>
-			roster.map((bot, index): ContextMenuItem => {
-				const key = botPageKey(bot.id, bot.device);
-				const kept = only?.filter(known => known !== key) ?? [];
-				return {
-					id: key,
-					label: bot.name,
-					hint: counts[index] === undefined ? undefined : String(counts[index]),
-					checked: only?.includes(key) ?? false,
-					onSelect: () => showOnly(owner, only?.includes(key) ? kept : [...kept, key]),
-				};
-			}),
-		[roster, counts, only, owner],
-	);
+	const filter = roster.map((member, index): ContextMenuItem => {
+		const key = keyOf(member);
+		const list = lists.get(key);
+		const checked = picked.includes(key);
+		const count = counts[index];
+		return {
+			id: key,
+			label: count ? `${member.name} (${count})` : member.name,
+			hint: !list && member.bot ? <HiddenMemberWorkers bot={member.bot} /> : memberWorkers(member, list, t),
+			checked,
+			onSelect: () => showOnly(owner, checked ? picked.filter(id => id !== key) : [...picked, key]),
+		};
+	});
 	const row = (item: ListedItem) => {
 		const list = listOf.get(item);
 		return list && <HomeItemRow actions group item={item} key={rowPlace(item)} list={list} onOpen={openRow} />;
@@ -165,46 +179,28 @@ export function RoomItems({
 			{members.map(bot => (
 				<MemberItems active={active} bot={bot} earlier={earlier} key={keyOf(bot)} publish={publish} />
 			))}
-			{visible.length > 0 && (
-				<div className="-mr-1.5 flex min-h-(--sc-control-sm) items-center gap-1">
-					<div className="flex min-w-0 flex-1 flex-wrap gap-1 [--hit-gap-x:4px] [--hit-gap-y:4px]">
-						{visible.map(bot => {
-							const key = keyOf(bot);
-							const text = memberWorkers(bot, lists.get(key), t);
-							const label = `${bot.name} · ${text}`;
-							return (
-								<Chip
-									key={key}
-									data-member-workers=""
-									tooltip={label}
-									{...(picked.length
-										? {
-												onRemove: () =>
-													showOnly(
-														owner,
-														picked.map(keyOf).filter(id => id !== key),
-													),
-												removeLabel: t("bots.items.filter.remove", { name: bot.name }),
-											}
-										: roster.length > 1
-											? { onClick: () => showOnly(owner, [key]) }
-											: {})}
-								>
-									{label}
-								</Chip>
-							);
-						})}
-					</div>
-					{roster.length > 1 && (
-						<MenuButton
-							align="end"
-							icon={<ListFilter />}
-							items={filter}
-							label={t(picked.length > 0 ? "bots.items.filter.labelOn" : "bots.items.filter.label")}
+			{(roster.length > 1 || picked.length > 0) && (
+				<div className="-mr-1.5 flex min-h-(--sc-control-sm) items-center justify-end gap-1">
+					{picked.length > 0 && (
+						<IconButton
+							icon={<X />}
+							label={t("bots.items.filter.clearAll")}
+							onClick={() => showOnly(owner, [])}
 							size="sm"
-							variant={picked.length > 0 ? "secondary" : "ghost"}
 						/>
 					)}
+					<MenuButton
+						align="end"
+						icon={<ListFilter />}
+						items={filter}
+						label={
+							picked.length
+								? t("bots.items.filter.selected", { count: picked.length })
+								: t("bots.items.filter.label")
+						}
+						size="sm"
+						variant={picked.length ? "secondary" : "ghost"}
+					/>
 				</div>
 			)}
 			{(openItems.length > 0 || workers.length > 0) && (
